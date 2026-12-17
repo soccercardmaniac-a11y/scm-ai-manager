@@ -188,7 +188,8 @@ def startup():
                 status[resource] = 'ok' if isinstance(r.get(resource),list) else 'unexpected_response'
             except JobError:
                 status[resource] = 'failed'
-        if os.environ.get('SCM_CATALOG_APPLY') != 'YES':
+        # Bootstrap only the requested catalog on deploy; price still requires operator input.
+        if os.environ.get('SCM_CATALOG_APPLY', 'YES') != 'YES':
             return
         if not all(v=='ok' for v in status.values()):
             job['state']='blocked_connection'
