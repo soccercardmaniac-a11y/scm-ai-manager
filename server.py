@@ -172,7 +172,7 @@ def startup():
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def check_connection() -> dict:
     """Read SCM connection and fixed catalog deployment status. Does not modify data."""
-    return {'system':'SCM AI Manager','status':'connected','mode':'scm_review_5',
+    return {'system':'SCM AI Manager','status':'connected','mode':'scm_preview_6',
             'sapo_connected':all(v=='ok' for v in status.values()),'checks':status.copy(),
             'write_enabled':False,'catalog_job':job.copy(),'themes':theme_info.copy()}
 
@@ -184,6 +184,27 @@ def test_product_action() -> dict:
 @mcp.custom_route('/health',methods=['GET'])
 async def health(request):
     return JSONResponse({'status':'ok'})
+
+# Read-only UI fixture. No Sapo data, checkout, login or write actions.
+from starlette.responses import FileResponse
+demo_headers = {'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy':'no-referrer',
+                'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"}
+
+@mcp.custom_route('/scm-v2/preview',methods=['GET'])
+async def preview(request):
+    return FileResponse(ROOT/'demo.html',media_type='text/html',headers=demo_headers)
+
+@mcp.custom_route('/scm-v2/mobile',methods=['GET'])
+async def demo_mobile(request):
+    from starlette.responses import HTMLResponse
+    return HTMLResponse('<title>SCM · Kiểm tra màn hình</title><style>body{margin:0;display:flex;gap:12px;background:#777}iframe{border:0;height:100vh}</style>'+''.join(f'<iframe src="./preview" width="{w}" style="flex:none"></iframe>' for w in (390,320,415)),headers={'X-Robots-Tag':'noindex'})
+
+@mcp.custom_route('/scm-v2/media/{filename}',methods=['GET'])
+async def sample(request):
+    name=request.path_params['filename']
+    if name not in {f'scmbarca26{i:02d}.jpg' for i in range(20)}:
+        return JSONResponse({},status_code=404)
+    return FileResponse(ROOT/'media'/name,media_type='image/jpeg',headers={'X-Robots-Tag':'noindex'})
 
 if __name__=='__main__':
     Thread(target=startup, daemon=True).start()
