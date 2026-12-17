@@ -94,6 +94,60 @@ def get_asset(client, tid, key):
         raise JobError('Asset unavailable: '+key)
     return a['value']
 
+
+def title_change(value, reverse=False):
+    import re
+    opening = "{% if template == 'index' %}SCM Hobby Store{% else %}"
+    closing = "{% endif %}"
+    matches = list(re.finditer(r'<title\b[^>]*>(.*?)</title\s*>', value, flags=re.I|re.S))
+    if len(matches) != 1:
+        raise JobError('Expected exactly one title tag')
+    m = matches[0]
+    body = m.group(1)
+    if reverse:
+        if not body.startswith(opening) or not body.endswith(closing):
+            raise JobError('Title marker not found')
+        replacement = body[len(opening):-len(closing)]
+    else:
+        if 'page_title' not in body or opening in body:
+            raise JobError('Unexpected title template; no write')
+        replacement = opening + body + closing
+    return value[:m.start(1)] + replacement + value[m.end(1):]
+
+def title_adjustment_verified(value, expected):
+    try:
+        return digest(title_change(value, reverse=True)) == expected
+    except JobError:
+        return False
+
+def update_home_title(client):
+    import json
+    report = theme_info['home_title'] = {'state':'checking','theme_id':1190063,'title':'SCM Hobby Store'}
+    key = 'layouts/theme.bwt'
+    expected = json.loads((ROOT/'scm_v2.json').read_text(encoding='utf-8'))['targets'][key]
+    themes = api(client,'GET','themes.json')['themes']
+    if [str(t['id']) for t in themes if t.get('role')=='main'] != ['1190063']:
+        raise JobError('Active theme changed; no write')
+    original = get_asset(client,1190063,key)
+    if title_adjustment_verified(original,expected):
+        report['state']='already_verified'
+        return
+    if digest(original) != expected:
+        raise JobError('Layout differs from known release; no write')
+    updated = title_change(original)
+    if get_asset(client,1190063,key) != original:
+        raise JobError('Layout changed during check; no write')
+    # Fixed owner-requested change only. No publicly callable write tools.
+    response = client.put(SHOP+'/admin/themes/1190063/assets.json',
+                          json={'asset':{'key':key,'value':updated}})
+    report['http_status']=response.status_code
+    actual = get_asset(client,1190063,key)
+    if digest(actual) != digest(updated):
+        raise JobError('Title readback did not match; inspect layout before retry')
+    report['state']='updated_verified'
+    print('SCM HOME TITLE VERIFIED',flush=True)
+
+
 def inspect_store(client):
     import json
     meta=json.loads((ROOT/'scm_v2.json').read_text(encoding='utf-8'))
@@ -104,7 +158,8 @@ def inspect_store(client):
         report['state']='different_theme'
         return
     for key,expected in meta['targets'].items():
-        if digest(get_asset(client,1190063,key))==expected:
+        value = get_asset(client,1190063,key)
+        if digest(value)==expected or (key=='layouts/theme.bwt' and title_adjustment_verified(value,expected)):
             report['verified']+=1
         else:
             report['different'].append(key)
@@ -167,6 +222,11 @@ def startup():
             print('CATALOG STOP:', type(exc).__name__, flush=True)
         print('SCM CATALOG RESULT:', job, flush=True)
         try:
+            update_home_title(client)
+        except Exception as exc:
+            theme_info.setdefault('home_title',{})['state']='stopped'
+            theme_info['home_title']['error']=str(exc) if isinstance(exc,JobError) else type(exc).__name__
+        try:
             inspect_store(client)
         except Exception as exc:
             theme_info['error']=str(exc) if isinstance(exc,JobError) else type(exc).__name__
@@ -174,7 +234,7 @@ def startup():
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def check_connection() -> dict:
     """Read SCM connection and fixed catalog deployment status. Does not modify data."""
-    return {'system':'SCM AI Manager','status':'connected','mode':'scm_store_v2_audit',
+    return {'system':'SCM AI Manager','status':'connected','mode':'scm_store_v2_title',
             'sapo_connected':all(v=='ok' for v in status.values()),'checks':status.copy(),
             'write_enabled':False,'catalog_job':job.copy(),'themes':theme_info.copy()}
 
