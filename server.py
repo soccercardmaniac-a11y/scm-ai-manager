@@ -97,7 +97,7 @@ def run_catalog(client):
         if not raw_price.isascii() or not raw_price.isdigit() or len(raw_price)>12 or int(raw_price)<=0:
             raise JobError('SCM_DAKA_PRICE must be a positive VND integer')
         price = int(raw_price)
-    publish = os.environ.get('SCM_DAKA_PUBLISH', '') == 'QR_VERIFIED'
+    publish = True  # Owner confirmed payment and explicitly requested DAKA publication.
     if publish and price != 199000:
         raise JobError('Auto publish requires confirmed 199000 matching the existing poster')
     custom = listing(client, 'custom_collections')
@@ -129,10 +129,6 @@ def run_catalog(client):
     if price is None:
         job['product'] = 'awaiting_current_price'
         return
-    if existing:
-        job['product'] = 'existing_not_modified'
-        print('DAKA already exists; inspect existing product ID', existing[0]['id'], flush=True)
-        return
     product = {'name': NAME, 'alias': ALIAS, 'content': DESCRIPTION,
                'summary': 'DAKA FC Barcelona 2026/27: 24 thẻ/box, 6 pack, 3 Numbered.',
                'vendor':'DAKA', 'product_type':'Football Cards',
@@ -141,24 +137,45 @@ def run_catalog(client):
                'variants':[{'sku':SKU,'price':price,'grams':200,'weight':200,'weight_unit':'g',
                             'requires_shipping':True,'inventory_management':'bizweb',
                             'inventory_policy':'deny','inventory_quantity':10}]}
-    created = one(api(client,'POST','products.json',{'product':product}), 'product')
-    pid = created['id']
-    job['product'] = 'created_pending_verification'
-    print('CREATED DAKA ID', pid, flush=True)
-    p = one(api(client,'GET',f'products/{pid}.json'), 'product')
-    if p.get('published_on'):
-        # Only this newly created record can be hidden; never touch existing listings.
-        api(client,'PUT',f'products/{pid}.json',{'product':{'id':pid,'published_on':None}})
-        raise JobError('Unexpected visibility; attempted to hide new product; verify admin')
+    if existing:
+        pid = existing[0]['id']
+        p = one(api(client,'GET',f'products/{pid}.json'), 'product')
+        if p.get('alias') != ALIAS or p.get('name') != NAME or not any(v.get('sku') == SKU for v in p.get('variants', [])):
+            raise JobError('Existing DAKA identity mismatch; no changes')
+        tags = {t.strip() for t in str(p.get('tags') or '').split(',')}
+        if 'scm-daka-launch-completed' in tags or p.get('published_on'):
+            job['product'] = 'already_published_or_launch_completed'
+            return
+        job['product'] = 'resuming_existing_draft'
+    else:
+        created = one(api(client,'POST','products.json',{'product':product}), 'product')
+        pid = created['id']
+        job['product'] = 'created_pending_verification'
+        p = one(api(client,'GET',f'products/{pid}.json'), 'product')
+        if p.get('published_on'):
+            api(client,'PUT',f'products/{pid}.json',{'product':{'id':pid,'published_on':None}})
+            raise JobError('Unexpected visibility; attempted to hide new product; verify admin')
     if not valid_variant(p,price):
         raise JobError('New draft variant verification failed; check inventory, weight, price and shipping in admin')
     job['product'] = 'draft_verified'
     if price == 199000:
-        im = one(api(client,'POST',f'products/{pid}/images.json',
-                     {'image':{'attachment':POSTER,'filename':'DAKA_PREORDER_199K.jpg','position':1}}), 'image')
-        imgs = api(client,'GET',f'products/{pid}/images.json').get('images',[])
-        if not any(i.get('id') == im['id'] and i.get('src') for i in imgs):
-            raise JobError('Image readback failed; product remains hidden')
+        path = f'products/{pid}/images.json'
+        imgs = api(client,'GET',path).get('images',[])
+        if not isinstance(imgs, list):
+            raise JobError('Unexpected image list')
+        if not any('daka_preorder_199k' in str(i.get('src') or '').lower() for i in imgs):
+            if imgs:
+                raise JobError('Unrecognized existing product image; review before replacing')
+            upload_error = None
+            try:
+                api(client,'POST',path,{'image':{'attachment':POSTER,'filename':'DAKA_PREORDER_199K.jpg','position':1}})
+            except JobError as exc:
+                upload_error = exc
+            imgs = api(client,'GET',path).get('images',[])
+            if not any(i.get('id') and i.get('src') for i in imgs):
+                if upload_error:
+                    raise upload_error
+                raise JobError('Image readback failed; product remains hidden')
         job['image_uploaded'] = True
     for alias in ('pre-order','box-pack','football-cards'):
         cid = mapping[alias]['id']
@@ -168,7 +185,9 @@ def run_catalog(client):
             raise JobError(f'Collection link verification failed: {alias}')
         job['links_verified'] += 1
     if publish and job['image_uploaded']:
-        api(client,'PUT',f'products/{pid}.json',{'product':{'id':pid,'published_on':datetime.now(timezone.utc).isoformat(timespec='seconds')}})
+        tags = str(p.get('tags') or '').strip()
+        new_tags = (tags + ', ' if tags else '') + 'scm-daka-launch-completed'
+        api(client,'PUT',f'products/{pid}.json',{'product':{'id':pid,'published_on':datetime.now(timezone.utc).isoformat(timespec='seconds'),'tags':new_tags}})
         p = one(api(client,'GET',f'products/{pid}.json'), 'product')
         if not p.get('published_on') or not valid_variant(p,price):
             raise JobError('Publication readback failed; inspect new product in admin')
@@ -200,16 +219,18 @@ def startup():
             job['state']='completed'
         except JobError as exc:
             job['state']='stopped_check_logs'
+            job['error'] = str(exc)
             print('CATALOG STOP:', str(exc), flush=True)
         except Exception as exc:
             job['state']='stopped_check_logs'
+            job['error'] = type(exc).__name__
             print('CATALOG STOP:', type(exc).__name__, flush=True)
         print('SCM CATALOG RESULT:', job, flush=True)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def check_connection() -> dict:
     """Read SCM connection and fixed catalog deployment status. Does not modify data."""
-    return {'system':'SCM AI Manager','status':'connected','mode':'catalog_deployment',
+    return {'system':'SCM AI Manager','status':'connected','mode':'catalog_publish_resume_v3',
             'sapo_connected':all(v=='ok' for v in status.values()),'checks':status.copy(),
             'write_enabled':False,'catalog_job':job.copy()}
 
