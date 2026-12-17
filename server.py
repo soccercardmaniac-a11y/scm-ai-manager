@@ -165,6 +165,12 @@ def startup():
             print('CATALOG STOP:', type(exc).__name__, flush=True)
         print('SCM CATALOG RESULT:', job, flush=True)
         try:
+            from deploy import deploy
+            report=theme_info['deployment']={'state':'waiting','verified':0}
+            if job['state']=='verified' and job.get('price_verified') and os.environ.get('SCM_THEME_APPLY','YES')=='YES':
+                deploy(client,api,get_asset,digest,report,JobError)
+            else:
+                report['state']='paused'
             inspect_store(client)
         except Exception as exc:
             theme_info['error']=str(exc) if isinstance(exc,JobError) else type(exc).__name__
@@ -172,7 +178,7 @@ def startup():
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def check_connection() -> dict:
     """Read SCM connection and fixed catalog deployment status. Does not modify data."""
-    return {'system':'SCM AI Manager','status':'connected','mode':'scm_preview_6',
+    return {'system':'SCM AI Manager','status':'connected','mode':'scm_store_7',
             'sapo_connected':all(v=='ok' for v in status.values()),'checks':status.copy(),
             'write_enabled':False,'catalog_job':job.copy(),'themes':theme_info.copy()}
 
