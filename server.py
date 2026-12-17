@@ -91,7 +91,7 @@ def valid_variant(p, price):
         return False
 
 def run_catalog(client):
-    raw_price = os.environ.get('SCM_DAKA_PRICE', '').strip()
+    raw_price = os.environ.get('SCM_DAKA_PRICE', '').strip() or '199000'
     price = None
     if raw_price:
         if not raw_price.isascii() or not raw_price.isdigit() or len(raw_price)>12 or int(raw_price)<=0:
