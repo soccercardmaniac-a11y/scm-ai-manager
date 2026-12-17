@@ -80,27 +80,6 @@ def listing(client, resource, **filters):
 def norm(s):
     return str(s or '').strip().casefold()
 
-def daka_match(p):
-    n = norm(p.get('name'))
-    return (norm(p.get('alias')) == ALIAS or n == norm(NAME) or
-            any(norm(v.get('sku')) == norm(SKU) for v in p.get('variants', [])) or
-            ('daka' in n and any(x in n for x in ('barca','barça','barcelona')) and
-             any(x in n for x in ('2026','26/27','26-27'))))
-
-def valid_variant(p, price):
-    vs = p.get('variants') or []
-    if len(vs) != 1 or p.get('alias') != ALIAS or p.get('name') != NAME:
-        return False
-    v = vs[0]
-    try:
-        return (v.get('sku') == SKU and Decimal(str(v['price'])) == Decimal(price)
-                and int(v['inventory_quantity']) == 10 and int(v['grams']) == 200
-                and v.get('requires_shipping') is True
-                and v.get('inventory_management') == 'bizweb'
-                and v.get('inventory_policy') == 'deny')
-    except (ValueError, KeyError, TypeError, ArithmeticError):
-        return False
-
 PID = 100249666
 PRICE = 199000
 ROOT = Path(__file__).resolve().parent
@@ -108,7 +87,7 @@ PUBLIC = 'https://raw.githubusercontent.com/soccercardmaniac-a11y/scm-ai-manager
 THEME_KEYS = ['layouts/theme.bwt','templates/index.bwt','snippets/header.bwt','snippets/footer.bwt',
               'snippets/site-nav.bwt','snippets/header_style.bwt','templates/product.bwt',
               'templates/collection.bwt','templates/cart.bwt','configs/settings_data.json',
-              'snippets/product_grid_office.bwt','snippets/footer_script.bwt','templates/search.bwt']
+              'snippets/product_grid_office.bwt','snippets/footer_script.bwt','templates/search.bwt','templates/password.bwt','templates/list_collections.bwt']
 theme_info = {}
 
 def digest(value):
@@ -123,7 +102,7 @@ def get_asset(client, tid, key):
 def inspect_store(client):
     themes = api(client,'GET','themes.json')['themes']
     theme_info['roles'] = {str(t['id']):t.get('role') for t in themes if t.get('role')=='main' or t['id'] in (1189901,1190063)}
-    for tid in (1190063,1189901):
+    for tid in (1190063,):
         if str(tid) in theme_info['roles']:
             info = theme_info[str(tid)] = {}
             for key in THEME_KEYS:
@@ -135,51 +114,14 @@ def read_daka(client):
         raise JobError('DAKA identity changed')
     return p
 
-def gallery(client):
-    path = f'products/{PID}/images.json'
-    def check():
-        rows = api(client,'GET',path,params={'limit':100}).get('images')
-        if not isinstance(rows,list) or len(rows)>20:
-            raise JobError('Review existing gallery')
-        rows.sort(key=lambda x:int(x['position']))
-        for i,img in enumerate(rows):
-            name = urlsplit(img.get('src') or '').path.split('/')[-1].lower()
-            if not img.get('id') or img.get('product_id',PID)!=PID or int(img['position'])!=i+1 or not name.startswith(f'scmbarca26{i:02d}.'):
-                raise JobError(f'Unexpected existing image at {i+1}. No replacement made')
-        if len(set(x['id'] for x in rows))!=len(rows):
-            raise JobError('Non-unique image IDs')
-        job['verified_count']=len(rows)
-        return len(rows)
-
-    for i in range(check(),20):
-        fn = f'scmbarca26{i:02d}.jpg'
-        data = (ROOT/'media'/fn).read_bytes()
-        if not data.startswith(b'\xff\xd8') or not data.endswith(b'\xff\xd9') or len(data)>1000000:
-            raise JobError('Invalid image file')
-        for mode in ('src','attachment'):
-            image = {'src':PUBLIC+fn} if mode=='src' else {'attachment':base64.b64encode(data).decode(),'filename':fn}
-            failure = None
-            try:
-                api(client,'POST',path,{'image':image})
-            except JobError as exc:
-                failure=str(exc)
-            count = check()
-            if count==i+1:
-                job['upload_method']=mode
-                break
-            if count!=i or not failure or 'HTTP 422' not in failure or mode=='attachment':
-                raise JobError(failure or 'Upload uncertain, check gallery')
-            job['src_error']=failure
-    job['image_uploaded']=check()==20
-
-def run_catalog(client):
+def audit(client):
     p = read_daka(client)
-    if p.get('published_on') or 'scm-daka-launch-completed' in str(p.get('tags')):
-        job['product']='already_published_or_launch_completed'
-        return
-    if (os.getenv('SCM_DAKA_PRICE','').strip() or '199000') != str(PRICE) or not valid_variant(p,PRICE):
-        raise JobError('Draft variant mismatch')
-    job['product']='draft_verified'
+    job['product']='published_verified' if p.get('published_on') else 'not_published'
+    job['price_verified']=bool(p['variants'] and Decimal(str(p['variants'][0]['price']))==PRICE)
+    rows = api(client,'GET',f'products/{PID}/images.json',params={'limit':100})['images']
+    rows.sort(key=lambda x:int(x['position']))
+    job['verified_count']=sum(1 for i,img in enumerate(rows) if img.get('id') and int(img['position'])==i+1 and urlsplit(img['src']).path.split('/')[-1].lower().startswith(f'scmbarca26{i:02d}.'))
+    job['image_uploaded']=len(rows)==job['verified_count']==20
     custom = listing(client,'custom_collections')
     mapping = {}
     for cat in CATEGORIES:
@@ -188,27 +130,11 @@ def run_catalog(client):
             raise JobError('Verify collection '+cat['alias'])
         mapping[cat['alias']] = matches[0]['id']
     job['collections_reused']=len(mapping)
-    gallery(client)
-    pid = PID
-    for alias in ('pre-order','box-pack','football-cards'):
-        cid = mapping[alias]
-        def linked():
-            return any(x.get('product_id') == pid and x.get('collection_id') == cid for x in listing(client,'collects',product_id=pid,collection_id=cid))
-        if not linked():
-            one(api(client,'POST','collects.json',{'collect':{'product_id':pid,'collection_id':cid}}), 'collect')
-        if not linked():
-            raise JobError('Verify association '+alias)
-        job['links_verified'] += 1
-    p=read_daka(client)
-    if not valid_variant(p, PRICE) or p.get('published_on') or not job['image_uploaded'] or job['links_verified']!=3:
-        raise JobError('Listing changed or incomplete')
-    tags = str(p.get('tags') or '').strip()
-    new_tags = (tags + ', ' if tags else '') + 'scm-daka-launch-completed'
-    api(client,'PUT',f'products/{pid}.json',{'product':{'id':pid,'published_on':datetime.now(timezone.utc).isoformat(timespec='seconds'),'tags':new_tags}})
-    p=read_daka(client)
-    if not p.get('published_on') or not valid_variant(p,PRICE):
-        raise JobError('Publication check needed')
-    job['product']='published_verified'
+    links = listing(client,'collects',product_id=PID)
+    job['links_verified']=sum(any(x['product_id']==PID and x['collection_id']==mapping[key] for x in links) for key in ('pre-order','box-pack','football-cards'))
+    job['state']='verified' if job['product']=='published_verified' and job['links_verified']==3 and job['image_uploaded'] else 'review'
+    theme_info['stocked_groups']=[item['alias'] for item in custom if item.get('alias') in mapping and item.get('products_count')]
+    theme_info['published_count']=api(client,'GET','products/count.json',params={'published_status':'published'}).get('count')
 
 def startup():
     if not KEY or not SECRET:
@@ -228,8 +154,7 @@ def startup():
             return
         job['state']='running'
         try:
-            run_catalog(client)
-            job['state']='completed'
+            audit(client)
         except JobError as exc:
             job['state']='stopped_check_logs'
             job['error'] = str(exc)
@@ -247,7 +172,7 @@ def startup():
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def check_connection() -> dict:
     """Read SCM connection and fixed catalog deployment status. Does not modify data."""
-    return {'system':'SCM AI Manager','status':'connected','mode':'scm_gallery_4',
+    return {'system':'SCM AI Manager','status':'connected','mode':'scm_review_5',
             'sapo_connected':all(v=='ok' for v in status.values()),'checks':status.copy(),
             'write_enabled':False,'catalog_job':job.copy(),'themes':theme_info.copy()}
 
