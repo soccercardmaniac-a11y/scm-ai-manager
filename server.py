@@ -30,7 +30,7 @@ class JobError(Exception):
     pass
 
 def api(client, method, path, payload=None, params=None):
-    # All destinations and methods are fixed by the deployment code, never MCP inputs.
+    if method!='GET':raise JobError('This release is read-only')
     time.sleep(0.4)
     try:
         r = client.request(method, SHOP + '/admin/' + path,
@@ -83,11 +83,6 @@ def norm(s):
 PID = 100249666
 PRICE = 199000
 ROOT = Path(__file__).resolve().parent
-PUBLIC = 'https://raw.githubusercontent.com/soccercardmaniac-a11y/scm-ai-manager/96de5e349c06b133587426160caadd7d2cf9fa69/media/'
-THEME_KEYS = ['layouts/theme.bwt','templates/index.bwt','snippets/header.bwt','snippets/footer.bwt',
-              'snippets/site-nav.bwt','snippets/header_style.bwt','templates/product.bwt',
-              'templates/collection.bwt','templates/cart.bwt','configs/settings_data.json',
-              'snippets/product_grid_office.bwt','snippets/footer_script.bwt','templates/search.bwt','templates/password.bwt','templates/list_collections.bwt']
 theme_info = {}
 
 def digest(value):
@@ -100,13 +95,20 @@ def get_asset(client, tid, key):
     return a['value']
 
 def inspect_store(client):
-    themes = api(client,'GET','themes.json')['themes']
-    theme_info['roles'] = {str(t['id']):t.get('role') for t in themes if t.get('role')=='main' or t['id'] in (1189901,1190063)}
-    for tid in (1190063,):
-        if str(tid) in theme_info['roles']:
-            info = theme_info[str(tid)] = {}
-            for key in THEME_KEYS:
-                info[key] = digest(get_asset(client,tid,key))[:14]
+    import json
+    meta=json.loads((ROOT/'scm_v2.json').read_text(encoding='utf-8'))
+    themes=api(client,'GET','themes.json')['themes']
+    theme_info['roles']={str(t['id']):t.get('role') for t in themes if t.get('role')=='main' or t['id'] in (1189901,1190063)}
+    report=theme_info['deployment']={'state':'verifying','verified':0,'different':[]}
+    if theme_info['roles'].get('1190063')!='main':
+        report['state']='different_theme'
+        return
+    for key,expected in meta['targets'].items():
+        if digest(get_asset(client,1190063,key))==expected:
+            report['verified']+=1
+        else:
+            report['different'].append(key)
+    report['state']='live_verified' if not report['different'] else 'changed_since_release'
 
 def read_daka(client):
     p = one(api(client,'GET',f'products/{PID}.json'), 'product')
@@ -116,11 +118,13 @@ def read_daka(client):
 
 def audit(client):
     p = read_daka(client)
+    job['listing_image_count']=len(p.get('images') or [])
     job['product']='published_verified' if p.get('published_on') else 'not_published'
     job['price_verified']=bool(p['variants'] and Decimal(str(p['variants'][0]['price']))==PRICE)
     rows = api(client,'GET',f'products/{PID}/images.json',params={'limit':100})['images']
     rows.sort(key=lambda x:int(x['position']))
     job['verified_count']=sum(1 for i,img in enumerate(rows) if img.get('id') and int(img['position'])==i+1 and urlsplit(img['src']).path.split('/')[-1].lower().startswith(f'scmbarca26{i:02d}.'))
+    job['cdn_count']=sum(1 for r in rows if 'dktcdn.net/' in r.get('src','') or 'sapocdn.net/' in r.get('src','') or 'sapofiles.net/' in r.get('src',''))
     job['image_uploaded']=len(rows)==job['verified_count']==20
     custom = listing(client,'custom_collections')
     mapping = {}
@@ -147,8 +151,6 @@ def startup():
                 status[resource] = 'ok' if isinstance(r.get(resource),list) else 'unexpected_response'
             except JobError:
                 status[resource] = 'failed'
-        if os.environ.get('SCM_CATALOG_APPLY', 'YES') != 'YES':
-            return
         if not all(v=='ok' for v in status.values()):
             job['state']='blocked_connection'
             return
@@ -165,12 +167,6 @@ def startup():
             print('CATALOG STOP:', type(exc).__name__, flush=True)
         print('SCM CATALOG RESULT:', job, flush=True)
         try:
-            from deploy import deploy
-            report=theme_info['deployment']={'state':'waiting','verified':0}
-            if job['state']=='verified' and job.get('price_verified') and os.environ.get('SCM_THEME_APPLY','YES')=='YES':
-                deploy(client,api,get_asset,digest,report,JobError)
-            else:
-                report['state']='paused'
             inspect_store(client)
         except Exception as exc:
             theme_info['error']=str(exc) if isinstance(exc,JobError) else type(exc).__name__
@@ -178,7 +174,7 @@ def startup():
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def check_connection() -> dict:
     """Read SCM connection and fixed catalog deployment status. Does not modify data."""
-    return {'system':'SCM AI Manager','status':'connected','mode':'scm_store_7',
+    return {'system':'SCM AI Manager','status':'connected','mode':'scm_store_v2_audit',
             'sapo_connected':all(v=='ok' for v in status.values()),'checks':status.copy(),
             'write_enabled':False,'catalog_job':job.copy(),'themes':theme_info.copy()}
 
@@ -190,27 +186,6 @@ def test_product_action() -> dict:
 @mcp.custom_route('/health',methods=['GET'])
 async def health(request):
     return JSONResponse({'status':'ok'})
-
-# Read-only UI fixture. No Sapo data, checkout, login or write actions.
-from starlette.responses import FileResponse
-demo_headers = {'X-Robots-Tag': 'noindex, nofollow', 'Referrer-Policy':'no-referrer',
-                'Content-Security-Policy': "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src 'self' data:; font-src data:; form-action 'none'; base-uri 'none'; frame-ancestors 'self'"}
-
-@mcp.custom_route('/scm-v2/preview',methods=['GET'])
-async def preview(request):
-    return FileResponse(ROOT/'demo.html',media_type='text/html',headers=demo_headers)
-
-@mcp.custom_route('/scm-v2/mobile',methods=['GET'])
-async def demo_mobile(request):
-    from starlette.responses import HTMLResponse
-    return HTMLResponse('<title>SCM · Kiểm tra màn hình</title><style>body{margin:0;display:flex;gap:12px;background:#777}iframe{border:0;height:100vh}</style>'+''.join(f'<iframe src="./preview" width="{w}" style="flex:none"></iframe>' for w in (390,320,415)),headers={'X-Robots-Tag':'noindex'})
-
-@mcp.custom_route('/scm-v2/media/{filename}',methods=['GET'])
-async def sample(request):
-    name=request.path_params['filename']
-    if name not in {f'scmbarca26{i:02d}.jpg' for i in range(20)}:
-        return JSONResponse({},status_code=404)
-    return FileResponse(ROOT/'media'/name,media_type='image/jpeg',headers={'X-Robots-Tag':'noindex'})
 
 if __name__=='__main__':
     Thread(target=startup, daemon=True).start()
