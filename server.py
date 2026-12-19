@@ -84,6 +84,8 @@ PID = 100249666
 PRICE = 199000
 ROOT = Path(__file__).resolve().parent
 theme_info = {}
+new_catalog = {'state':'not_started'}
+
 
 def digest(value):
     return hashlib.sha256(value.replace('\r\n','\n').lstrip('\ufeff').rstrip('\r\n').encode()).hexdigest()
@@ -209,6 +211,15 @@ def startup():
         if not all(v=='ok' for v in status.values()):
             job['state']='blocked_connection'
             return
+        # Repository-authorized, expiring job only; public MCP still read-only.
+        try:
+            from catalog_job import run_catalog_job
+            run_catalog_job(client, api, listing, one, new_catalog, JobError)
+        except JobError as exc:
+            new_catalog.update(state='stopped',error=str(exc))
+        except Exception as exc:
+            new_catalog.update(state='stopped',error=type(exc).__name__)
+        print('SCM NEW CATALOG:',new_catalog,flush=True)
         job['state']='running'
         try:
             audit(client)
@@ -234,9 +245,9 @@ def startup():
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def check_connection() -> dict:
     """Read SCM connection and fixed catalog deployment status. Does not modify data."""
-    return {'system':'SCM AI Manager','status':'connected','mode':'scm_store_v2_title',
+    return {'system':'SCM AI Manager','status':'connected','mode':'scm_catalog_git_jobs_v1',
             'sapo_connected':all(v=='ok' for v in status.values()),'checks':status.copy(),
-            'write_enabled':False,'catalog_job':job.copy(),'themes':theme_info.copy()}
+            'write_enabled':False,'catalog_deploy_enabled':True,'new_catalog':new_catalog.copy(),'catalog_job':job.copy(),'themes':theme_info.copy()}
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def test_product_action() -> dict:
