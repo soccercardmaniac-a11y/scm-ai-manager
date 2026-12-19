@@ -85,6 +85,7 @@ PRICE = 199000
 ROOT = Path(__file__).resolve().parent
 theme_info = {}
 new_catalog = {'state':'not_started'}
+price_correction = {'state':'not_started'}
 
 
 def digest(value):
@@ -211,6 +212,12 @@ def startup():
         if not all(v=='ok' for v in status.values()):
             job['state']='blocked_connection'
             return
+        try:
+            from price_correction import run_price_correction
+            run_price_correction(client, api, one, price_correction, JobError)
+        except Exception as exc:
+            price_correction.update(state='stopped',error=str(exc) if isinstance(exc,JobError) else type(exc).__name__)
+        print('SCM PRICE CORRECTION:',price_correction,flush=True)
         # Repository-authorized, expiring job only; public MCP still read-only.
         try:
             from catalog_job import run_catalog_job
@@ -247,7 +254,7 @@ def check_connection() -> dict:
     """Read SCM connection and fixed catalog deployment status. Does not modify data."""
     return {'system':'SCM AI Manager','status':'connected','mode':'scm_catalog_git_jobs_v1',
             'sapo_connected':all(v=='ok' for v in status.values()),'checks':status.copy(),
-            'write_enabled':False,'catalog_deploy_enabled':True,'new_catalog':new_catalog.copy(),'catalog_job':job.copy(),'themes':theme_info.copy()}
+            'write_enabled':False,'catalog_deploy_enabled':True,'new_catalog':new_catalog.copy(),'price_correction':price_correction.copy(),'catalog_job':job.copy(),'themes':theme_info.copy()}
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def test_product_action() -> dict:
