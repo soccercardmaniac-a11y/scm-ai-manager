@@ -1,0 +1,89 @@
+"""Repository-authorized bounded update to existing active SCM theme."""
+import json
+import re
+from datetime import datetime, timezone
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent
+DETAIL = "\n<!-- SCM STOCK DETAIL -->\n<div class=\"scm-stock-detail\" style=\"margin:10px 0 14px;font-size:14px;line-height:1.6;color:#193a58;\">\n{% for scm_v in product.variants %}\n{% if scm_v.inventory_management == 'bizweb' %}\n<div>{% if product.variants.size > 1 %}{{ scm_v.title | escape }} · {% endif %}<strong>Tồn kho: {% if scm_v.inventory_quantity > 0 %}{{ scm_v.inventory_quantity }}{% else %}0{% endif %}</strong>{% if scm_v.inventory_quantity <= 0 and scm_v.available == false %} – Hết hàng{% endif %}</div>\n{% elsif product.variants.size > 1 %}\n<div>{{ scm_v.title | escape }} · {% if scm_v.available %}Có thể đặt hàng{% else %}Hết hàng{% endif %}</div>\n{% endif %}\n{% endfor %}\n</div>\n<!-- /SCM STOCK DETAIL -->\n"
+TILE = "\n<!-- SCM STOCK TILE -->\n{% assign scm_total = 0 %}{% assign scm_all_tracked = true %}\n{% for scm_v in product.variants %}{% if scm_v.inventory_management == 'bizweb' %}{% if scm_v.inventory_quantity > 0 %}{% assign scm_total = scm_total | plus: scm_v.inventory_quantity %}{% endif %}{% else %}{% assign scm_all_tracked = false %}{% endif %}{% endfor %}\n{% if scm_all_tracked and product.variants.size > 0 %}<div class=\"scm-stock-tile\" style=\"margin:6px 0 0;font-size:13px;color:#52637b;\">Tồn kho: <strong>{{ scm_total }}</strong></div>{% endif %}\n<!-- /SCM STOCK TILE -->\n"
+KEYS = ('templates/product.bwt','snippets/scm26-detail.bwt','snippets/scm26-tile.bwt')
+
+def block(key):
+    return TILE if key == KEYS[2] else DETAIL
+
+def stock_verified(key, value, expected, digest):
+    if key not in KEYS: return False
+    b=block(key)
+    return value.count(b)==1 and digest(value.replace(b,'',1))==expected
+
+def add_stock(key, value, fail):
+    b=block(key)
+    if key == KEYS[0]:
+        matches=list(re.finditer(r'<h1\b[^>]*\btitle-product\b[^>]*>.*?</h1\s*>',value,re.I|re.S))
+        if len(matches)!=1: raise fail('Expected unique generic product title')
+        i=matches[0].end()
+    elif key == KEYS[1]:
+        marker='<div class="s-stats">'
+        if value.count(marker)!=1: raise fail('Expected unique product stats')
+        i=value.index(marker)
+    else:
+        marker='</div></div>\n</a></article>'
+        if value.count(marker)!=1: raise fail('Expected unique card price end')
+        i=value.index(marker)+len('</div>')
+    return value[:i]+b+value[i:]
+
+def run_stock_display(client, read, get_asset, digest, out, fail):
+    request=ROOT/'stock_display_request.json'
+    if not request.is_file():
+        out['state']='idle'
+        return
+    j=json.loads(request.read_text(encoding='utf-8'))
+    if set(j)!={'job_id','expires_at'} or j['job_id']!='scm-stock-visibility-v1':
+        raise fail('Invalid stock-display request')
+    ttl=(datetime.fromisoformat(j['expires_at'])-datetime.now(timezone.utc)).total_seconds()
+    if not 0<ttl<=86400:
+        out['state']='expired'
+        return
+    theme_id=1190063
+    themes=read(client,'GET','themes.json')['themes']
+    if [t['id'] for t in themes if t.get('role')=='main']!=[theme_id]:
+        raise fail('Active theme changed')
+    expected=json.loads((ROOT/'scm_v2.json').read_text(encoding='utf-8'))['targets']
+    old={}; new={}
+    out['state']='preflight'
+    for key in KEYS:
+        value=get_asset(client,theme_id,key)
+        if stock_verified(key,value,expected[key],digest):
+            continue
+        if digest(value)!=expected[key]:
+            raise fail('Unexpected theme asset: '+key)
+        old[key]=value
+        new[key]=add_stock(key,value,fail)
+        if not stock_verified(key,new[key],expected[key],digest):
+            raise fail('Reversible patch verification failed: '+key)
+    def put(key,value):
+        response=client.put(f'https://scmgroup.mysapo.net/admin/themes/{theme_id}/assets.json',json={'asset':{'key':key,'value':value}})
+        if not 200<=response.status_code<300: raise fail(f'Asset update HTTP {response.status_code}: {key}')
+        if digest(get_asset(client,theme_id,key)) != digest(value): raise fail('Asset readback mismatch: '+key)
+    changed=[]
+    try:
+        out['state']='applying'
+        for key,value in new.items():
+            if digest(get_asset(client,theme_id,key))!=digest(old[key]):
+                raise fail('Concurrent theme change: '+key)
+            changed.append(key)
+            put(key,value)
+        for key in KEYS:
+            if not stock_verified(key,get_asset(client,theme_id,key),expected[key],digest):
+                raise fail('Final stock asset verification failed: '+key)
+        out.update(state='verified',assets=len(KEYS),changed=len(changed),theme_id=theme_id)
+    except Exception:
+        out['rollback_review']=[]
+        for key in reversed(changed):
+            try:
+                current=get_asset(client,theme_id,key)
+                if digest(current)==digest(new[key]): put(key,old[key])
+                elif digest(current)!=digest(old[key]): out['rollback_review'].append(key)
+            except Exception: out['rollback_review'].append(key)
+        raise

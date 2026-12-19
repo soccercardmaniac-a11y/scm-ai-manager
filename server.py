@@ -85,6 +85,7 @@ PRICE = 199000
 ROOT = Path(__file__).resolve().parent
 theme_info = {}
 new_catalog = {'state':'not_started'}
+stock_display = {'state':'not_started'}
 
 
 def digest(value):
@@ -151,6 +152,7 @@ def update_home_title(client):
 
 
 def inspect_store(client):
+    from stock_display import stock_verified
     import json
     meta=json.loads((ROOT/'scm_v2.json').read_text(encoding='utf-8'))
     themes=api(client,'GET','themes.json')['themes']
@@ -161,7 +163,7 @@ def inspect_store(client):
         return
     for key,expected in meta['targets'].items():
         value = get_asset(client,1190063,key)
-        if digest(value)==expected or (key=='layouts/theme.bwt' and title_adjustment_verified(value,expected)):
+        if digest(value)==expected or (key=='layouts/theme.bwt' and title_adjustment_verified(value,expected)) or stock_verified(key,value,expected,digest):
             report['verified']+=1
         else:
             report['different'].append(key)
@@ -211,6 +213,12 @@ def startup():
         if not all(v=='ok' for v in status.values()):
             job['state']='blocked_connection'
             return
+        try:
+            from stock_display import run_stock_display
+            run_stock_display(client, api, get_asset, digest, stock_display, JobError)
+        except Exception as exc:
+            stock_display.update(state='stopped',error=str(exc) if isinstance(exc,JobError) else type(exc).__name__)
+        print('SCM STOCK DISPLAY:',stock_display,flush=True)
         # Repository-authorized, expiring job only; public MCP still read-only.
         try:
             from catalog_job import run_catalog_job
@@ -247,7 +255,7 @@ def check_connection() -> dict:
     """Read SCM connection and fixed catalog deployment status. Does not modify data."""
     return {'system':'SCM AI Manager','status':'connected','mode':'scm_catalog_git_jobs_v1',
             'sapo_connected':all(v=='ok' for v in status.values()),'checks':status.copy(),
-            'write_enabled':False,'catalog_deploy_enabled':True,'new_catalog':new_catalog.copy(),'catalog_job':job.copy(),'themes':theme_info.copy()}
+            'write_enabled':False,'catalog_deploy_enabled':True,'new_catalog':new_catalog.copy(),'stock_display':stock_display.copy(),'catalog_job':job.copy(),'themes':theme_info.copy()}
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def test_product_action() -> dict:
