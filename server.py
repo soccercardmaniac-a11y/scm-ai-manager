@@ -87,7 +87,7 @@ theme_info = {}
 new_catalog = {'state':'not_started'}
 stock_display = {'state':'not_started'}
 toploader_display = {'state':'not_started'}
-payment_pilot = {'mode':'read_only','auto_cancel':False,'countdown_live':False,'order_api':'not_checked','transaction_api':'not_checked','provider_expiry':'unverified'}
+payment_pilot = {'mode':'read_only','auto_cancel':False,'countdown_live':False,'order_api':'not_checked','order_count_api':'not_checked','order_minimal_api':'not_checked','transaction_api':'not_checked','provider_expiry':'unverified'}
 
 
 def digest(value):
@@ -266,7 +266,7 @@ def run_payment_probe():
     with httpx.Client(auth=(KEY,SECRET), timeout=25, follow_redirects=False, trust_env=False) as client:
         report=probe(client,api)
     # Expose connectivity only; no order counts, references or buyer information.
-    payment_pilot.update({k:report[k] for k in ('mode','auto_cancel','countdown_live','order_api','transaction_api','provider_expiry')})
+    payment_pilot.update({k:report[k] for k in ('mode','auto_cancel','countdown_live','order_api','order_count_api','order_minimal_api','transaction_api','provider_expiry')})
 
 @mcp.custom_route('/payment-timeout-preview',methods=['GET'])
 async def payment_timeout_preview(request):

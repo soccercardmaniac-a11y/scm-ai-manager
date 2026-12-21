@@ -26,6 +26,19 @@ def probe(client, api):
     result = {"mode": "read_only", "auto_cancel": False,
               "countdown_live": False, "order_api": "not_checked",
               "transaction_api": "not_checked", "provider_expiry": "unverified"}
+    # A count and a one-row ID-only call distinguish missing access from
+    # an incompatible list filter, without collecting buyer details.
+    for key, path, params, expected in (
+        ("order_count_api", "orders/count.json", None, "count"),
+        ("order_minimal_api", "orders.json", {"limit": 1, "fields": "id"}, "orders"),
+    ):
+        try:
+            value = api(client, "GET", path, params=params).get(expected)
+            valid = isinstance(value, int) if expected == "count" else isinstance(value, list)
+            result[key] = "ok" if valid else "unexpected_response"
+        except Exception as exc:
+            match = re.search(r"HTTP (\d{3})", str(exc))
+            result[key] = "HTTP " + match.group(1) if match else "unavailable"
     try:
         rows = api(client, "GET", "orders.json", params={
             "status": "any", "limit": 50,
