@@ -10,7 +10,7 @@ from decimal import Decimal
 import httpx
 from mcp.server.fastmcp import FastMCP
 from mcp.types import ToolAnnotations
-from starlette.responses import JSONResponse
+from starlette.responses import JSONResponse, HTMLResponse
 
 SHOP = 'https://scmgroup.mysapo.net'
 KEY = os.environ.get('SAPO_API_KEY', '')
@@ -87,6 +87,7 @@ theme_info = {}
 new_catalog = {'state':'not_started'}
 stock_display = {'state':'not_started'}
 toploader_display = {'state':'not_started'}
+payment_pilot = {'mode':'read_only','auto_cancel':False,'countdown_live':False,'order_api':'not_checked','transaction_api':'not_checked','provider_expiry':'unverified'}
 
 
 def digest(value):
@@ -257,12 +258,27 @@ def startup():
         except Exception as exc:
             theme_info['error']=str(exc) if isinstance(exc,JobError) else type(exc).__name__
 
+def run_payment_probe():
+    from payment_timeout_pilot import probe
+    if not KEY or not SECRET:
+        payment_pilot.update(order_api='missing_credentials')
+        return
+    with httpx.Client(auth=(KEY,SECRET), timeout=25, follow_redirects=False, trust_env=False) as client:
+        report=probe(client,api)
+    # Expose connectivity only; no order counts, references or buyer information.
+    payment_pilot.update({k:report[k] for k in ('mode','auto_cancel','countdown_live','order_api','transaction_api','provider_expiry')})
+
+@mcp.custom_route('/payment-timeout-preview',methods=['GET'])
+async def payment_timeout_preview(request):
+    return HTMLResponse((ROOT/'payment_timeout_preview.html').read_text(encoding='utf-8'),
+                        headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'})
+
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def check_connection() -> dict:
     """Read SCM connection and fixed catalog deployment status. Does not modify data."""
     return {'system':'SCM AI Manager','status':'connected','mode':'scm_catalog_git_jobs_v1',
             'sapo_connected':all(v=='ok' for v in status.values()),'checks':status.copy(),
-            'write_enabled':False,'catalog_deploy_enabled':True,'new_catalog':new_catalog.copy(),'stock_display':stock_display.copy(),'toploader_display':toploader_display.copy(),'catalog_job':job.copy(),'themes':theme_info.copy()}
+            'write_enabled':False,'payment_timeout_pilot':payment_pilot.copy(),'catalog_deploy_enabled':True,'new_catalog':new_catalog.copy(),'stock_display':stock_display.copy(),'toploader_display':toploader_display.copy(),'catalog_job':job.copy(),'themes':theme_info.copy()}
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def test_product_action() -> dict:
@@ -275,5 +291,6 @@ async def health(request):
 
 if __name__=='__main__':
     Thread(target=startup, daemon=True).start()
+    Thread(target=run_payment_probe, daemon=True).start()
     mcp.run(transport='streamable-http')
 
