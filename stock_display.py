@@ -90,7 +90,7 @@ def run_stock_display(client, read, get_asset, digest, out, fail):
         raise
 
 TOPLOADER_KEY = KEYS[0]
-TOPLOADER_STYLE = """
+TOPLOADER_STYLE_V1 = """
 {% if product.id == 100656459 %}
 <style id="scm-toploader-text-options">
 .swatch .swatch-element.color.trang-trong,.swatch .swatch-element.color.xanh-trang-trong {width:auto!important;height:auto!important;}
@@ -119,9 +119,12 @@ TOPLOADER_STYLE = """
 </style>
 {% endif %}
 """
+TOPLOADER_STYLE = TOPLOADER_STYLE_V1.replace('xanh-trang-trong','xanh-trong')
 def remove_toploader_style(key,value):
-    if key==TOPLOADER_KEY and value.count(TOPLOADER_STYLE)==1:
-        return value.replace(TOPLOADER_STYLE,'',1)
+    if key==TOPLOADER_KEY:
+        for style in (TOPLOADER_STYLE_V1,TOPLOADER_STYLE):
+            if value.count(style)==1:
+                return value.replace(style,'',1)
     return value
 
 def run_toploader_display(client, read, get_asset, digest, out, fail):
@@ -129,7 +132,7 @@ def run_toploader_display(client, read, get_asset, digest, out, fail):
     out['state']='idle'
     if not request.is_file(): return
     j=json.loads(request.read_text(encoding='utf-8'))
-    if set(j)!={'job_id','expires_at'} or j['job_id']!='scm-toploader-text-options-v1':
+    if set(j)!={'job_id','expires_at'} or j['job_id']!='scm-toploader-text-options-v2':
         raise fail('Invalid Toploader display request')
     ttl=(datetime.fromisoformat(j['expires_at'])-datetime.now(timezone.utc)).total_seconds()
     if not 0<ttl<=86400:
@@ -149,8 +152,8 @@ def run_toploader_display(client, read, get_asset, digest, out, fail):
     if old.count(TOPLOADER_STYLE)==1:
         out['state']='already_verified'
         return
-    if old.count(DETAIL)!=1: raise fail('Expected unique stock detail marker')
-    new=old.replace(DETAIL,TOPLOADER_STYLE+DETAIL,1)
+    if old.count(TOPLOADER_STYLE_V1)!=1: raise fail('Expected unique previous Toploader style')
+    new=old.replace(TOPLOADER_STYLE_V1,TOPLOADER_STYLE,1)
     if not stock_verified(TOPLOADER_KEY,new,expected,digest) or digest(get_asset(client,tid,TOPLOADER_KEY))!=digest(old):
         raise fail('Theme changed or patch verification failed')
     out['state']='applying'
