@@ -24,7 +24,7 @@ def run_catalog_job(client, read, list_all, one, out, fail, now=None):
     now = now or datetime.now(timezone.utc)
     j = json.loads(JOB.read_text(encoding='utf-8'))
     required = {'job_id','expires_at','name','alias','sku','price','inventory','vendor','product_type','description','collections','images'}
-    if not isinstance(j,dict) or not required <= j.keys() or j.keys() - required - {'grams','variants','compare_at_price'}:
+    if not isinstance(j,dict) or not required <= j.keys() or j.keys() - required - {'grams','variants','compare_at_price','option_name'}:
         raise fail('Invalid catalog request fields')
     if not re.fullmatch(r'[a-z0-9-]{8,64}',j['job_id']) or not re.fullmatch(r'[a-z0-9-]{3,140}',j['alias']) or not re.fullmatch(r'[A-Za-z0-9_-]{3,80}',j['sku']):
         raise fail('Invalid identity')
@@ -47,8 +47,12 @@ def run_catalog_job(client, read, list_all, one, out, fail, now=None):
         if not isinstance(specs,list) or not 2 <= len(specs) <= 10:
             raise fail('Invalid variants')
         for s in specs:
-            if not isinstance(s,dict) or set(s)!={'sku','inventory','option1'} or not isinstance(s['sku'],str) or not re.fullmatch(r'[A-Za-z0-9_-]{3,80}',s['sku']) or type(s['inventory']) is not int or not 0 < s['inventory'] <= 100000 or not isinstance(s['option1'],str) or not 1 <= len(s['option1'].strip()) <= 80:
+            if not isinstance(s,dict) or not {'sku','inventory','option1'} <= set(s) or set(s)-{'sku','inventory','option1','price'} or not isinstance(s['sku'],str) or not re.fullmatch(r'[A-Za-z0-9_-]{3,80}',s['sku']) or type(s['inventory']) is not int or not 0 < s['inventory'] <= 100000 or not isinstance(s['option1'],str) or not 1 <= len(s['option1'].strip()) <= 80:
                 raise fail('Invalid variant')
+            if 'price' in s and (type(s['price']) is not int or not 0 < s['price'] <= 1000000000 or ('compare_at_price' in j and j['compare_at_price'] <= s['price'])):
+                raise fail('Invalid variant price')
+        if 'option_name' in j and (not isinstance(j['option_name'],str) or not 1 <= len(j['option_name'].strip()) <= 80):
+            raise fail('Invalid option name')
         if len({s['sku'].casefold() for s in specs})!=len(specs) or len({s['option1'].casefold() for s in specs})!=len(specs) or sum(s['inventory'] for s in specs)!=j['inventory'] or specs[0]['sku']!=j['sku']:
             raise fail('Conflicting variants')
     bysku={s['sku']:s for s in specs}
@@ -90,7 +94,7 @@ def run_catalog_job(client, read, list_all, one, out, fail, now=None):
                 and (not multi or all(v.get('option1')==bysku[v['sku']]['option1'] for v in vs)))
     def draft_values(p):
         if not identity(p): return False
-        return all(Decimal(str(v['price']))==j['price'] and int(v['inventory_quantity'])==bysku[v['sku']]['inventory']
+        return all(Decimal(str(v['price']))==bysku[v['sku']].get('price',j['price']) and int(v['inventory_quantity'])==bysku[v['sku']]['inventory']
                 and v.get('requires_shipping') is True and v.get('inventory_management')=='bizweb'
                 and v.get('inventory_policy')=='deny' and ('grams' not in j or int(v['grams'])==j['grams'])
                 and ('compare_at_price' not in j or Decimal(str(v['compare_at_price']))==j['compare_at_price'])
@@ -117,13 +121,13 @@ def run_catalog_job(client, read, list_all, one, out, fail, now=None):
     else:
         variants=[]
         for s in specs:
-            variant={'sku':s['sku'],'price':j['price'],'requires_shipping':True,'inventory_management':'bizweb','inventory_policy':'deny','inventory_quantity':s['inventory']}
+            variant={'sku':s['sku'],'price':s.get('price',j['price']),'requires_shipping':True,'inventory_management':'bizweb','inventory_policy':'deny','inventory_quantity':s['inventory']}
             if multi: variant['option1']=s['option1']
             if 'compare_at_price' in j: variant['compare_at_price']=j['compare_at_price']
             if 'grams' in j: variant.update(grams=j['grams'],weight=j['grams'],weight_unit='g')
             variants.append(variant)
         product={'name':j['name'],'alias':j['alias'],'content':j['description'],'vendor':j['vendor'],'product_type':j['product_type'],'tags':marker,'published_on':None,'variants':variants}
-        if multi: product['options']=[{'name':'Màu sắc'}]
+        if multi: product['options']=[{'name':j.get('option_name','Màu sắc')}]
         pid=one(write('POST','products.json',{'product':product}),'product')['id']
         p=one(read(client,'GET',f'products/{pid}.json'),'product')
         if p.get('published_on'):

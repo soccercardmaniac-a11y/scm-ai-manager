@@ -59,3 +59,10 @@ with tempfile.TemporaryDirectory() as d:
     n=len(s.writes); s.products[0]['variants'][1]['inventory_quantity']=380
     c.run_catalog_job(s,read,listed,one,{},Stop,now); assert len(s.writes)==n
     print('PASS: two variants, compare price, independent stocks, retry no stock reset')
+    c.JOB.write_text(json.dumps(dict(req,inventory=8,option_name='Phân loại',variants=[{'sku':'TEST01','option1':'Bóng đá - 1 pack','inventory':2,'price':75000},{'sku':'TEST02','option1':'Bóng đá - 1 box','inventory':2,'price':220000},{'sku':'TEST03','option1':'Bóng rổ - 1 pack','inventory':2,'price':75000},{'sku':'TEST04','option1':'Bóng rổ - 1 box','inventory':2,'price':220000}])))
+    s=Store(); out={}
+    c.run_catalog_job(s,read,listed,one,out,Stop,now)
+    assert out['state']=='published_verified'
+    assert [v['price'] for v in s.products[0]['variants']]==[75000,220000,75000,220000]
+    assert s.products[0]['options']==[{'name':'Phân loại'}]
+    print('PASS: distinct variant prices and custom option name')

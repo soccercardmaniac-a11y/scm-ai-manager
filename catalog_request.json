@@ -1,0 +1,83 @@
+{
+  "job_id": "scm-slabay-2025-26-20261221",
+  "expires_at": "2026-12-21T07:55:55.561Z",
+  "name": "SCM SLABAY BOX 2025/26 – Bóng đá & Bóng rổ",
+  "alias": "scm-slabay-box-2025-26",
+  "sku": "SCM-SLABAY-FB-PACK",
+  "price": 75000,
+  "inventory": 13,
+  "option_name": "Phân loại",
+  "variants": [
+    {
+      "sku": "SCM-SLABAY-FB-PACK",
+      "option1": "Bóng đá - 1 Pack",
+      "inventory": 1,
+      "price": 75000
+    },
+    {
+      "sku": "SCM-SLABAY-FB-BOX",
+      "option1": "Bóng đá - 1 Box",
+      "inventory": 4,
+      "price": 220000
+    },
+    {
+      "sku": "SCM-SLABAY-BB-PACK",
+      "option1": "Bóng rổ - 1 Pack",
+      "inventory": 5,
+      "price": 75000
+    },
+    {
+      "sku": "SCM-SLABAY-BB-BOX",
+      "option1": "Bóng rổ - 1 Box",
+      "inventory": 3,
+      "price": 220000
+    }
+  ],
+  "vendor": "SCM",
+  "product_type": "Box & Pack",
+  "description": "<p>SCM SLABAY 2025/26 – bộ thẻ thể thao đã được chấm điểm (graded cards), đóng slab bảo vệ, dành cho người sưu tầm bóng đá và bóng rổ.</p><ul><li>1 Box: 3 graded cards.</li><li>Lựa chọn theo môn thể thao: bóng đá hoặc bóng rổ.</li><li>Hình thức mua: 1 Pack hoặc 1 Box.</li><li>Thẻ trong ảnh mang tính minh họa; cầu thủ, dòng thẻ và điểm grade thực tế có thể khác nhau.</li></ul>",
+  "collections": [
+    "box-pack",
+    "football-cards",
+    "basketball-cards",
+    "scm-original-products"
+  ],
+  "images": [
+    {
+      "file": "scm-slabay-2025-26-01.webp",
+      "sha256": "6f42853ff6ba790ae33af46e6db6e99c6c846854e42a02be35433fee391ce943"
+    },
+    {
+      "file": "scm-slabay-2025-26-02.webp",
+      "sha256": "ff63ca53132c592df1f241738f186e56c2a6635c346ec66c62a83703145250ef"
+    },
+    {
+      "file": "scm-slabay-2025-26-03.webp",
+      "sha256": "f71b6bc4cd28f48130dfbba86543057007c75e337117910f7909f62a91b1a1be"
+    },
+    {
+      "file": "scm-slabay-2025-26-04.webp",
+      "sha256": "55e2bb8afaa5c2a65197b39f9490b385a99f3af01faa6f25a4323004993e526b"
+    },
+    {
+      "file": "scm-slabay-2025-26-05.webp",
+      "sha256": "f4aaa23b7045de4f3ac1a2d114779b65093e00bbe1ef04f4dcac6716b56ee641"
+    },
+    {
+      "file": "scm-slabay-2025-26-06.webp",
+      "sha256": "aa3258ae3d4b53b6f24abe53d89bf0627b344c5cbf031aa16ac32ab1c41d1dc7"
+    },
+    {
+      "file": "scm-slabay-2025-26-07.webp",
+      "sha256": "db9b05209b94f666591f9cc4b8c6a9b55e4bb2a342ad046e12d7ced019cadf9a"
+    },
+    {
+      "file": "scm-slabay-2025-26-08.webp",
+      "sha256": "e86934c43e5686f3569da3ea65f9c0d921a05c4b6d6552f2f83b0dfb9950103e"
+    },
+    {
+      "file": "scm-slabay-2025-26-09.webp",
+      "sha256": "2211e95b4d6edb78af76dfb30c82008f1b9587aab49da57a20fee6c20d78b90d"
+    }
+  ]
+}
