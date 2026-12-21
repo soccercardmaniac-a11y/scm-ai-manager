@@ -26,11 +26,11 @@ def probe(client, api):
     result = {"mode": "read_only", "auto_cancel": False,
               "countdown_live": False, "order_api": "not_checked",
               "transaction_api": "not_checked", "provider_expiry": "unverified"}
-    # A count and a one-row ID-only call distinguish missing access from
-    # an incompatible list filter, without collecting buyer details.
+    # Count and single-row probe distinguish unsupported fields from access.
+    # Never persist or export raw API bodies; discard all unrelated fields.
     for key, path, params, expected in (
         ("order_count_api", "orders/count.json", None, "count"),
-        ("order_minimal_api", "orders.json", {"limit": 1, "fields": "id"}, "orders"),
+        ("order_minimal_api", "orders.json", {"limit": 1}, "orders"),
     ):
         try:
             value = api(client, "GET", path, params=params).get(expected)
@@ -40,10 +40,10 @@ def probe(client, api):
             match = re.search(r"HTTP (\d{3})", str(exc))
             result[key] = "HTTP " + match.group(1) if match else "unavailable"
     try:
-        rows = api(client, "GET", "orders.json", params={
-            "status": "any", "limit": 50,
-            "fields": "id,source_name,gateway,financial_status,fulfillment_status,created_on,cancelled_on,closed_on"
-        }).get("orders")
+        raw = api(client, "GET", "orders.json", params={"limit": 10}).get("orders")
+        allowed_keys = {"id","source_name","gateway","financial_status","fulfillment_status","created_on","cancelled_on","closed_on"}
+        rows = [{k:v for k,v in row.items() if k in allowed_keys} if isinstance(row,dict) else None for row in raw] if isinstance(raw,list) else None
+        del raw
         if not isinstance(rows, list) or any(not isinstance(x, dict) for x in rows):
             result["order_api"] = "unexpected_response"
             return result
