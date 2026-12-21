@@ -14,6 +14,7 @@ def block(key):
 
 def stock_verified(key, value, expected, digest):
     if key not in KEYS: return False
+    value=remove_toploader_style(key,value)
     b=block(key)
     return value.count(b)==1 and digest(value.replace(b,'',1))==expected
 
@@ -86,4 +87,82 @@ def run_stock_display(client, read, get_asset, digest, out, fail):
                 if digest(current)==digest(new[key]): put(key,old[key])
                 elif digest(current)!=digest(old[key]): out['rollback_review'].append(key)
             except Exception: out['rollback_review'].append(key)
+        raise
+
+TOPLOADER_KEY = KEYS[0]
+TOPLOADER_STYLE = """
+{% if product.id == 100656459 %}
+<style id="scm-toploader-text-options">
+.swatch .swatch-element.color.trang-trong,.swatch .swatch-element.color.xanh-trang-trong {width:auto!important;height:auto!important;}
+.swatch .swatch-element.color label[for="swatch-0-trang-trong"],
+.swatch .swatch-element.color label[for="swatch-0-xanh-trang-trong"] {
+  width:auto!important; min-width:94px!important; height:auto!important; min-height:36px!important;
+  padding:7px 12px!important; box-sizing:border-box!important; border:1px solid #b6c5d3!important;
+  border-radius:6px!important; background:#fff!important; color:#25415a!important;
+  line-height:1.4!important; font-size:14px!important; font-weight:500!important;
+  text-align:center!important; display:flex!important; align-items:center!important; justify-content:center!important;
+  white-space:normal!important; cursor:pointer!important; position:relative!important;
+}
+.swatch .swatch-element.color label[for="swatch-0-trang-trong"]::before,
+.swatch .swatch-element.color label[for="swatch-0-xanh-trang-trong"]::before {
+  content:attr(title)!important; display:inline!important; position:static!important;
+  background:none!important; border:0!important; width:auto!important; height:auto!important;
+  color:inherit!important; font-size:inherit!important; line-height:inherit!important;
+}
+.swatch .swatch-element.color label[for="swatch-0-trang-trong"]::after,
+.swatch .swatch-element.color label[for="swatch-0-xanh-trang-trong"]::after {content:none!important;}
+.swatch .swatch-element.color input:checked + label[for="swatch-0-trang-trong"],
+.swatch .swatch-element.color input:checked + label[for="swatch-0-xanh-trang-trong"] {
+  border:2px solid #164b78!important; background:#e9f3fb!important; color:#123b5b!important;
+  padding:6px 11px!important;
+}
+</style>
+{% endif %}
+"""
+def remove_toploader_style(key,value):
+    if key==TOPLOADER_KEY and value.count(TOPLOADER_STYLE)==1:
+        return value.replace(TOPLOADER_STYLE,'',1)
+    return value
+
+def run_toploader_display(client, read, get_asset, digest, out, fail):
+    request=ROOT/'toploader_display_request.json'
+    out['state']='idle'
+    if not request.is_file(): return
+    j=json.loads(request.read_text(encoding='utf-8'))
+    if set(j)!={'job_id','expires_at'} or j['job_id']!='scm-toploader-text-options-v1':
+        raise fail('Invalid Toploader display request')
+    ttl=(datetime.fromisoformat(j['expires_at'])-datetime.now(timezone.utc)).total_seconds()
+    if not 0<ttl<=86400:
+        out['state']='expired'
+        return
+    out.update(state='preflight',job_id=j['job_id'])
+    tid=1190063
+    if [t['id'] for t in read(client,'GET','themes.json')['themes'] if t.get('role')=='main'] != [tid]:
+        raise fail('Active theme changed')
+    p=read(client,'GET','products/100656459.json')['product']
+    if p.get('id')!=100656459 or p.get('alias')!='scm-toploader-35pt-25-cai' or {v.get('sku') for v in p.get('variants',[])}!={'SCM-TL35-CLEAR','SCM-TL35-BLUE-CLEAR'}:
+        raise fail('Unexpected product identity')
+    expected=json.loads((ROOT/'scm_v2.json').read_text(encoding='utf-8'))['targets'][TOPLOADER_KEY]
+    old=get_asset(client,tid,TOPLOADER_KEY)
+    if not stock_verified(TOPLOADER_KEY,old,expected,digest):
+        raise fail('Unexpected product template')
+    if old.count(TOPLOADER_STYLE)==1:
+        out['state']='already_verified'
+        return
+    if old.count(DETAIL)!=1: raise fail('Expected unique stock detail marker')
+    new=old.replace(DETAIL,TOPLOADER_STYLE+DETAIL,1)
+    if not stock_verified(TOPLOADER_KEY,new,expected,digest) or digest(get_asset(client,tid,TOPLOADER_KEY))!=digest(old):
+        raise fail('Theme changed or patch verification failed')
+    out['state']='applying'
+    def put(text):
+        r=client.put(f'https://scmgroup.mysapo.net/admin/themes/{tid}/assets.json',json={'asset':{'key':TOPLOADER_KEY,'value':text}})
+        if not 200<=r.status_code<300: raise fail('Template update failed')
+    try:
+        put(new)
+        if digest(get_asset(client,tid,TOPLOADER_KEY))!=digest(new):
+            raise fail('Readback mismatch')
+        out.update(state='verified',theme_id=tid,product_id=100656459)
+    except Exception:
+        current=get_asset(client,tid,TOPLOADER_KEY)
+        if digest(current)==digest(new): put(old)
         raise

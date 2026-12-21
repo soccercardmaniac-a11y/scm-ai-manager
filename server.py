@@ -86,6 +86,7 @@ ROOT = Path(__file__).resolve().parent
 theme_info = {}
 new_catalog = {'state':'not_started'}
 stock_display = {'state':'not_started'}
+toploader_display = {'state':'not_started'}
 
 
 def digest(value):
@@ -219,6 +220,12 @@ def startup():
         except Exception as exc:
             stock_display.update(state='stopped',error=str(exc) if isinstance(exc,JobError) else type(exc).__name__)
         print('SCM STOCK DISPLAY:',stock_display,flush=True)
+        try:
+            from stock_display import run_toploader_display
+            run_toploader_display(client, api, get_asset, digest, toploader_display, JobError)
+        except Exception as exc:
+            toploader_display.update(state='stopped',error=str(exc) if isinstance(exc,JobError) else type(exc).__name__)
+        print('SCM TOPLOADER DISPLAY:',toploader_display,flush=True)
         # Repository-authorized, expiring job only; public MCP still read-only.
         try:
             from catalog_job import run_catalog_job
@@ -255,7 +262,7 @@ def check_connection() -> dict:
     """Read SCM connection and fixed catalog deployment status. Does not modify data."""
     return {'system':'SCM AI Manager','status':'connected','mode':'scm_catalog_git_jobs_v1',
             'sapo_connected':all(v=='ok' for v in status.values()),'checks':status.copy(),
-            'write_enabled':False,'catalog_deploy_enabled':True,'new_catalog':new_catalog.copy(),'stock_display':stock_display.copy(),'catalog_job':job.copy(),'themes':theme_info.copy()}
+            'write_enabled':False,'catalog_deploy_enabled':True,'new_catalog':new_catalog.copy(),'stock_display':stock_display.copy(),'toploader_display':toploader_display.copy(),'catalog_job':job.copy(),'themes':theme_info.copy()}
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def test_product_action() -> dict:
