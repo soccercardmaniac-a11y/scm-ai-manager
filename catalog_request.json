@@ -1,0 +1,40 @@
+{
+  "job_id": "scm-toploader-35pt-20261221",
+  "expires_at": "2026-12-21T07:43:43.139Z",
+  "name": "SCM Toploader 35PT – 25 cái/gói",
+  "alias": "scm-toploader-35pt-25-cai",
+  "sku": "SCM-TL35-CLEAR",
+  "price": 35000,
+  "compare_at_price": 50000,
+  "inventory": 596,
+  "variants": [
+    {
+      "sku": "SCM-TL35-CLEAR",
+      "option1": "Trắng trong",
+      "inventory": 215
+    },
+    {
+      "sku": "SCM-TL35-BLUE-CLEAR",
+      "option1": "Xanh trắng trong",
+      "inventory": 381
+    }
+  ],
+  "vendor": "SCM",
+  "product_type": "Toploaders",
+  "description": "<p>Toploader SCM 35PT giúp bảo vệ thẻ sưu tầm kích thước tiêu chuẩn. Chất lượng và quy cách đóng gói tương đương dòng toploader Ultra Pro 35PT phổ thông; đây là sản phẩm thương hiệu SCM.</p><ul><li>Độ dày thẻ phù hợp: 35PT.</li><li>Quy cách: 25 cái/gói.</li><li>Hai lựa chọn: trắng trong và xanh trắng trong.</li><li>Khuyến nghị sử dụng sleeve trước khi cho thẻ vào toploader để hạn chế trầy xước.</li></ul>",
+  "collections": [
+    "toploaders",
+    "accessories",
+    "scm-original-products"
+  ],
+  "images": [
+    {
+      "file": "scm-toploader-35pt-01.webp",
+      "sha256": "28b1745e68e5d8d015a4fc91926dee442e072ac39e9a4a261e05251066b0fcf4"
+    },
+    {
+      "file": "scm-toploader-35pt-02.webp",
+      "sha256": "f0ab6048a46dc2b9f20e85f5295f91d1341fd35c9d47268ed857874770cf9c8b"
+    }
+  ]
+}

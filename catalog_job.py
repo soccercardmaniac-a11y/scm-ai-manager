@@ -1,6 +1,6 @@
 """SCM catalog deploy jobs. No HTTP write methods exposed.
 Jobs are explicitly committed by a repository writer and expire.
-Only creates a new single-variant product; no delete, price or stock resets.
+Only creates a new product; no delete, price or stock resets.
 """
 import base64
 import hashlib
@@ -24,7 +24,7 @@ def run_catalog_job(client, read, list_all, one, out, fail, now=None):
     now = now or datetime.now(timezone.utc)
     j = json.loads(JOB.read_text(encoding='utf-8'))
     required = {'job_id','expires_at','name','alias','sku','price','inventory','vendor','product_type','description','collections','images'}
-    if not isinstance(j,dict) or not required <= j.keys() or j.keys() - required - {'grams'}:
+    if not isinstance(j,dict) or not required <= j.keys() or j.keys() - required - {'grams','variants','compare_at_price'}:
         raise fail('Invalid catalog request fields')
     if not re.fullmatch(r'[a-z0-9-]{8,64}',j['job_id']) or not re.fullmatch(r'[a-z0-9-]{3,140}',j['alias']) or not re.fullmatch(r'[A-Za-z0-9_-]{3,80}',j['sku']):
         raise fail('Invalid identity')
@@ -39,6 +39,20 @@ def run_catalog_job(client, read, list_all, one, out, fail, now=None):
     for k,n in [('name',250),('vendor',100),('product_type',100),('description',15000)]:
         if not isinstance(j[k],str) or not j[k].strip() or len(j[k]) > n:
             raise fail('Invalid '+k)
+    if 'compare_at_price' in j and (type(j['compare_at_price']) is not int or not j['price'] < j['compare_at_price'] <= 1000000000):
+        raise fail('Invalid compare price')
+    multi='variants' in j
+    specs=j.get('variants',[{'sku':j['sku'],'inventory':j['inventory']}])
+    if multi:
+        if not isinstance(specs,list) or not 2 <= len(specs) <= 10:
+            raise fail('Invalid variants')
+        for s in specs:
+            if not isinstance(s,dict) or set(s)!={'sku','inventory','option1'} or not isinstance(s['sku'],str) or not re.fullmatch(r'[A-Za-z0-9_-]{3,80}',s['sku']) or type(s['inventory']) is not int or not 0 < s['inventory'] <= 100000 or not isinstance(s['option1'],str) or not 1 <= len(s['option1'].strip()) <= 80:
+                raise fail('Invalid variant')
+        if len({s['sku'].casefold() for s in specs})!=len(specs) or len({s['option1'].casefold() for s in specs})!=len(specs) or sum(s['inventory'] for s in specs)!=j['inventory'] or specs[0]['sku']!=j['sku']:
+            raise fail('Conflicting variants')
+    bysku={s['sku']:s for s in specs}
+    skus={s.casefold() for s in bysku}
     # Only the authorized local files referenced by the committed job.
     if not isinstance(j['images'],list) or not 1 <= len(j['images']) <= 20:
         raise fail('Invalid images')
@@ -71,13 +85,16 @@ def run_catalog_job(client, read, list_all, one, out, fail, now=None):
         return {v.strip() for v in str(p.get('tags') or '').split(',')}
     def identity(p):
         vs=p.get('variants') or []
-        return p.get('alias')==j['alias'] and p.get('name')==j['name'] and len(vs)==1 and vs[0].get('sku')==j['sku']
+        return (p.get('alias')==j['alias'] and p.get('name')==j['name'] and len(vs)==len(specs)
+                and {v.get('sku') for v in vs}==set(bysku)
+                and (not multi or all(v.get('option1')==bysku[v['sku']]['option1'] for v in vs)))
     def draft_values(p):
         if not identity(p): return False
-        v=p['variants'][0]
-        return (Decimal(str(v['price']))==j['price'] and int(v['inventory_quantity'])==j['inventory']
+        return all(Decimal(str(v['price']))==j['price'] and int(v['inventory_quantity'])==bysku[v['sku']]['inventory']
                 and v.get('requires_shipping') is True and v.get('inventory_management')=='bizweb'
-                and v.get('inventory_policy')=='deny' and ('grams' not in j or int(v['grams'])==j['grams']))
+                and v.get('inventory_policy')=='deny' and ('grams' not in j or int(v['grams'])==j['grams'])
+                and ('compare_at_price' not in j or Decimal(str(v['compare_at_price']))==j['compare_at_price'])
+                for v in p['variants'])
     def write(method,path,payload):
         # Only fixed endpoints and an authenticated Sapo client, never MCP parameters.
         if not ((method=='POST' and (path in ('products.json','collects.json') or re.fullmatch(r'products/[0-9]+/images\.json',path))) or
@@ -88,7 +105,7 @@ def run_catalog_job(client, read, list_all, one, out, fail, now=None):
         if not 200 <= r.status_code < 300:
             raise fail(f'{method} {path}: HTTP {r.status_code}')
         return r.json()
-    matches=[p for p in list_all(client,'products') if p.get('alias')==j['alias'] or str(p.get('name') or '').casefold()==j['name'].casefold() or any(str(v.get('sku') or '').casefold()==j['sku'].casefold() for v in p.get('variants') or [])]
+    matches=[p for p in list_all(client,'products') if p.get('alias')==j['alias'] or str(p.get('name') or '').casefold()==j['name'].casefold() or any(str(v.get('sku') or '').casefold() in skus for v in p.get('variants') or [])]
     if len(matches)>1: raise fail('Duplicate product conflict; no writes')
     if matches:
         pid=matches[0]['id']
@@ -98,9 +115,15 @@ def run_catalog_job(client, read, list_all, one, out, fail, now=None):
             out.update(state='already_completed_no_write',product_id=pid,alias=p['alias'],published=bool(p.get('published_on')))
             return
     else:
-        variant={'sku':j['sku'],'price':j['price'],'requires_shipping':True,'inventory_management':'bizweb','inventory_policy':'deny','inventory_quantity':j['inventory']}
-        if 'grams' in j: variant.update(grams=j['grams'],weight=j['grams'],weight_unit='g')
-        product={'name':j['name'],'alias':j['alias'],'content':j['description'],'vendor':j['vendor'],'product_type':j['product_type'],'tags':marker,'published_on':None,'variants':[variant]}
+        variants=[]
+        for s in specs:
+            variant={'sku':s['sku'],'price':j['price'],'requires_shipping':True,'inventory_management':'bizweb','inventory_policy':'deny','inventory_quantity':s['inventory']}
+            if multi: variant['option1']=s['option1']
+            if 'compare_at_price' in j: variant['compare_at_price']=j['compare_at_price']
+            if 'grams' in j: variant.update(grams=j['grams'],weight=j['grams'],weight_unit='g')
+            variants.append(variant)
+        product={'name':j['name'],'alias':j['alias'],'content':j['description'],'vendor':j['vendor'],'product_type':j['product_type'],'tags':marker,'published_on':None,'variants':variants}
+        if multi: product['options']=[{'name':'Màu sắc'}]
         pid=one(write('POST','products.json',{'product':product}),'product')['id']
         p=one(read(client,'GET',f'products/{pid}.json'),'product')
         if p.get('published_on'):
@@ -153,3 +176,5 @@ def run_catalog_job(client, read, list_all, one, out, fail, now=None):
     p=one(read(client,'GET',f'products/{pid}.json'),'product')
     if not p.get('published_on') or not identity(p) or done not in tags(p) or not draft_values(p): raise fail('Publish verification failed')
     out.update(state='published_verified',price=j['price'],inventory=j['inventory'],published=True)
+    if multi: out['variants']=specs
+    if 'compare_at_price' in j: out['compare_at_price']=j['compare_at_price']

@@ -50,3 +50,12 @@ with tempfile.TemporaryDirectory() as d:
     out={}; c.run_catalog_job(Store(),read,listed,one,out,Stop,now+timedelta(days=2)); assert out['state']=='expired_or_invalid_window'
     c.JOB.unlink(); out={}; c.run_catalog_job(Store(),read,listed,one,out,Stop,now); assert out['state']=='idle'
     print('PASS: create, image/link verification, publish, retry no inventory reset, conflict, expiration, idle')
+    c.JOB.write_text(json.dumps(dict(req,inventory=596,compare_at_price=1500,variants=[{'sku':'TEST01','option1':'Trắng trong','inventory':215},{'sku':'TEST02','option1':'Xanh trắng trong','inventory':381}])))
+    s=Store(); out={}
+    c.run_catalog_job(s,read,listed,one,out,Stop,now)
+    assert out['state']=='published_verified' and out['compare_at_price']==1500
+    assert [(v['option1'],v['inventory_quantity'],v['compare_at_price']) for v in s.products[0]['variants']]==[('Trắng trong',215,1500),('Xanh trắng trong',381,1500)]
+    assert s.products[0]['options']==[{'name':'Màu sắc'}]
+    n=len(s.writes); s.products[0]['variants'][1]['inventory_quantity']=380
+    c.run_catalog_job(s,read,listed,one,{},Stop,now); assert len(s.writes)==n
+    print('PASS: two variants, compare price, independent stocks, retry no stock reset')
