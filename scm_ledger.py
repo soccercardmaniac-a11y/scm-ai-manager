@@ -167,6 +167,12 @@ class Ledger:
 
     def tick(self):
         with self.tx() as tx:self.advance(tx,self.now())
+
+    def idle(self):
+        with self.tx() as tx:
+            return not (tx.one("SELECT 1 FROM scma_lot WHERE status='open' LIMIT 1") or
+                        tx.one("SELECT 1 FROM scma_intent WHERE status IN ('created','waiting') OR "
+                               "(status='expired' AND expires>?) LIMIT 1",self.now()-1800))
     def resolve(self,tx,r,action,t,payout=None):
         require((r['status']=='pending' and action in ('approved','rejected','revoked')) or
                 (r['status']=='approved' and action in ('sent','rejected')),'duplicate')
@@ -265,25 +271,45 @@ def db_path():
         return '/var/data/scm-auctions-v1.sqlite3'
     return None
 
+def trial():
+    return os.getenv('SCM_AUCTION_TRIAL','0')!='0'
+
+def enabled():
+    return (not trial() and os.getenv('SCM_AUCTION_ENABLE')=='verified' and
+            os.getenv('SCM_SETTLEMENT_CHECK')=='passed')
+
 class Engine:
     def __init__(self,key,secret,report):
         self.info=report
         self.provider=Sapo(key,secret,os.getenv('SCM_QR_GATEWAY',''))
         self.db=None
-        self.info.update(ledger='not_attached',money=False)
-        if db_path():
-            try:
-                self.db=Ledger(db_path(),self.provider.gateway,os.getenv('SCM_HOLD_VARIANT',''),
-                    os.getenv('SCM_AUCTION_ENABLE')=='verified' and os.getenv('SCM_SETTLEMENT_CHECK')=='passed')
-                self.db.validate()
-                self.info.update(ledger='attached',mode='auction_live' if self.db.live else 'wallet_only',money=self.db.live)
-            except Exception as ex:
-                self.db=None
-                self.info.update(ledger='unavailable',database_error=type(ex).__name__)
+        self.info.update(ledger='not_attached',money=False,trial=trial())
+        self.path=db_path()
+        if self.path:self.attach()
+
+    def attach(self):
+        try:
+            candidate=Ledger(self.path,self.provider.gateway,os.getenv('SCM_HOLD_VARIANT',''),enabled())
+            candidate.validate()
+            if candidate.pg:
+                from scm_pgcheck import check
+                self.info['postgres_test']='checking'
+                require(check(self.path),'postgres_test')
+                self.info['postgres_test']='passed_rolled_back'
+            self.info.pop('database_error',None)
+            self.info.update(ledger='attached',mode='auction_live' if candidate.live else 'wallet_only',
+                             money=candidate.live,storage='postgres' if candidate.pg else 'disk',
+                             audit='balanced',member_storage='available')
+            self.db=candidate
+        except Exception as ex:
+            self.db=None
+            if self.info.get('postgres_test')=='checking':self.info['postgres_test']='failed'
+            self.info.update(ledger='unavailable',database_error=type(ex).__name__,money=False)
     def ready(self):return self.db is not None
     def public(self):return self.db.snapshot()
     def handle(self,cid,data):
         op=data.get('op')
+        require(not trial() or op in ('open','view'),'offline',503)
         code=None
         if op in ('open','view'):
             with self.db.tx() as tx:member=tx.one('SELECT cid FROM scma_member WHERE cid=?',cid)
@@ -294,26 +320,35 @@ class Engine:
         else:code=self.db.command(cid,data)
         return self.db.snapshot(cid,code)
     def run(self):
-        if not self.db:return
+        if not self.path:return
+        while not self.db:
+            self.info.update(scheduler='retry')
+            time.sleep(30)
+            self.attach()
         last_audit=0
         last_read=0
         while True:
             try:
-                self.db.tick()
-                if time.monotonic()-last_audit>=90:
+                if not last_audit or time.monotonic()-last_audit>=90:
                     self.db.validate()
+                    self.info.update(audit='balanced')
                     last_audit=time.monotonic()
+                if not self.db.live and self.db.idle():
+                    self.info.update(scheduler='ready',idle=True)
+                    time.sleep(60)
+                    continue
+                self.db.tick()
                 if time.monotonic()-last_read>=10:
                     tickets=self.db.reconcile_list()
                     if tickets and self.provider.gateway:
                         self.provider.observe(tickets,self.db.reconcile)
                     last_read=time.monotonic()
-                self.info.update(scheduler='ready')
+                self.info.update(scheduler='ready',idle=False)
             except Exception as exc:
                 if isinstance(exc,Stop) and exc.reason=='unbalanced':
                     self.db.live=False
                     self.db=None
-                    self.info.update(money=False,scheduler='audit_required',ledger='paused')
+                    self.info.update(money=False,scheduler='audit_required',ledger='paused',audit='failed')
                     return
                 self.info.update(scheduler='retry')
                 time.sleep(6)

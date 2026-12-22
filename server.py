@@ -292,7 +292,7 @@ async def health(request):
 
 import scm_identity,scm_portal,scm_ledger,scm_hold,logging
 logging.getLogger("httpx").setLevel(logging.WARNING)
-auction_status=theme_info['auction_release']={'tag':'registration5','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+auction_status=theme_info['auction_release']={'tag':'wallet6','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
 auction_engine=scm_ledger.Engine(KEY,SECRET,auction_status)
 scm_identity.install(mcp, KEY, SECRET, auction_status, auction_engine)
 def check_auction_support():
@@ -300,6 +300,10 @@ def check_auction_support():
     if auction_status['state']=='live_verified':
         with httpx.Client(auth=(KEY,SECRET),timeout=22,follow_redirects=False,trust_env=False) as c:
             scm_hold.run(c,api,listing,auction_status)
+        try:
+            auction_status['qr_metadata']=auction_engine.provider.qr_compatibility()
+        except Exception:
+            auction_status['qr_metadata']='unavailable'
 
 if __name__=='__main__':
     Thread(target=startup, daemon=True).start()

@@ -1,7 +1,7 @@
 """Private operations on the SCM host. No browser routes, credentials or bank transfers."""
 import argparse,os,time,sys,json,re
 from datetime import datetime,timezone,timedelta
-from scm_ledger import Ledger,db_path,Stop,require
+from scm_ledger import Ledger,db_path,Stop,require,enabled,trial
 from scm_evidence import Sapo,canonical_id,vnd,HOLD
 from scm_hold import SKU,ALIAS
 VN=timezone(timedelta(hours=7))
@@ -74,7 +74,8 @@ def main():
     path=db_path()
     require(path,'missing_durable_storage')
     sapo=Sapo(os.environ['SAPO_API_KEY'],os.environ['SAPO_API_SECRET'],os.getenv('SCM_QR_GATEWAY',''))
-    db=Ledger(path,sapo.gateway,os.getenv('SCM_HOLD_VARIANT',''),os.getenv('SCM_AUCTION_ENABLE')=='verified' and os.getenv('SCM_SETTLEMENT_CHECK')=='passed')
+    require(not trial() or args.action in ('check','review'),'trial')
+    db=Ledger(path,sapo.gateway,os.getenv('SCM_HOLD_VARIANT',''),enabled())
     db.validate()
     print(json.dumps(process(db,sapo,args),ensure_ascii=False))
 if __name__=='__main__':

@@ -17,6 +17,15 @@ Dùng máy chủ hoạt động liên tục, đồng hồ chuẩn và nguồn l�
 
 Không đưa biến bí mật hoặc dữ liệu khách lên Git. Không xóa hoặc thay DSN khi đã có giao dịch. Chạy `python scm_ops.py check` trên máy chủ để kiểm tra cân đối. Kiểm tra lại dữ liệu sau khi triển khai lại và thử phục hồi bản sao lưu trước khi mở thu tiền. Nếu có lỗi, tạm dừng nhận mới và giữ các đơn đang chờ để đối chiếu. Tắt nhận cọc bằng cách bỏ `SCM_AUCTION_ENABLE`. Giữ máy chủ và công việc đối soát hoạt động.
 
+### Cấu hình Render
+
+Nhánh `scm-auction-storage` có hai tệp cấu hình dùng cho cùng một máy chủ và một cơ sở dữ liệu. Chỉ chọn một tệp trong Blueprint của SCM. Tắt đồng bộ tự động cấu hình hạ tầng. Máy chủ vẫn nhận mã ứng dụng từ nhánh `main`. Render tự gắn chuỗi kết nối nội bộ vào `SCM_AUCTION_DSN` và chặn kết nối công khai tới PostgreSQL. Giữ nguyên các khóa Sapo đã có trong Render.
+
+- `render-auction-trial.yaml` dùng tài nguyên miễn phí. Cơ sở dữ liệu của gói này hết hạn sau 30 ngày và không có sao lưu. Khi `SCM_AUCTION_TRIAL=1` chỉ cho phép đăng ký và xem ví. Chưa thể cọc, trả giá hay rút. Cần nâng cấp trước khi hết hạn nếu muốn giữ dữ liệu.
+- `render-auction.yaml` dùng máy chủ chạy liên tục và PostgreSQL 1 GB có phí. Đọc kỹ mục thay đổi trên Render và chi phí trước khi duyệt. Nếu nâng cấp từ bản thử, xác nhận giữ nguyên mã cơ sở dữ liệu, kiểm tra sao lưu, sau đó đặt `SCM_AUCTION_TRIAL=0` trên máy chủ. Render giữ lại biến cũ nếu chỉ bỏ biến khỏi tệp. Đổi gói không tự cho phép thu tiền.
+
+Khi khởi động với PostgreSQL, máy chủ kiểm tra cân đối sổ và thử luồng cọc, trả giá, hoàn tiền, yêu cầu rút, hủy yêu cầu và dùng lại cọc trong các bảng tạm riêng của một kết nối. Giao dịch kiểm thử luôn hủy bỏ. Kiểm tra kết quả `postgres_test=passed_rolled_back`, `ledger=attached`, `audit=balanced` và `scheduler=ready`. Mục `qr_metadata` chỉ phản ánh cấu trúc giao dịch web mẫu. Phải xác nhận riêng tình huống thanh toán cọc thật.
+
 ## Kiểm tra QR Sapo
 
 1. Xác nhận đúng biến thể `SCM-AUCTION-HOLD-20000` giá 20.000đ. Loại khỏi mã giảm giá, phí vận chuyển và nhóm bán thông thường. Bản chuẩn bị có tồn kho 0 và chưa xuất bản. Không mở nếu khách có thể tự mua ngoài phiên mà không được cảnh báo.
@@ -37,4 +46,4 @@ Các thao tác dưới đây chạy trong phiên quản trị riêng của máy 
 
 ## Kiểm thử không thu tiền
 
-Chạy `python -m unittest test_scm_identity test_scm_ledger test_scm_ops`, `python test_auction_release.py` và `node --test auction/tests/sapo.test.mjs`. Các bài thử dùng hồ sơ giả lập hoặc cơ sở dữ liệu tạm. Kết quả đạt không thay cho xác nhận ngân hàng thật.
+Chạy `python -m unittest test_scm_identity test_scm_ledger test_scm_ops test_scm_storage`, `python test_auction_release.py` và `node --test auction/tests/sapo.test.mjs`. Các bài thử dùng hồ sơ giả lập hoặc cơ sở dữ liệu tạm. Kết quả đạt không thay cho xác nhận ngân hàng thật.

@@ -71,6 +71,29 @@ class Sapo:
         r=c.get(ADMIN+path,params=args)
         r.raise_for_status()
         return r.json()
+    def qr_compatibility(self):
+        """Read minimal metadata. Never treat a normal shop order as a deposit."""
+        with self.client() as c:
+            orders=self.read(c,'orders.json',status='any',limit=20,
+                             fields='id,source_name,financial_status,cancelled_on')['orders']
+            sample=[canonical_id(o.get('id')) for o in orders if o.get('source_name')=='web'
+                    and o.get('financial_status')=='paid' and o.get('cancelled_on') is None]
+            state='no_eligible_sample'
+            for oid in [i for i in sample if i][:3]:
+                rows=self.read(c,'orders/'+oid+'/transactions.json',
+                    fields='id,order_id,kind,status,amount,currency,created_on,gateway,payment_method_id,test')['transactions']
+                state='unconfirmed' if state=='no_eligible_sample' else state
+                if not isinstance(rows,list) or len(rows)!=1:continue
+                row=rows[0]
+                if not (row.get('kind') in ('sale','capture') and row.get('status')=='success' and
+                        row.get('test') in (None,False) and row.get('currency')=='VND' and
+                        canonical_id(row.get('order_id'))==oid and canonical_id(row.get('id')) and
+                        instant(row.get('created_on'))>0 and vnd(row.get('amount'))>0):continue
+                if 'qr' in str(row.get('gateway') or '').casefold():
+                    state='qr_name_only'
+                    if canonical_id(row.get('payment_method_id'))=='7665769':
+                        return 'qr_method_observed'
+            return state
     def observe(self,tickets,commit):
         # Only codes minted by our server are considered. No public order lookup or confirm API.
         if not tickets:return
