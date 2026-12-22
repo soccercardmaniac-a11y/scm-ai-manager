@@ -290,11 +290,12 @@ def test_product_action() -> dict:
 async def health(request):
     return JSONResponse({'status':'ok'})
 
-import scm_identity,scm_portal,scm_ledger,scm_hold,logging
+import scm_identity,scm_portal,scm_ledger,scm_hold,scm_desk,logging
 logging.getLogger("httpx").setLevel(logging.WARNING)
-auction_status=theme_info['auction_release']={'tag':'desk-link1','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+auction_status=theme_info['auction_release']={'tag':'desk1','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
 auction_engine=scm_ledger.Engine(KEY,SECRET,auction_status)
 scm_identity.install(mcp, KEY, SECRET, auction_status, auction_engine)
+scm_desk.install(mcp,SECRET,auction_engine,auction_status)
 def check_auction_support():
     scm_portal.start(KEY,SECRET,api,get_asset,auction_status)
     if auction_status['state']=='live_verified':

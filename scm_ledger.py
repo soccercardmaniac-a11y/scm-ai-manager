@@ -33,9 +33,13 @@ class Ledger:
         self.variant=canonical_id(variant)
         self.live=bool(accept and self.variant and gateway and 'qr' in gateway.casefold())
         self.now=lambda:int(clock())
+        self.desk=not self.pg
         with self.tx() as tx:
             for cmd in SCHEMA.split(';'):
                 if cmd.strip():tx.do(cmd)
+            if self.desk:
+                from scm_desk import DB_SCHEMA
+                for cmd in DB_SCHEMA:tx.do(cmd)
     @contextmanager
     def tx(self):
         if self.pg:
@@ -66,12 +70,20 @@ class Ledger:
             tx.do('INSERT INTO scma_member(cid,created) VALUES(?,?) ON CONFLICT(cid) DO NOTHING',cid,created)
 
     def schedule(self,lot,title,image,start,stop,opening,step):
+        with self.tx() as tx:
+            self.schedule_in(tx,lot,title,image,start,stop,opening,step)
+
+    def schedule_in(self,tx,lot,title,image,start,stop,opening,step,local=False):
         require(re.fullmatch('[A-Za-z0-9_-]{3,48}',lot) and 0<len(title)<160,'invalid')
-        require(re.fullmatch(r'https://(?:[a-z0-9-]+\.)*(?:dktcdn\.net|sapocdn\.net|scmhobbystore\.com)/[^\s]+',image),'invalid')
+        if local:
+            from scm_desk import SERVICE
+            require(re.fullmatch(re.escape(SERVICE+'/media/'+lot+'/')+r'[a-f0-9]{64}\.jpg',image),'invalid')
+        else:
+            require(re.fullmatch(r'https://(?:[a-z0-9-]+\.)*(?:dktcdn\.net|sapocdn\.net|scmhobbystore\.com)/[^\s]+',image),'invalid')
+            if getattr(self,'desk',False):require(not tx.one('SELECT id FROM scma_item WHERE id=?',lot),'duplicate')
         require(all(type(n) is int for n in (start,stop,opening,step)) and stop>start and
                 1000000<=opening<=10**9 and 0<step<=10**8 and stop>self.now(),'invalid')
-        with self.tx() as tx:
-            tx.do("INSERT INTO scma_lot(id,title,image,start,stop,opening,step,status,price) VALUES(?,?,?,?,?,?,?,'open',?)",lot,title,image,start,stop,opening,step,opening)
+        tx.do("INSERT INTO scma_lot(id,title,image,start,stop,opening,step,status,price) VALUES(?,?,?,?,?,?,?,'open',?)",lot,title,image,start,stop,opening,step,opening)
 
     def move(self,tx,key,cid,t,label,f=0,h=0,w=0,lot=None):
         changed=tx.do("UPDATE scma_member SET free=free+?,held=held+?,wait=wait+? WHERE cid=? AND free+?>=0 AND held+?>=0 AND wait+?>=0",f,h,w,cid,f,h,w)
@@ -243,6 +255,9 @@ class Ledger:
                         data.update(winner=True,due=l['due'],paid=bool(l['paid']),paymentReady=self.live and bool(l['variant']))
                     data['intent']=check(tx.one("SELECT * FROM scma_intent WHERE cid=? AND lot=? AND status IN ('created','waiting','review') ORDER BY created DESC LIMIT 1",cid,lot))
                 out['lots'].append(data)
+            if getattr(self,'desk',False):
+                from scm_desk import decorate
+                decorate(tx,out)
             return out
 
     def reconcile_list(self):

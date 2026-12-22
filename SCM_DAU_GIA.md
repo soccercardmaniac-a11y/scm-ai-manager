@@ -2,6 +2,21 @@
 
 Khách vào [Đấu giá thẻ](https://scmhobbystore.com/dau-gia) bằng tài khoản cửa hàng. Mục tập trả giá dùng số liệu riêng. Không nhập số dư thử vào sổ thật.
 
+## Quản lý trên website
+
+Đăng nhập bằng tài khoản chủ cửa hàng rồi vào **Đấu giá thẻ → Quản lý đấu giá** hoặc [mở trang quản lý](https://scmhobbystore.com/dau-gia?quan-tri=1). Tài khoản này không thể tham gia trả giá.
+
+1. Chọn **Tạo phiên**. Nhập tên thẻ, mô tả tình trạng, giá khởi điểm và bước giá theo đồng. Chọn tối đa 4 ảnh JPG, PNG hoặc WebP. Ảnh đầu tiên làm bìa. Giờ mở và giờ chốt theo giờ Việt Nam.
+2. Chọn **Lưu nháp** để xem lại. Giờ mở và giờ chốt có thể bổ sung sau. Khi đăng, thẻ xuất hiện trong mục Đấu giá, không tự tạo sản phẩm bán lẻ hoặc trừ tồn kho Sapo. Cất riêng thẻ để tránh bán trùng.
+3. Chọn **Đăng giới thiệu** rồi xác nhận để khách xem. Thẻ tự ẩn khi đến giờ chốt nếu đã đặt giờ. Bản giới thiệu không tự chuyển thành phiên thu cọc. Dùng **Ẩn để chỉnh sửa** khi cần thay đổi. Tìm bản đã cất trong bộ lọc **Lưu trữ** để khôi phục.
+4. **Mở nhận giá** chỉ hoạt động khi đủ điều kiện vận hành bên dưới, sản phẩm cọc hợp lệ, có ảnh, giờ mở ở tương lai, giờ chốt sau giờ mở và giá khởi điểm từ 1.000.000đ theo cấu hình hiện hành. Kiểm tra kỹ trước khi xác nhận vì nội dung và giá sẽ khóa. Chọn **Cập nhật** để xem giá mới, người tham gia và tình trạng cọc. Hủy phiên trả cọc đã ghi nhận về ví, giao dịch đang chờ cần đối soát riêng.
+5. Trong **Thanh toán**, chọn phiên thắng để xem số còn phải thu. Chuẩn bị sản phẩm trên Sapo theo đúng giá và SKU hiển thị rồi gắn mã sản phẩm. Chỉ đối soát thành công mới ghi nhận thanh toán.
+6. Trong **Rút tiền**, chọn mã khách để tra cứu liên hệ. Xác minh người nhận riêng, duyệt yêu cầu, tự chuyển khoản rồi ghi mã giao dịch sau khi thành công. Chỉ từ chối khi chưa chi tiền.
+
+Máy chủ đối chiếu tài khoản Sapo đã xác thực với `SCM_AUCTION_OWNER_REF` trong Render ở từng yêu cầu quản trị. Mã đối chiếu không dùng để đăng nhập. Không ghi mã thật vào kho mã nguồn. Nếu đổi tài khoản chủ, gỡ quyền cũ và đối chiếu lại với chủ cửa hàng trước khi cấp quyền mới. Không cấp quyền qua tên hiển thị hoặc email tự nhập.
+
+Bản quản lý dùng ổ SQLite đang gắn trên SCM. Tệp JPEG ở `/var/data/scm-auction-media` nằm riêng với bản sao sổ. Sao lưu cả thư mục này khi sao lưu dữ liệu ra ổ khác. Đường dẫn ảnh chỉ mở công khai khi thẻ đang giới thiệu hoặc thuộc phiên đang mở, sắp mở hoặc đã có người thắng. Ẩn thẻ không thể thu hồi bản ảnh người xem đã tải trước đó.
+
 ## Ba trạng thái
 
 - **Đăng ký** — Sapo ký xác nhận khách đã đăng nhập. Máy chủ kiểm tra chữ ký và hạn 90 giây. Khi khách chủ động kích hoạt, hệ thống ghi thời điểm đăng ký vào trường riêng của hồ sơ Sapo. Không có quyền xác nhận tiền từ trình duyệt.
@@ -46,7 +61,7 @@ Khi khởi động với PostgreSQL, máy chủ kiểm tra cân đối sổ và 
 
 ## Lệnh dành cho người quản lý
 
-Các thao tác dưới đây chạy trong phiên quản trị riêng của máy chủ. Không có API công khai cho các lệnh này. Thời gian theo giờ Việt Nam, số tiền tính bằng đồng. Không dùng nhật ký công khai để xuất danh sách khách.
+Các lệnh bảo trì dưới đây chạy trong phiên quản trị riêng của máy chủ. Thời gian theo giờ Việt Nam, số tiền tính bằng đồng. Không dùng nhật ký công khai để xuất danh sách khách.
 
 - `python scm_ops.py schedule MA_PHIEN "Tên thẻ" URL_ANH YYYY-MM-DDTHH:MM YYYY-MM-DDTHH:MM GIA_DAU BUOC_GIA` tạo phiên sau khi đã kiểm tra nguồn hàng và giờ mở. Ảnh phải thuộc SCM hoặc CDN Sapo. Bản này dùng giá khởi điểm từ 1.000.000đ cho mức cọc 20.000đ. Xác nhận điều kiện áp dụng khoản 2 và 3 Điều 199 Luật Thương mại cũng như các yêu cầu tổ chức đấu giá trước khi bán.
 - `python scm_ops.py cancel MA_PHIEN SO_LUOT_HIEN_TAI` hủy phiên đang mở, trả cọc về sổ của người tham gia. Nếu số lượt đã thay đổi, kiểm tra lại trước khi quyết định.

@@ -1,0 +1,347 @@
+// SCM. Everything on this page is fetched again from the verified owner endpoint.
+// Customer proofs are transient, never sent in URLs or written to storage.
+const endpoint='https://scm-ai-manager.onrender.com/scm/auction/desk';
+const css=__SCM_CSS__;
+const esc=s=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+const cash=n=>Number(n).toLocaleString('vi-VN')+'₫';
+const date=t=>t?new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'short'}):'Chưa đặt';
+const vn=t=>t?new Date((t+25200)*1000).toISOString().slice(0,16):'';
+const stamp=s=>s?Date.parse(s+':00+07:00')/1000:null;
+const jpeg='data:image/jpeg;base64,';
+const states={draft:'Bản nháp',archived:'Lưu trữ',preview:'Đang giới thiệu',expired:'Hết giới thiệu',open:'Đang đấu',upcoming:'Sắp mở',won:'Có người thắng',empty:'Không có giá',cancelled:'Đã hủy',pending:'Chờ duyệt',approved:'Chờ chuyển tiền',rejected:'Đã từ chối',sent:'Đã chuyển',revoked:'Khách đã hủy',held:'Đang giữ',applied:'Đã khấu trừ',returned:'Đã hoàn ví',created:'Đã tạo',waiting:'Đang chờ',review:'Cần đối soát',paid:'Đã thanh toán',unpaid:'Chờ thanh toán'};
+const errors={session:'Phiên đăng nhập đã hết. Hãy đăng nhập lại bằng tài khoản quản lý.',forbidden:'Tài khoản này không có quyền quản lý.',storage:'Chưa kết nối được ổ lưu trữ.',invalid:'Kiểm tra lại thông tin vừa nhập.',offline:'Chưa thể nhận giá. Cần xác minh thanh toán QR và bật thu cọc trước.',missing:'Không tìm thấy dữ liệu. Hãy tải lại trang.',changed:'Dữ liệu đã thay đổi. Hãy cập nhật lại trước khi tiếp tục.',locked:'Hãy ẩn bản giới thiệu trước khi sửa. Phiên đã lên lịch được khóa nội dung.',photo:'Ảnh không hợp lệ. Hãy chọn ảnh JPG, PNG hoặc WebP khác.',duplicate_photo:'Đã có ảnh này. Mỗi ảnh chỉ cần tải một lần.',photo_required:'Thêm ít nhất một ảnh trước khi đăng.',disk:'Ổ lưu ảnh sắp đầy. Hãy kiểm tra dung lượng trên máy chủ.',time:'Kiểm tra giờ mở và giờ chốt. Giờ chốt phải sau giờ mở và chưa trôi qua.',minimum:'Phiên thu cọc hiện cần giá khởi điểm từ 1.000.000₫.',duplicate:'Thao tác hoặc mã giao dịch đã được ghi nhận. Hãy cập nhật lại.',slow:'Thao tác quá nhanh. Hãy đợi một phút rồi thử lại.',variant:'Kiểm tra mã SKU, tồn kho và giá bán trên Sapo.',invalid_product:'Nhập mã sản phẩm Sapo bằng số.',not_published:'Sản phẩm thanh toán chưa hiển thị trên Sapo.',already_used:'Sản phẩm này đã dùng để thanh toán phiên khác.',payment_started:'Khách đã bắt đầu thanh toán.',hold_setup:'Sản phẩm cọc trên Sapo chưa sẵn sàng.',shipping:'Kiểm tra cấu hình sản phẩm cọc trên Sapo.',service:'Chưa xác nhận được kết quả. Hãy kiểm tra lại danh sách trước khi thực hiện lại.'};
+const paths={add:'M5 12h14M12 5v14',back:'m10 5-7 7 7 7M3 12h18',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6',refresh:'M21 5v6h-6M3 19v-6h6M20 10a8 8 0 0 0-15-2M4 14a8 8 0 0 0 15 2',upload:'M4 15v5h16v-5M12 16V3m-5 5 5-5 5 5',card:'M5 3h14v18H5zM8 15h8M8 18h4M8 6h8v6H8z',lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',eye:'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',next:'m9 5 7 7-7 7',check:'m4 12 5 5L20 6',close:'M6 6l12 12M6 18 18 6'};
+const icon=k=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
+const btn=(op,text,cls='',id='',ico='',disabled=false)=>`<button type="button" data-act="${esc(op)}" data-id="${esc(id)}" class="${cls}" ${disabled?'disabled':''}>${ico?icon(ico):''}${esc(text)}</button>`;
+const badge=s=>`<span class="badge ${esc(s)}">${esc(states[s]||s)}</span>`;
+const who=cid=>btn('customer','Khách #'+cid,'link',cid);
+const stat=(name,val)=>`<div><small>${esc(name)}</small><b>${esc(val)}</b></div>`;
+const grid=(titles,rows)=>rows.length?`<div class="scroll"><table><thead><tr>${titles.map(t=>'<th>'+esc(t)+'</th>').join('')}</tr></thead><tbody>${rows.map(cols=>'<tr>'+cols.map(val=>'<td>'+val+'</td>').join('')+'</tr>').join('')}</tbody></table></div>`:'<p class="muted pad">Chưa có dữ liệu.</p>';
+const illustration=`<svg viewBox="0 0 160 112" class="cards" aria-hidden="true">
+<ellipse cx="80" cy="99" rx="62" ry="5" fill="#eaf0f8"/><g stroke-width="2" stroke-linejoin="round">
+<g transform="rotate(-17 67 59)"><rect x="34" y="18" width="52" height="74" rx="6" fill="#bfe9e6" stroke="#148980"/><rect x="40" y="24" width="40" height="62" rx="3" fill="none" stroke="#fff"/></g>
+<g transform="rotate(15 99 60)"><rect x="75" y="17" width="54" height="76" rx="6" fill="#b9d5ff" stroke="#1460d2"/><rect x="81" y="23" width="42" height="64" rx="3" fill="#e1efff" stroke="#fff"/></g>
+<rect x="52" y="9" width="56" height="82" rx="6" fill="white" stroke="#173459"/><rect x="58" y="15" width="44" height="57" rx="3" fill="#145ad7"/>
+<path d="M58 54 96 15h6v13L58 71z" fill="#3178ed"/><path d="m80 27 5 10 11 2-8 8 2 11-10-5-10 5 2-11-8-8 11-2z" fill="white"/><path d="M60 81h26m6 0h7" stroke="#173459" stroke-linecap="round"/><path d="M17 35h10m-5-5v10M131 11h12m-6-6v12" stroke="#148980" stroke-linecap="round"/></g></svg>`;
+
+async function compress(file){
+ if(!/^image\/(jpeg|png|webp)$/.test(file.type)||file.size>20971520)throw Error('photo');
+ const url=URL.createObjectURL(file);
+ try{
+  const image=new Image();image.src=url;
+  await image.decode().catch(()=>{throw Error('photo')});
+  for(const [edge,q] of [[1600,.88],[1440,.81],[1280,.75],[1024,.72],[800,.65]]){
+   const k=Math.min(1,edge/Math.max(image.naturalWidth,image.naturalHeight));
+   const canvas=document.createElement('canvas');
+   canvas.width=Math.round(image.naturalWidth*k);canvas.height=Math.round(image.naturalHeight*k);
+   if(Math.min(canvas.width,canvas.height)<32)throw Error('photo');
+   const ctx=canvas.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);
+   ctx.drawImage(image,0,0,canvas.width,canvas.height);
+   const result=canvas.toDataURL('image/jpeg',q).split(',')[1];
+   if(result&&result.length*3/4<=560*1024)return result;
+  }
+  throw Error('photo')
+ }finally{URL.revokeObjectURL(url)}
+}
+
+export async function mount(host,ticket){
+ if(window.self!==window.top)throw Error('session');
+ const root=host.attachShadow({mode:'open'});
+ const $=selector=>root.querySelector(selector);
+ root.innerHTML=`<style></style><section aria-label="Quản lý đấu giá"><main tabindex="-1"><p>Đang tải danh sách phiên…</p></main><div id="notice" role="status" hidden></div><dialog aria-labelledby="question"></dialog></section>`;
+ $('style').textContent=css;
+ const main=$('main'),dialog=$('dialog'),notice=$('#notice');
+ let data,tab='lots',filter='',search='',current=null,photos=[],busy=false,dirty=false,expired=false;
+ let pending=null,timer,seq=0;
+ function tell(message,bad=false){
+  clearTimeout(timer);notice.hidden=false;notice.className=bad?'bad':'';
+  notice.textContent=message;timer=setTimeout(()=>notice.hidden=true,bad?9500:4500)
+ }
+ function fail(e){
+  const key=e.message,text=errors[key]||errors.service;
+  if(['session','forbidden'].includes(key)){
+   expired=true;seq++;data=current=pending=null;photos=[];dirty=false;
+   dialog.close();dialog.replaceChildren();
+   main.innerHTML=`<div class="panel empty"><h2>${esc(text)}</h2><a class="button" href="/dau-gia?quan-tri=1">Tải lại</a></div>`
+  }else tell(text,true)
+ }
+ async function api(op,args={},write=false){
+  const proof=await ticket(write);
+  if(expired||!proof)throw Error('session');
+  const stop=new AbortController(),timeout=setTimeout(()=>stop.abort(),35000);
+  try{
+   const response=await fetch(endpoint,{method:'POST',body:JSON.stringify({...args,op,proof}),headers:{'content-type':'application/json'},credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal:stop.signal});
+   const json=await response.json();
+   if(!response.ok||json.error)throw Error(json.error||'service');
+   if(expired)throw Error('session');
+   return json
+  }finally{clearTimeout(timeout)}
+ }
+ async function change(op,args){
+  const value=JSON.stringify([op,args]);
+  if(pending?.value!==value)pending={key:crypto.randomUUID(),value};
+  const result=await api(op,{...args,key:pending.key,confirm:op},true);
+  pending=null;return result
+ }
+ async function run(fn){
+  if(busy||expired)return;
+  busy=true;notice.hidden=true;main.inert=true;main.setAttribute('aria-busy','true');
+  try{await fn()}catch(e){fail(e)}
+  finally{busy=false;main.inert=false;main.removeAttribute('aria-busy')}
+ }
+ function ask(title,text,button,kind='',field=''){
+  dialog.innerHTML=`<h2 id="question">${esc(title)}</h2><p class="lines">${esc(text)}</p><form method="dialog">${field}<div class="bar right"><button value="no" formnovalidate type="button" id="no">Quay lại</button><button class="${kind||'primary'}" value="yes" type="submit">${esc(button)}</button></div></form>`;
+  $('#no').onclick=()=>dialog.close('no');dialog.returnValue='no';
+  return new Promise(resolve=>{
+   dialog.onclose=()=>{const result=dialog.returnValue==='yes'?{value:$('#reference')?.value.trim()}:null;dialog.replaceChildren();resolve(result)};
+   dialog.showModal()
+  })
+ }
+ const back=`<a class="back" href="/dau-gia">${icon('back')}Trang đấu giá</a>`;
+ const add=()=>btn('add','Tạo phiên','primary','','add');
+ function head(title,actions='',home=false){
+  return `<header><div>${home?back:btn('list','Danh sách phiên','link','','back')}<h1>${esc(title)}</h1></div><div class="bar">${actions}</div></header>`
+ }
+ function page(html){
+  seq++;main.innerHTML=html;
+  if(host.getBoundingClientRect().top<0)host.scrollIntoView({block:'start'})
+ }
+ function noItems(title,text='',action=''){
+  return `<div class="empty">${illustration}<h2>${esc(title)}</h2>${text?'<p>'+esc(text)+'</p>':''}${action}</div>`
+ }
+ function showTabs(){
+  const n=data.withdrawals.filter(w=>['pending','approved'].includes(w.status)).length;
+  const d=data.items.filter(i=>i.status==='won'&&!i.paid).length+data.review.length;
+  return '<nav aria-label="Mục quản lý">'+[['lots','Phiên đấu giá',0],['dues','Thanh toán',d],['withdraw','Rút tiền',n]].map(([key,t,n])=>`<button type="button" data-act="tab" data-id="${key}" aria-pressed="${key===tab}">${t}${n?' <span>'+n+'</span>':''}</button>`).join('')+'</nav>'
+ }
+ function list(){
+  current=null;photos=[];dirty=false;
+  const notice=data.live?'':`<div class="info">${icon('lock')}<div><b>Chưa bật thu cọc.</b> Bạn có thể lưu nháp và đăng giới thiệu. Khách chưa thể trả giá.</div></div>`;
+  page(head('Quản lý đấu giá',btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+'<div id="pane"></div>');
+  if(tab==='dues')return paymentList();
+  if(tab==='withdraw')return withdrawals();
+  $('#pane').innerHTML=`<section class="panel">${data.items.length?`<div class="tools"><label class="search">${icon('search')}<input type="search" aria-label="Tìm phiên" placeholder="Tìm theo tên thẻ hoặc mã phiên" value="${esc(search)}" id="search"></label><select id="status" aria-label="Trạng thái phiên">${['','draft','preview','upcoming','open','won','empty','cancelled','expired','archived'].map(s=>`<option value="${s}" ${s===filter?'selected':''}>${s?states[s]:'Tất cả trạng thái'}</option>`).join('')}</select></div>`:''}<div id="results"></div></section>`;
+  if($('#search')){
+   $('#search').oninput=e=>{search=e.target.value;rows()};
+   $('#status').onchange=e=>{filter=e.target.value;rows()}
+  }
+  rows()
+ }
+ async function getPhoto(item,key){
+  const result=await api('photo',{id:item.id,photo:key});
+  return jpeg+result.image
+ }
+ function rows(){
+  const norm=v=>String(v).toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'').replaceAll('đ','d');
+  const results=data.items.filter(i=>(filter?i.status===filter:i.phase!=='archived')&&norm(i.title+' '+i.id).includes(norm(search.trim())));
+  const here=++seq;
+  if(!results.length){
+   $('#results').innerHTML=filter||search?noItems('Không có phiên phù hợp','',btn('reset','Bỏ bộ lọc')):noItems('Tạo phiên đấu giá đầu tiên','Thêm ảnh thẻ, đặt giá khởi điểm và bước giá. Bạn có thể chọn giờ mở sau.',btn('add','Thêm thẻ đấu giá','primary','','add'));
+   return
+  }
+  $('#results').innerHTML=results.map((i,k)=>`<button type="button" class="row" data-act="detail" data-id="${esc(i.id)}"><span class="thumb" id="thumb${k}">${icon('card')}</span><span class="name"><b>${esc(i.title)}</b><small>${esc(i.id)}</small></span>${badge(i.status)}<span><small>${i.bids?'Giá cao nhất':'Khởi điểm'}</small><b>${cash(i.price)}</b></span><span><small>${i.status==='upcoming'?'Giờ mở':'Giờ chốt'}</small>${date(i.status==='upcoming'?i.start:i.stop)}</span>${icon('next')}</button>`).join('');
+  (async()=>{
+   for(const [k,item] of results.slice(0,24).entries()){
+    if(here!==seq||expired)return;
+    if(!item.photos.length)continue;
+    try{
+     const img=new Image();img.alt='';img.src=await getPhoto(item,item.photos[0]);
+     if(here===seq)$('#thumb'+k)?.replaceChildren(img)
+    }catch(e){if(['session','forbidden'].includes(e.message))fail(e)}
+   }
+  })()
+ }
+ async function refresh(){data=await api('overview');list()}
+
+ function editor(i={}){
+  if(!i.id){current=null;photos=[]}
+  dirty=false;
+  const money=(name,title,n,max)=>`<label>${title} (₫)<input name="${name}" type="number" inputmode="numeric" required min="1" step="1" max="${max}" placeholder="Nhập số tiền" value="${n||''}"><small id="hint-${name}"></small></label>`;
+  const datetime=(name,label)=>`<label>${label}<input name="${name}" type="datetime-local" value="${vn(i[name])}"></label>`;
+  page(head(i.id?'Sửa bản nháp':'Tạo phiên đấu giá')+`<form id="editor" autocomplete="off">
+   <div class="columns"><div class="stack">
+    <section class="panel pad stack"><h2>Thông tin thẻ</h2>
+     <label>Tên sản phẩm<input name="title" maxlength="155" required placeholder="Tên cầu thủ, bộ thẻ, năm phát hành…" value="${esc(i.title)}"></label>
+     <label>Mô tả <small>(tùy chọn)</small><textarea name="description" maxlength="2400" rows="4" placeholder="Tình trạng, số seri, điểm grading và lưu ý cho người mua">${esc(i.description)}</textarea></label>
+     <div><h3>Ảnh sản phẩm</h3><p class="muted">Tối đa 4 ảnh JPG, PNG hoặc WebP. Mỗi ảnh dưới 20 MB.</p></div>
+     <div id="photos"></div><label id="drop">${icon('upload')}<b>Chọn ảnh hoặc kéo thả vào đây</b><input aria-label="Tải ảnh sản phẩm" type="file" accept="image/jpeg,image/png,image/webp" multiple id="files"></label>
+    </section>
+   </div>
+   <aside class="stack"><section class="panel pad stack"><h2>Giá và thời gian</h2>
+    <div class="pair">${money('opening','Giá khởi điểm',i.opening,1000000000)}${money('step','Bước giá',i.step,100000000)}</div>
+    <div><h3>Lịch dự kiến</h3><p class="muted">Giờ Việt Nam (GMT+7). Có thể để trống và bổ sung sau.</p></div>
+    ${datetime('start','Bắt đầu')}${datetime('stop','Kết thúc')}
+    <div class="note"><b>Tiền cọc · ${cash(data.hold)}/người/phiên</b><p>Chỉ áp dụng khi mở nhận giá. Lưu nháp và đăng giới thiệu đều không thu cọc.</p></div>
+    <button class="primary" type="submit">${icon('check')}Lưu nháp</button>
+    <small>Chỉ bạn thấy bản nháp. Sau khi lưu, bạn có thể kiểm tra và đăng giới thiệu cho khách.</small>
+   </section></aside></div></form>`);
+  const f=$('#editor');
+  f.onsubmit=e=>{e.preventDefault();run(()=>save(f,i))};
+  const hint=()=>{for(const name of ['opening','step']){
+   const n=f.elements[name].valueAsNumber;$('#hint-'+name).textContent=n>0?cash(n):''
+  }};
+  hint();f.oninput=()=>{dirty=true;hint()};
+  $('#files').onchange=e=>{const files=Array.from(e.currentTarget.files);e.currentTarget.value='';run(()=>upload(files))};
+  const drop=$('#drop');drop.ondragover=e=>{e.preventDefault();drop.classList.add('drag')};drop.ondragleave=()=>drop.classList.remove('drag');
+  drop.ondrop=e=>{e.preventDefault();drop.classList.remove('drag');const files=Array.from(e.dataTransfer.files);run(()=>upload(files))};
+  drawPhotos()
+ }
+ function drawPhotos(){
+  $('#photos').innerHTML=photos.map(({src},k)=>`<div class="photo"><img alt="Ảnh ${k+1}" src="${esc(src)}">${k?btn('cover','Làm bìa','link',k):'<b>Ảnh bìa</b>'}${btn('remove','Bỏ ảnh','link danger',k)}</div>`).join('');
+  $('#drop').hidden=photos.length>=4
+ }
+ async function upload(files){
+  if(files.length+photos.length>4)return tell('Mỗi phiên tối đa 4 ảnh. Hãy chọn ít ảnh hơn.',true);
+  const next=photos.slice();
+  for(const file of files){
+   const value=await compress(file),src=jpeg+value;
+   if(next.some(p=>p.src===src))throw Error('duplicate_photo');
+   next.push({src,value})
+  }
+  photos=next;dirty=true;drawPhotos()
+ }
+ async function save(f,i){
+  const d=new FormData(f);
+  const start=stamp(d.get('start')),stop=stamp(d.get('stop'));
+  if(start&&stop&&start>=stop)throw Error('time');
+  if(!d.get('title').trim())throw Error('invalid');
+  const res=await change('save',{id:i.id,rev:i.rev,title:d.get('title').trim(),description:d.get('description').trim(),start,stop,
+    opening:Number(d.get('opening')),step:Number(d.get('step')),photos:photos.map(p=>p.value)});
+  dirty=false;
+  page('<div class="panel pad">Đã lưu nháp. Đang mở bản xem trước… '+btn('list','Danh sách phiên','link')+'</div>');
+  await details(res.id);
+  tell('Đã lưu nháp. Thẻ chưa hiển thị cho khách.')
+ }
+ const opLabel={preview:'Đăng giới thiệu',publish:'Mở nhận giá',hide:'Ẩn để chỉnh sửa',restore:'Khôi phục',archive:'Lưu trữ',cancel:'Hủy phiên',invoice:'Gắn sản phẩm thanh toán',save:'Lưu nháp',approved:'Duyệt yêu cầu',rejected:'Từ chối',sent:'Xác nhận đã chuyển'};
+ function actions(i){
+  const action=(op,cls='',disabled=false)=>btn(op,opLabel[op],cls,i.id,'',disabled);
+  const can=!!(data.live&&i.photos.length&&i.start&&i.stop&&i.opening>=data.minimum&&i.start>current.now);
+  switch(i.phase){
+   case 'archived':return action('restore','primary');
+   case 'draft':return btn('edit','Chỉnh sửa')+action('preview','primary',!i.photos.length||i.stop&&i.stop<=current.now)+action('publish','',!can)+action('archive','link');
+   case 'preview':return action('hide')+action('publish','primary',!can);
+   case 'listed':return ['upcoming','open'].includes(i.status)?action('cancel','danger'):''
+  }
+  return ''
+ }
+ function paySummary(i){
+  return `<div class="panel pad stack"><div class="bar between"><h2>Người thắng</h2>${badge(i.paid?'paid':'unpaid')}</div>
+   <div class="bar">${who(i.leader)}</div><div class="stats">${stat('Giá thắng',cash(i.price))}${stat('Đã trừ cọc',cash(data.hold))}${stat('Còn phải trả',cash(i.paid?0:i.due))}</div>
+   ${i.paid?'':i.variant?'<p>Đã liên kết Sapo. Hệ thống đang chờ xác minh giao dịch.</p>':`<p>Trên Sapo, tạo sản phẩm một phiên bản giá ${cash(i.due)} với SKU <b>SCMA-WIN-${esc(i.id.toUpperCase())}</b>. Gắn mã sản phẩm để người thắng thanh toán phần còn lại.</p><div>${btn('invoice',opLabel.invoice,'primary',i.id,'',!data.live)}</div>`}
+  </div>`
+ }
+ async function details(id){
+  const d=await api('detail',{id});
+  const i=d.item;
+  const pics=[];
+  for(const value of i.photos)pics.push({value,src:await getPhoto(i,value)});
+  current=d;photos=pics;dirty=false;
+  const publicNow=['preview','open','upcoming'].includes(i.status);
+  const note=i.phase==='draft'?(!i.photos.length?'Thêm ảnh để đăng giới thiệu.':i.stop&&i.stop<=d.now?'Cập nhật giờ chốt trước khi đăng.':'Bản nháp riêng tư. Đăng giới thiệu để khách xem thẻ trước.') : i.status==='preview'?'Khách đã xem được thẻ. Phiên giới thiệu không tự mở nhận giá theo giờ dự kiến.':i.status==='expired'?'Đã ẩn khỏi trang khách. Chọn Ẩn để chỉnh sửa nếu muốn đổi lịch.':'';
+  const box=(title,content)=>`<section class="panel"><h2 class="pad">${title}</h2>${content}</section>`;
+  page(head('Chi tiết phiên',btn('refresh','Cập nhật','','','refresh'))+`<div class="stack">
+  <article class="panel pad detail">
+  <div class="gallery">${pics.length?`<img class="mainphoto" alt="${esc(i.title)}" src="${pics[0].src}"><div class="bar">${pics.length<2?'':pics.map((p,k)=>`<button type="button" data-act="zoom" data-id="${k}"><img src="${p.src}" alt="Xem ảnh ${k+1}"></button>`).join('')}</div>`:i.image?`<img class="mainphoto" alt="${esc(i.title)}" src="${esc(i.image)}">`:illustration}</div>
+  <div class="stack summary"><div class="bar">${badge(i.status)}<small>${esc(i.id)}</small></div>
+  <h2>${esc(i.title)}</h2>${i.description?`<p class="lines">${esc(i.description)}</p>`:''}
+  <div class="stats">${stat('Giá khởi điểm',cash(i.opening))}${stat('Bước giá',cash(i.step))}${stat('Cọc mỗi người',cash(data.hold))}</div>
+  <div class="stats">${stat('Bắt đầu · giờ VN',date(i.start))}${stat('Kết thúc · giờ VN',date(i.stop))}</div>
+  ${i.phase==='listed'?`<div class="stats">${stat('Giá cao nhất',i.bids?cash(i.price):'Chưa có')}${stat('Lượt trả giá',i.bids)}${stat('Người tham gia',i.participants)}</div>`:''}
+  ${note?`<p class="note">${esc(note)}</p>`:''}
+  <div class="bar">${actions(i)}${publicNow?'<a href="/dau-gia" target="_blank" rel="noopener" class="back">'+icon('eye')+'Xem trang khách</a>':''}</div>
+  ${['draft','preview'].includes(i.phase)?`<small>${data.live?'':'Chưa bật thu cọc. '}Để mở nhận giá cần có ảnh, giờ bắt đầu trong tương lai, giờ kết thúc và giá khởi điểm từ ${cash(data.minimum)} theo cấu hình hiện tại.</small>`:''}
+  </div></article>
+  ${i.status==='won'?paySummary(i):''}
+  ${i.phase==='listed'?box('Lịch sử trả giá',grid(['Lượt','Khách hàng','Giá trả','Thời gian'],d.bids.map(b=>[b.n,who(b.cid),cash(b.price),date(b.at)])))+
+   box('Cọc theo người tham gia',grid(['Khách hàng','Nguồn','Tiền cọc','Trạng thái'],d.holds.map(h=>[who(h.cid),h.source==='wallet'?'Ví SCM':'QR Sapo',cash(data.hold),badge(h.status)])))+
+   box('Giao dịch Sapo',grid(['Đơn','Khách hàng','Nội dung','Số tiền','Trạng thái'],d.orders.map(o=>[esc(o.oid||'—'),who(o.cid),o.kind==='deposit'?'Cọc':'Giá còn lại',cash(o.amount),badge(o.status)]))):''}
+  ${d.history.length?`<details class="panel"><summary>Nhật ký quản lý</summary>${grid(['Thao tác','Thời gian'],d.history.map(h=>[esc(opLabel[h.action]||h.action),date(h.at)]))}</details>`:''}
+  </div>`)
+ }
+
+ function paymentList(){
+  const wins=data.items.filter(i=>i.status==='won');
+  const due=wins.filter(i=>!i.paid).reduce((total,i)=>total+i.due,0);
+  const lot=i=>btn('detail',i.title,'link',i.id);
+  $('#pane').innerHTML=`<div class="stack"><section class="panel">${wins.length?`<div class="bar between pad"><h2>Thanh toán sau đấu giá</h2><b>Chờ thu ${cash(due)}</b></div>${grid(['Phiên','Người thắng','Giá thắng','Sau trừ cọc','Trạng thái'],wins.map(i=>[lot(i),who(i.leader),cash(i.price),cash(i.due),badge(i.paid?'paid':'unpaid')]))}`:noItems('Chưa có phiên thắng','Khi chốt phiên, hệ thống sẽ trừ 20.000₫ tiền cọc vào giá thắng.')}</section>
+   ${data.review.length?`<section class="panel"><h2 class="pad">Giao dịch cần đối soát</h2>${grid(['Phiên','Khách hàng','Đơn Sapo','Mã đối soát','Số tiền'],data.review.map(o=>[btn('detail',o.lot,'link',o.lot),who(o.cid),esc(o.oid||'—'),esc(o.code),cash(o.amount)]))}<p class="pad">Kiểm tra đơn và chứng từ trong Sapo. Hệ thống chưa tự ghi nhận các khoản này.</p></section>`:''}</div>`
+ }
+ function withdrawals(){
+  function options(w){
+   const action=(op,cls)=>btn(op,opLabel[op],cls,w.id);
+   if(!['approved','pending'].includes(w.status))return esc(w.payout||'—');
+   return '<div class="bar">'+action(w.status==='approved'?'sent':'approved','primary')+action('rejected','danger')+'</div>'
+  }
+  $('#pane').innerHTML=`<section class="panel">${data.withdrawals.length?`<div class="pad"><h2>Yêu cầu rút tiền</h2><p class="muted">Duyệt yêu cầu chỉ giữ số tiền chờ chi. Liên hệ khách, kiểm tra thông tin nhận tiền và tự chuyển khoản trước khi nhập mã giao dịch.</p></div>${grid(['Khách hàng','Thời gian','Số tiền','Trạng thái','Xử lý / mã chuyển khoản'],data.withdrawals.map(w=>[who(w.cid),date(w.at),cash(w.amount),badge(w.status),options(w)]))}`:noItems('Chưa có yêu cầu rút tiền','Các yêu cầu rút từ ví SCM sẽ xuất hiện tại đây. Bạn cần tự chuyển khoản cho khách.')}</section>`
+ }
+ async function withdraw(op,id){
+  const w=data.withdrawals.find(v=>v.id===id);
+  const msg={approved:'Duyệt để chờ chi. Trang quản lý không tự chuyển khoản.',rejected:'Tiền chờ rút sẽ được trả về ví SCM của khách. Chỉ từ chối khi chưa chuyển khoản.',sent:'Chỉ xác nhận khi bạn đã chuyển tiền thành công. Số tiền này sẽ được ghi nhận là đã chi.'};
+  const field=op==='sent'?'<label>Mã giao dịch ngân hàng<input id="reference" required maxlength="80" pattern="[A-Za-z0-9_\\-]{6,80}" placeholder="6–80 ký tự, chữ, số, - hoặc _"></label>':'';
+  const ok=await ask(opLabel[op]+'?',`Khách #${w.cid} · ${cash(w.amount)}\n${msg[op]}`,opLabel[op],op==='rejected'?'danger':'',field);
+  if(!ok)return;
+  await change(op,{id,amount:w.amount,customer:w.cid,status:w.status,receipt:ok.value});
+  await refresh();tell('Đã cập nhật yêu cầu rút tiền.')
+ }
+ async function move(op,id){
+  const i=current.item;
+  if(id!==i.id)throw Error('changed');
+  const text={
+   preview:'Ảnh, mô tả và giá dự kiến sẽ hiển thị cho khách. Chưa nhận giá và chưa thu cọc.',
+   hide:'Thẻ sẽ được ẩn khỏi trang khách và chuyển về bản nháp để bạn chỉnh sửa.',
+   archive:'Bản nháp sẽ chuyển vào Lưu trữ. Bạn có thể khôi phục bằng bộ lọc trạng thái.',
+   restore:'Đưa thẻ về danh sách bản nháp riêng tư.',
+   publish:`Mở lúc ${date(i.start)}, chốt lúc ${date(i.stop)} (giờ Việt Nam).\nKhởi điểm ${cash(i.opening)}, bước ${cash(i.step)}.\nCọc ${cash(data.hold)} mỗi người. Nội dung và giá sẽ bị khóa.`,
+   cancel:`Phiên có ${i.bids} lượt trả giá của ${i.participants} người tham gia. Tiền cọc đang giữ sẽ được hoàn vào ví SCM của từng người. Giao dịch đang chờ sẽ được đưa vào danh sách đối soát. Không thể mở lại phiên này.`,
+   invoice:`Kiểm tra sản phẩm Sapo giá ${cash(i.due)}, SKU SCMA-WIN-${i.id.toUpperCase()}. Người thắng sẽ dùng sản phẩm này để thanh toán.`
+  };
+  const field=op==='invoice'?'<label>Mã sản phẩm Sapo<input id="reference" required inputmode="numeric" pattern="[1-9][0-9]{0,18}"></label>':'';
+  const ok=await ask(opLabel[op]+'?',i.title+'\n\n'+text[op],opLabel[op],op==='cancel'?'danger':'',field);
+  if(!ok)return;
+  await change(op,{id,rev:i.rev,bids:i.bids,participants:i.participants,due:i.due,product:ok.value});
+  await details(id);tell('Đã cập nhật phiên.')
+ }
+ async function doAction(action,id){
+  if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;
+  switch(action){
+   case 'add':return editor();
+   case 'edit':return editor(current.item);
+   case 'list':case 'refresh':
+    if(action==='refresh'&&current)return details(current.item.id);
+    if(action==='list'){tab='lots';filter='';search=''}
+    return refresh();
+   case 'tab':tab=id;return refresh();
+   case 'reset':search=filter='';return list();
+   case 'detail':return details(id);
+   case 'cover':photos.unshift(...photos.splice(+id,1));dirty=true;return drawPhotos();
+   case 'remove':photos.splice(+id,1);dirty=true;return drawPhotos();
+   case 'zoom':$('.mainphoto').src=photos[+id].src;return;
+   case 'customer':{
+    const c=await api('customer',{customer:id},true);
+    return ask('Khách #'+id,[c.last_name+' '+c.first_name,c.phone||'Chưa có số điện thoại',c.email||'Chưa có email'].join('\n'),'Đóng')
+   }
+   case 'approved':case 'sent':case 'rejected':return withdraw(action,id);
+   default:return move(action,id)
+  }
+ }
+ main.addEventListener('click',e=>{
+  const el=e.target.closest('[data-act]');
+  if(!el||el.disabled)return;
+  e.preventDefault();run(()=>doAction(el.dataset.act,el.dataset.id))
+ });
+ window.addEventListener('beforeunload',event=>{if(dirty){event.preventDefault();event.returnValue=true}});
+ window.addEventListener('pageshow',event=>{if(event.persisted)location.reload()});
+ let idleTimer;
+ function renew(){
+  clearTimeout(idleTimer);
+  if(!expired)idleTimer=setTimeout(()=>{if(!dirty&&!busy)fail(Error('session'));else renew()},15*60000)
+ }
+ for(const event of ['pointerdown','keydown'])root.addEventListener(event,renew);
+ renew();
+ document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden&&!expired&&!busy)api('overview',{},true).catch(e=>{
+   if(['session','forbidden'].includes(e.message))fail(e)
+  })
+ });
+ try{await refresh()}catch(e){fail(e);if(!expired)main.innerHTML='<div class="panel pad">'+btn('refresh','Thử tải lại')+'</div>'}
+}

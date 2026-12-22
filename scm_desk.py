@@ -1,0 +1,410 @@
+"""SCM auction management. All data and mutations require verified Sapo owner identity."""
+import base64
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import secrets
+import shutil
+import sqlite3
+import tempfile
+import time
+
+from starlette.concurrency import run_in_threadpool
+from starlette.responses import JSONResponse, Response
+
+from scm_identity import HOST, Stop, require, verify, is_manager, throttle
+from scm_evidence import HOLD, canonical_id
+
+ROOT = Path(__file__).resolve().parent
+SERVICE = 'https://scm-ai-manager.onrender.com/scm/auction'
+IMAGE_LIMIT = 560 * 1024
+MAX_BODY = 3200000
+DB_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS scma_item(
+       id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,
+       photos TEXT NOT NULL, start BIGINT, stop BIGINT, opening BIGINT NOT NULL, step BIGINT NOT NULL,
+       phase TEXT NOT NULL CHECK(phase IN ('draft','preview','listed','archived')),
+       rev BIGINT NOT NULL, updated BIGINT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS scma_staff_log(
+       opid TEXT PRIMARY KEY, cid TEXT NOT NULL, digest TEXT NOT NULL, at BIGINT NOT NULL,
+       action TEXT NOT NULL, subject TEXT NOT NULL)""",
+    "CREATE INDEX IF NOT EXISTS scma_item_by_phase ON scma_item(phase,updated)",
+)
+
+
+def photo_url(item, photo):
+    return SERVICE + '/media/' + item + '/' + photo + '.jpg'
+
+
+def decorate(tx, out):
+    """Only public metadata. A preview never participates in bidding or payments."""
+    visible = {item['id']:item for item in out['lots']}
+    rows=tx.rows("SELECT * FROM scma_item WHERE phase IN ('listed','preview') ORDER BY updated DESC")
+    for row in rows:
+        lot=row['id']
+        keys=json.loads(row['photos'])
+        photos=[photo_url(lot,key) for key in keys]
+        if row['phase']=='preview' and photos and (not row['stop'] or row['stop']>out['now']):
+            item=dict(id=lot, title=row['title'], image=photos[0], start=row['start'], end=row['stop'],
+                      price=row['opening'], step=row['step'], status='preview', bids=0)
+            out['lots'].append(item)
+        elif lot in visible:
+            item=visible[lot]
+        else:
+            continue
+        item.update(photos=photos, description=row['description'])
+
+
+def safe_jpeg(data):
+    # The client re-encodes photos as baseline JPEG without EXIF. Never serve supplied HTML or SVG.
+    require(type(data) is str and len(data)<=((IMAGE_LIMIT+2)//3)*4,'photo')
+    try:
+        raw=base64.b64decode(data,validate=True)
+    except (ValueError,TypeError):
+        raise Stop('photo')
+    require(128<len(raw)<=IMAGE_LIMIT and raw.startswith(b'\xff\xd8') and raw.endswith(b'\xff\xd9'),'photo')
+    pos=2
+    shape=False
+    while pos+4<len(raw):
+        require(raw[pos]==255,'photo')
+        marker=raw[pos+1]
+        size=int.from_bytes(raw[pos+2:pos+4],'big')
+        require(size>=2 and pos+2+size<len(raw)-1,'photo')
+        if marker==192:
+            require(not shape and size>=11 and raw[pos+4]==8,'photo')
+            h=int.from_bytes(raw[pos+5:pos+7],'big')
+            w=int.from_bytes(raw[pos+7:pos+9],'big')
+            require(32<=w<=1680 and 32<=h<=1680,'photo')
+            shape=True
+        elif marker==218:
+            require(shape and size>=8 and raw.find(b'\xff\xd9',pos+2+size)==len(raw)-2,'photo')
+            return raw
+        else:
+            require(marker in (224,226,219,196,221),'photo')
+        pos+=2+size
+    raise Stop('photo')
+
+
+def folder(db):
+    require(not db.pg,'disk')
+    root=Path(db.path).parent/'scm-auction-media'
+    require(not root.is_symlink(),'disk')
+    root.mkdir(exist_ok=True,mode=0o700)
+    return root
+
+
+def store_photo(db,raw):
+    root=folder(db)
+    require(shutil.disk_usage(root).free>max(64*1024**2,Path(db.path).stat().st_size*3)+len(raw),'disk')
+    key=hashlib.sha256(raw).hexdigest()
+    dest=root/(key+'.jpg')
+    if not dest.exists():
+        with tempfile.NamedTemporaryFile(dir=root,delete=False) as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+        os.replace(f.name,dest)
+        fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+        try:os.fsync(fd)
+        finally:os.close(fd)
+    return key
+
+
+def photo_bytes(db,lot,key,public):
+    require(type(lot) is str and re.fullmatch('SCM-[A-F0-9]{12}',lot) and type(key) is str and
+            re.fullmatch('[a-f0-9]{64}',key),'missing',404)
+    with db.tx() as tx:
+        item=tx.one('SELECT photos,phase,stop FROM scma_item WHERE id=?',lot)
+        require(item and key in json.loads(item['photos']),'missing',404)
+        if public:
+            if item['phase']=='preview':
+                require(not item['stop'] or item['stop']>db.now(),'missing',404)
+            else:
+                require(item['phase']=='listed' and tx.one(
+                    "SELECT id FROM scma_lot WHERE id=? AND status IN ('open','won')",lot),'missing',404)
+    path=folder(db)/(key+'.jpg')
+    require(path.is_file() and not path.is_symlink(),'missing',404)
+    return path.read_bytes()
+
+
+def integer(value,lo,hi):
+    require(type(value) is int and lo<=value<=hi,'invalid')
+    return value
+
+
+def string(value,limit,allow_blank=False):
+    require(type(value) is str and len(value)<=limit and
+            not re.search(r'[\x00-\x08\x0b\x0c\x0e-\x1f\ud800-\udfff]',value),'invalid')
+    value=value.strip()
+    require(allow_blank or value,'invalid')
+    return value
+
+
+def lots(tx,now):
+    items=tx.rows("SELECT * FROM scma_item ORDER BY updated DESC,id")
+    active={l['id']:l for l in tx.rows('SELECT * FROM scma_lot ORDER BY start DESC')}
+    for item in items:
+        item['photos']=json.loads(item['photos'])
+        item['status']=item['phase']
+        item['bids']=item['participants']=0
+        item['price']=item['opening']
+        if item['phase']=='listed':
+            l=active.pop(item['id'])
+            item.update(l)
+        if item['phase']=='preview' and item['stop'] and item['stop']<=now:
+            item['status']='expired'
+    for l in active.values():
+        items.append(dict(**l,photos=[],description='',phase='listed',rev=0))
+    for item in items:
+        if item['phase']=='listed':
+            item['participants']=tx.one("SELECT COUNT(*) AS n FROM scma_hold WHERE lot=?",item['id'])['n']
+            if item['status']=='open' and item['start']>now:item['status']='upcoming'
+    return items
+
+
+def revision(tx,data):
+    lot=string(data.get('id'),48)
+    item=tx.one("SELECT * FROM scma_item WHERE id=?",lot)
+    require(item and item['rev']==integer(data.get('rev'),1,10**10),'changed')
+    return item
+
+
+def save(db,tx,data,t):
+    old=revision(tx,data) if data.get('id') else None
+    require(not old or old['phase']=='draft','locked')
+    title=string(data.get('title'),155)
+    description=string(data.get('description',''),2400,True)
+    opening=integer(data.get('opening'),1,10**9)
+    step=integer(data.get('step'),1,10**8)
+    start,stop=data.get('start'),data.get('stop')
+    for stamp in (start,stop):
+        if stamp is not None:integer(stamp,1,10**10)
+    require(not (start and stop) or stop>start,'time')
+    pics=data.get('photos',[])
+    require(type(pics) is list and len(pics)<=4,'photo')
+    known=json.loads(old['photos']) if old else []
+    keys=[]
+    for pic in pics:
+        require(type(pic) is str,'photo')
+        key=pic if pic in known else store_photo(db,safe_jpeg(pic))
+        require(key not in keys,'duplicate_photo')
+        keys.append(key)
+    values=(title,description,json.dumps(keys),start,stop,opening,step)
+    if old:
+        tx.do("UPDATE scma_item SET title=?,description=?,photos=?,start=?,stop=?,opening=?,step=?,rev=rev+1,updated=? WHERE id=?",
+              *values,t,old['id'])
+        return old['id']
+    lot='SCM-'+secrets.token_hex(6).upper()
+    tx.do("INSERT INTO scma_item VALUES(?,?,?,?,?,?,?,?,'draft',1,?)",lot,*values,t)
+    return lot
+
+
+def ready(engine):
+    from scm_ledger import trial
+    return bool(engine.db and engine.db.live and not trial() and
+                engine.info.get('backup')=='verified' and engine.info.get('audit')=='balanced' and
+                engine.info.get('scheduler')=='ready')
+
+
+def overview(engine):
+    db=engine.db
+    with db.tx() as tx:
+        t=db.now()
+        db.advance(tx,t)
+        return dict(now=t,items=lots(tx,t),live=ready(engine),hold=HOLD,minimum=1000000,
+            withdrawals=tx.rows("SELECT id,cid,amount,at,status,payout FROM scma_withdrawal ORDER BY CASE WHEN status IN ('pending','approved') THEN 0 ELSE 1 END,at DESC"),
+            review=tx.rows("SELECT lot,cid,oid,amount,code,kind,created FROM scma_intent WHERE status='review' ORDER BY created DESC"))
+
+
+def detail(db,data):
+    lot=string(data.get('id'),48)
+    with db.tx() as tx:
+        t=db.now()
+        db.advance(tx,t)
+        item=next((it for it in lots(tx,t) if it['id']==lot),None)
+        require(item,'missing',404)
+        return dict(now=t,item=item,
+            holds=tx.rows('SELECT cid,source,status FROM scma_hold WHERE lot=? ORDER BY cid',lot),
+            bids=tx.rows('SELECT n,cid,price,at FROM scma_bid WHERE lot=? ORDER BY n DESC',lot),
+            orders=tx.rows('SELECT cid,oid,amount,status,kind,created FROM scma_intent WHERE lot=? ORDER BY created DESC',lot),
+            history=tx.rows('SELECT action,at FROM scma_staff_log WHERE subject=? ORDER BY at DESC,rowid DESC LIMIT 30',lot))
+
+
+def customer(engine,data):
+    cid=canonical_id(data.get('customer'))
+    require(cid,'invalid')
+    with engine.db.tx() as tx:
+        require(any(tx.one('SELECT 1 FROM '+table+' WHERE cid=? LIMIT 1',cid)
+                for table in ('scma_hold','scma_withdrawal','scma_intent')),'missing',404)
+    with engine.provider.client() as c:
+        obj=engine.provider.read(c,'customers/'+cid+'.json',fields='id,first_name,last_name,email,phone')['customer']
+    require(canonical_id(obj.get('id'))==cid,'account')
+    return {k:obj.get(k) or '' for k in ('first_name','last_name','email','phone')}
+
+
+def check_product(engine,op,data):
+    """Do not hold the ledger write lock during Sapo network calls."""
+    from scm_ops import inspect_item
+    from scm_hold import SKU
+    db=engine.db
+    require(ready(engine),'offline')
+    if op=='publish':
+        require(inspect_item(engine.provider,'100742234',SKU,HOLD,True)==db.variant,'hold_setup')
+        return None
+    lot=string(data.get('id'),48)
+    with db.tx() as tx:
+        l=tx.one("SELECT * FROM scma_lot WHERE id=? AND status='won' AND paid=0 AND variant IS NULL",lot)
+        require(l and l['due']==data.get('due'),'changed')
+    sku='SCMA-WIN-'+lot.upper()
+    return (inspect_item(engine.provider,data.get('product'),sku,l['due']),sku)
+
+
+def write(engine,tx,data,t,op,checked):
+    db=engine.db
+    if op=='save':
+        return save(db,tx,data,t)
+    id_=string(data.get('id'),48)
+    require(data.get('confirm')==op,'confirm')
+    if op in ('approved','rejected','sent'):
+        w=tx.one('SELECT * FROM scma_withdrawal WHERE id=?',id_)
+        require(w and w['amount']==integer(data.get('amount'),1,10**10) and
+                w['cid']==data.get('customer') and w['status']==data.get('status'),'changed')
+        payout=None
+        if op=='sent':
+            payout=string(data.get('receipt'),80)
+            require(not tx.one("SELECT id FROM scma_withdrawal WHERE payout=?",payout),'duplicate')
+        db.resolve(tx,w,op,t,payout)
+    elif op=='cancel':
+        l=tx.one("SELECT * FROM scma_lot WHERE id=? AND status='open'",id_)
+        count=tx.one('SELECT COUNT(*) AS n FROM scma_hold WHERE lot=?',id_)['n']
+        require(l and l['stop']>t and l['bids']==data.get('bids') and count==data.get('participants'),'changed')
+        db.settle(tx,l,t,True)
+    elif op=='invoice':
+        require(ready(engine) and checked,'offline')
+        vid,sku=checked
+        require(not tx.one("SELECT code FROM scma_intent WHERE lot=? AND kind='balance'",id_),'payment_started')
+        require(not tx.one("SELECT id FROM scma_lot WHERE variant=?",vid),'already_used')
+        require(tx.do("UPDATE scma_lot SET variant=?,sku=? WHERE id=? AND status='won' AND paid=0 AND variant IS NULL AND due=?",
+                      vid,sku,id_,data['due']).rowcount==1,'changed')
+    else:
+        transitions={'preview':(('draft',),'preview'),'hide':(('preview',),'draft'),
+                     'publish':(('draft','preview'),'listed'),'archive':(('draft',),'archived'),
+                     'restore':(('archived',),'draft')}
+        require(op in transitions,'invalid')
+        item=revision(tx,data)
+        phases,phase=transitions[op]
+        require(item['phase'] in phases,'locked')
+        if op in ('preview','publish'):
+            pics=json.loads(item['photos'])
+            require(pics and all((folder(db)/(p+'.jpg')).is_file() for p in pics),'photo_required')
+            require(not item['stop'] or item['stop']>t,'time')
+        if op=='publish':
+            require(ready(engine),'offline')
+            require(item['start'] and item['stop'] and item['start']>=t,'time')
+            require(item['opening']>=1000000,'minimum')
+            db.schedule_in(tx,id_,item['title'],photo_url(id_,pics[0]),item['start'],item['stop'],
+                           item['opening'],item['step'],local=True)
+        tx.do('UPDATE scma_item SET phase=?,rev=rev+1,updated=? WHERE id=?',phase,t,id_)
+    return id_
+
+
+def mutate(engine,cid,data):
+    from scm_ledger import trial
+    require(not trial(),'offline')
+    db=engine.db
+    op=data['op']
+    key=string(data.get('key'),64)
+    require(re.fullmatch('[a-f0-9-]{32,64}',key),'invalid')
+    content={k:v for k,v in data.items() if k!='proof'}
+    digest=hashlib.sha256(json.dumps(content,sort_keys=True,separators=(',',':')).encode()).hexdigest()
+    def previous(tx):
+        old=tx.one("SELECT * FROM scma_staff_log WHERE opid=?",key)
+        if old:
+            require(old['cid']==cid and old['digest']==digest,'duplicate')
+            return {'id':old['subject'],'saved':True}
+    checked=None
+    if op in ('publish','invoice'):
+        with db.tx() as tx:
+            old=previous(tx)
+            if old:return old
+        checked=check_product(engine,op,data)
+    with db.tx() as tx:
+        old=previous(tx)
+        if old:return old
+        t=db.now()
+        db.advance(tx,t)
+        subject=write(engine,tx,data,t,op,checked)
+        tx.do('INSERT INTO scma_staff_log VALUES(?,?,?,?,?,?)',key,cid,digest,t,op,subject)
+        return {'id':subject,'saved':True}
+
+
+def handle(secret,engine,info,data):
+    require(type(data) is dict,'invalid',400)
+    cid=verify(data.get('proof'),secret,time.time())
+    require(is_manager(secret,cid),'forbidden',403)
+    require(engine.ready() and getattr(engine.db,'desk',False),'storage',503)
+    throttle('desk:'+cid,160)
+    op=data.get('op')
+    require(type(op) is str,'invalid')
+    if op=='overview':
+        result=overview(engine)
+        info['desk_verified']=True
+        return result
+    if op=='detail':return detail(engine.db,data)
+    if op=='photo':
+        raw=photo_bytes(engine.db,data.get('id'),data.get('photo'),False)
+        return {'image':base64.b64encode(raw).decode('ascii')}
+    if op=='customer':
+        throttle('lookup:'+cid,25)
+        return customer(engine,data)
+    throttle('edit:'+cid,30)
+    return mutate(engine,cid,data)
+
+
+def install(mcp,secret,engine,info):
+    info['manager_configured']=bool(re.fullmatch('[a-f0-9]{24}',os.getenv('SCM_AUCTION_OWNER_REF','')))
+    common={'Cache-Control':'private, no-store, max-age=0','Vary':'Origin',
+            'X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer'}
+    headers={**common,'Access-Control-Allow-Origin':HOST,'Access-Control-Allow-Methods':'POST, OPTIONS',
+             'Access-Control-Allow-Headers':'content-type','Access-Control-Max-Age':'120'}
+    js=(ROOT/'auction'/'desk.js').read_text(encoding='utf-8')
+    css=(ROOT/'auction'/'desk.css').read_text(encoding='utf-8')
+    bundle=js.replace('__SCM_CSS__',json.dumps(css,ensure_ascii=False))
+
+    @mcp.custom_route('/scm/auction/desk.js',methods=['GET'])
+    async def script(request):
+        return Response(bundle,headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
+
+    @mcp.custom_route('/scm/auction/media/{lot}/{key}.jpg',methods=['GET'])
+    async def image(request):
+        try:
+            args=request.path_params
+            raw=await run_in_threadpool(photo_bytes,engine.db,args['lot'],args['key'],True)
+            return Response(raw,headers={**common,'Content-Security-Policy':"default-src 'none'"},media_type='image/jpeg')
+        except Exception:
+            return Response(status_code=404,headers=common)
+
+    @mcp.custom_route('/scm/auction/desk',methods=['POST','OPTIONS'])
+    async def staff_api(request):
+        if request.headers.get('origin')!=HOST:return Response(status_code=403,headers=common)
+        if request.method=='OPTIONS':return Response(status_code=204,headers=headers)
+        try:
+            require(request.headers.get('content-type','').split(';')[0].strip().lower()=='application/json','invalid',415)
+            size=request.headers.get('content-length','0')
+            require(size.isdecimal() and int(size)<=MAX_BODY,'photo',413)
+            buf=bytearray()
+            async for chunk in request.stream():
+                require(len(buf)+len(chunk)<=MAX_BODY,'photo',413)
+                buf.extend(chunk)
+            try:data=json.loads(buf)
+            except (UnicodeError,ValueError,RecursionError):raise Stop('invalid',400)
+            result=await run_in_threadpool(handle,secret,engine,info,data)
+            return JSONResponse(result,headers=headers)
+        except Stop as exc:
+            return JSONResponse({'error':exc.reason},status_code=exc.status,headers=headers)
+        except sqlite3.IntegrityError:
+            return JSONResponse({'error':'changed'},status_code=409,headers=headers)
+        except Exception:
+            return JSONResponse({'error':'service'},status_code=503,headers=headers)
