@@ -301,9 +301,12 @@ def check_auction_support():
         with httpx.Client(auth=(KEY,SECRET),timeout=22,follow_redirects=False,trust_env=False) as c:
             scm_hold.run(c,api,listing,auction_status)
         try:
+            time.sleep(3)
             auction_status['qr_metadata']=auction_engine.provider.qr_compatibility()
-        except Exception:
-            auction_status['qr_metadata']='unavailable'
+        except httpx.HTTPStatusError as err:
+            auction_status['qr_metadata']='http_'+str(err.response.status_code)
+        except Exception as err:
+            auction_status['qr_metadata']='unavailable_'+type(err).__name__
 
 if __name__=='__main__':
     Thread(target=startup, daemon=True).start()

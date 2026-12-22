@@ -1,6 +1,6 @@
 """Read-only Sapo reconciliation. Never trust a browser or a webhook as proof of money."""
 from datetime import datetime
-import re,httpx
+import re,time,httpx
 from scm_identity import ADMIN
 
 HOLD=20_000
@@ -69,19 +69,40 @@ class Sapo:
         return httpx.Client(auth=self.auth,follow_redirects=False,trust_env=False,timeout=10)
     def read(self,c,path,**args):
         r=c.get(ADMIN+path,params=args)
+        if r.status_code==429:
+            time.sleep(3)
+            r=c.get(ADMIN+path,params=args)
         r.raise_for_status()
         return r.json()
+    def _find_orders(self,c,limit,page,fields):
+        # Some Sapo Web releases reject status=any or the fields projection.
+        opts=dict(limit=limit,page=page)
+        for extra in ({'status':'any','fields':fields},{'fields':fields},{}):
+            try:
+                rows=self.read(c,'orders.json',**opts,**extra)['orders']
+                if not isinstance(rows,list):raise ValueError('invalid orders list')
+                return [{k:o[k] for k in fields.split(',') if k in o} for o in rows if isinstance(o,dict)]
+            except httpx.HTTPStatusError as exc:
+                if not extra or exc.response.status_code not in (400,422):raise
+    def _payment_fields(self,c,oid):
+        fields='id,order_id,kind,status,amount,currency,created_on,gateway,payment_method_id,test'
+        path='orders/'+oid+'/transactions.json'
+        try:
+            data=self.read(c,path,fields=fields)
+        except httpx.HTTPStatusError as exc:
+            if exc.response.status_code not in (400,422):raise
+            data=self.read(c,path)
+        return [{k:r[k] for k in fields.split(',') if k in r}
+                for r in data['transactions'] if isinstance(r,dict)]
     def qr_compatibility(self):
         """Read minimal metadata. Never treat a normal shop order as a deposit."""
         with self.client() as c:
-            orders=self.read(c,'orders.json',status='any',limit=20,
-                             fields='id,source_name,financial_status,cancelled_on')['orders']
+            orders=self._find_orders(c,20,1,'id,source_name,financial_status,cancelled_on')
             sample=[canonical_id(o.get('id')) for o in orders if o.get('source_name')=='web'
                     and o.get('financial_status')=='paid' and o.get('cancelled_on') is None]
             state='no_eligible_sample'
             for oid in [i for i in sample if i][:3]:
-                rows=self.read(c,'orders/'+oid+'/transactions.json',
-                    fields='id,order_id,kind,status,amount,currency,created_on,gateway,payment_method_id,test')['transactions']
+                rows=self._payment_fields(c,oid)
                 state='unconfirmed' if state=='no_eligible_sample' else state
                 if not isinstance(rows,list) or len(rows)!=1:continue
                 row=rows[0]
@@ -101,7 +122,7 @@ class Sapo:
             refs={q['code']:q for q in tickets}
             found={code:set() for code in refs}
             for page in range(1,6):
-                orders=self.read(c,'orders.json',limit=100,page=page,status='any')['orders']
+                orders=self._find_orders(c,100,page,'id,note')
                 if not isinstance(orders,list):return
                 for o in orders:
                     if not isinstance(o,dict):continue
