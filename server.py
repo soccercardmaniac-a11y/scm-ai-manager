@@ -292,7 +292,7 @@ async def health(request):
 
 import scm_identity,scm_portal,scm_ledger,scm_hold,logging
 logging.getLogger("httpx").setLevel(logging.WARNING)
-auction_status=theme_info['auction_release']={'tag':'wallet6','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+auction_status=theme_info['auction_release']={'tag':'wallet7','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
 auction_engine=scm_ledger.Engine(KEY,SECRET,auction_status)
 scm_identity.install(mcp, KEY, SECRET, auction_status, auction_engine)
 def check_auction_support():

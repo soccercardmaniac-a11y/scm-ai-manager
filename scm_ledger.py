@@ -267,7 +267,8 @@ class Ledger:
 def db_path():
     dsn=os.environ.get('SCM_AUCTION_DSN','')
     if dsn.startswith(('postgres://','postgresql://')):return dsn
-    if os.path.ismount('/var/data') and os.environ.get('SCM_AUCTION_DISK')=='/var/data':
+    from scm_disk import mounted
+    if os.environ.get('SCM_AUCTION_DISK')=='/var/data' and mounted('/var/data'):
         return '/var/data/scm-auctions-v1.sqlite3'
     return None
 
@@ -286,9 +287,13 @@ class Engine:
         self.info.update(ledger='not_attached',money=False,trial=trial())
         self.path=db_path()
         if self.path:self.attach()
+        elif os.getenv('SCM_AUCTION_DISK'):self.info.update(ledger='mount_missing')
 
     def attach(self):
         try:
+            if not self.path.startswith(('postgresql://','postgres://')):
+                from scm_disk import check_existing,backup,isolated_test
+                reopened=check_existing(self.path)
             candidate=Ledger(self.path,self.provider.gateway,os.getenv('SCM_HOLD_VARIANT',''),enabled())
             candidate.validate()
             if candidate.pg:
@@ -296,6 +301,11 @@ class Engine:
                 self.info['postgres_test']='checking'
                 require(check(self.path),'postgres_test')
                 self.info['postgres_test']='passed_rolled_back'
+            else:
+                require(isolated_test(),'sqlite_test')
+                backup(self.path,restore=True)
+                self.info.update(sqlite_test='isolated_passed',backup='verified',restore_test='passed',
+                                 volume='reopened' if reopened else 'initialized')
             self.info.pop('database_error',None)
             self.info.update(ledger='attached',mode='auction_live' if candidate.live else 'wallet_only',
                              money=candidate.live,storage='postgres' if candidate.pg else 'disk',
@@ -306,6 +316,17 @@ class Engine:
             if self.info.get('postgres_test')=='checking':self.info['postgres_test']='failed'
             self.info.update(ledger='unavailable',database_error=type(ex).__name__,money=False)
     def ready(self):return self.db is not None
+    def copies(self):
+        from scm_disk import backup
+        while self.db:
+            time.sleep(300)
+            if not self.db:return
+            try:
+                backup(self.path)
+                self.info.update(backup='verified')
+            except Exception:
+                if self.db:self.db.live=False
+                self.info.update(backup='review',money=False,mode='wallet_only')
     def public(self):return self.db.snapshot()
     def handle(self,cid,data):
         op=data.get('op')
@@ -325,6 +346,9 @@ class Engine:
             self.info.update(scheduler='retry')
             time.sleep(30)
             self.attach()
+        if not self.db.pg:
+            from threading import Thread
+            Thread(target=self.copies,daemon=True).start()
         last_audit=0
         last_read=0
         while True:

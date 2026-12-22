@@ -19,7 +19,17 @@ Không đưa biến bí mật hoặc dữ liệu khách lên Git. Không xóa ho
 
 ### Cấu hình Render
 
-Nhánh `scm-auction-storage` có hai tệp cấu hình dùng cho cùng một máy chủ và một cơ sở dữ liệu. Chỉ chọn một tệp trong Blueprint của SCM. Tắt đồng bộ tự động cấu hình hạ tầng. Máy chủ vẫn nhận mã ứng dụng từ nhánh `main`. Render tự gắn chuỗi kết nối nội bộ vào `SCM_AUCTION_DSN` và chặn kết nối công khai tới PostgreSQL. Giữ nguyên các khóa Sapo đã có trong Render.
+Nhánh `scm-auction-storage` có các cấu hình cho cùng một máy chủ. Tắt đồng bộ tự động cấu hình hạ tầng. Máy chủ vẫn nhận mã ứng dụng từ nhánh `main`. Giữ nguyên các khóa Sapo đã có trong Render.
+
+**SCM dùng ổ bền vững và SQLite.** Tệp `render-auction-host.yaml` chỉ dùng để nâng gói máy chủ trước khi có ổ. Sau đó áp dụng `render-auction-disk.yaml` để gắn ổ 1 GB. Luôn giữ ổ và `SCM_AUCTION_DISK=/var/data` khi thay đổi cấu hình. Không chuyển về tệp máy chủ trống sau khi đã gắn ổ. Hạn chế cập nhật mã khi phiên đang chạy vì máy chủ dùng ổ riêng sẽ dừng ngắn lúc triển khai.
+
+Ứng dụng kiểm tra điểm gắn, bảng dữ liệu và số dư trước khi phục vụ ví. Mỗi lần khởi động, máy chủ chạy luồng thử trong bộ nhớ riêng, tạo bản sao SQLite bằng API sao lưu, khôi phục thử sang tệp tạm rồi đối chiếu. Kiểm tra các mục `ledger=attached`, `storage=disk`, `sqlite_test=isolated_passed`, `restore_test=passed`, `backup=verified`, `audit=balanced` và `scheduler=ready`. Khi triển khai lại, `volume=reopened` cho biết máy chủ đọc lại được cơ sở dữ liệu cũ.
+
+Bản sao được tạo mỗi 5 phút trong `/var/data/scm-ledger-backups`, giữ 3 bản gần nhất và tối đa 3 bản của ngày trước. Nếu sao lưu lỗi, dừng nhận cọc và kiểm tra dung lượng. Khi sổ đã tồn tại mà tệp gốc biến mất, hệ thống dừng kết nối ví. Không tự khởi tạo sổ rỗng thay thế.
+
+Các bản sao này cùng ổ với dữ liệu gốc. Trước khi vận hành tiền thật, sao lưu định kỳ sang nơi lưu trữ tách biệt có mã hóa và kiểm soát truy cập. Nếu cần phục hồi, ngừng nhận giao dịch, lưu riêng bản hiện có, kiểm tra bản sao rồi đối chiếu mã thanh toán Sapo, tiền cọc, đơn thắng và tiền đã chi kể từ lúc sao lưu. Tránh phục hồi trực tiếp ảnh chụp toàn ổ cho dữ liệu đang mở. Giữ bí mật tệp sao lưu và mọi thông tin khách hàng.
+
+**Phương án PostgreSQL nếu cần chuyển đổi sau này.** Chỉ thay cấu hình sau khi sao lưu, di chuyển dữ liệu và đối chiếu đầy đủ. Render có thể gắn chuỗi kết nối nội bộ vào `SCM_AUCTION_DSN` và chặn kết nối công khai tới PostgreSQL.
 
 - `render-auction-trial.yaml` dùng tài nguyên miễn phí. Cơ sở dữ liệu của gói này hết hạn sau 30 ngày và không có sao lưu. Khi `SCM_AUCTION_TRIAL=1` chỉ cho phép đăng ký và xem ví. Chưa thể cọc, trả giá hay rút. Cần nâng cấp trước khi hết hạn nếu muốn giữ dữ liệu.
 - `render-auction.yaml` dùng máy chủ chạy liên tục và PostgreSQL 1 GB có phí. Đọc kỹ mục thay đổi trên Render và chi phí trước khi duyệt. Nếu nâng cấp từ bản thử, xác nhận giữ nguyên mã cơ sở dữ liệu, kiểm tra sao lưu, sau đó đặt `SCM_AUCTION_TRIAL=0` trên máy chủ. Render giữ lại biến cũ nếu chỉ bỏ biến khỏi tệp. Đổi gói không tự cho phép thu tiền.

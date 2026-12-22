@@ -101,20 +101,28 @@ class Sapo:
             sample=[canonical_id(o.get('id')) for o in orders if o.get('source_name')=='web'
                     and o.get('financial_status')=='paid' and o.get('cancelled_on') is None]
             state='no_eligible_sample'
+            usable=False
             for oid in [i for i in sample if i][:3]:
                 rows=self._payment_fields(c,oid)
                 state='unconfirmed' if state=='no_eligible_sample' else state
-                if not isinstance(rows,list) or len(rows)!=1:continue
-                row=rows[0]
+                if not isinstance(rows,list):continue
+                sales=[r for r in rows if r.get('kind') in ('sale','capture') and r.get('status')=='success']
+                if len(sales)!=1 or any(r.get('kind') in ('refund','void') for r in rows):continue
+                row=sales[0]
+                method=canonical_id(row.get('payment_method_id'))=='7665769'
+                qr='qr' in str(row.get('gateway') or '').casefold()
+                if (method or qr) and state=='unconfirmed':state='qr_fields_incomplete'
                 if not (row.get('kind') in ('sale','capture') and row.get('status')=='success' and
                         row.get('test') in (None,False) and row.get('currency')=='VND' and
                         canonical_id(row.get('order_id'))==oid and canonical_id(row.get('id')) and
                         instant(row.get('created_on'))>0 and vnd(row.get('amount'))>0):continue
-                if 'qr' in str(row.get('gateway') or '').casefold():
+                usable=True
+                if qr:
                     state='qr_name_only'
-                    if canonical_id(row.get('payment_method_id'))=='7665769':
-                        return 'qr_method_observed'
-            return state
+                    if method:return 'qr_method_observed'
+                elif method and state!='qr_name_only':
+                    state='qr_method_without_gateway'
+            return 'receipt_metadata_only' if usable and state=='unconfirmed' else state
     def observe(self,tickets,commit):
         # Only codes minted by our server are considered. No public order lookup or confirm API.
         if not tickets:return
