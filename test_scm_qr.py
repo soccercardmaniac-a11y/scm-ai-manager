@@ -78,7 +78,7 @@ from scm_hold import proposed
 from scm_identity import ADMIN,account_ref
 from scm_desk import handle
 from scm_ledger import Ledger
-from test_scm_ledger import T,GATE
+from test_scm_ledger import T,GATE,iso
 from test_scm_desk import proof,KEY
 
 class Sandbox(Gateway):
@@ -195,6 +195,57 @@ class TestOwnerTrial(unittest.TestCase):
         self.api.v['price']=30000
         self.assertRaises(Stop,start,self.engine,'11',self.data)
         self.assertFalse(self.api.writes)
+    def test_delayed_web_listing_after_cleanup(self):
+        order=self.order()
+        order['note']='\r\n'+order['note']+'  '
+        self.t+=301
+        poll(self.engine)
+        self.assertEqual(self.status()['status'],'expired')
+        before=list(self.api.writes)
+        with patch.object(self.api,'_find_orders',return_value=[]):
+            poll(self.engine,retry=False)
+            self.assertEqual(self.status()['status'],'expired')
+            poll(self.engine)
+        self.assertEqual(self.status()['status'],'verified')
+        self.assertFalse(self.status()['cleanup'])
+        self.assertTrue(self.info['qr_trial_checks']['paid_list_match'])
+        self.assertTrue(all(type(v) is bool for v in self.info['qr_trial_checks'].values()))
+        self.assertNotIn(order['note'].strip(),json.dumps(self.info))
+        poll(self.engine)
+        self.assertEqual(self.api.writes,before)
+    def test_missing_note_on_both_lists(self):
+        o=self.order()
+        read=self.api.read
+        def projected(c,path,**args):
+            if path=='orders.json':return {'orders':[dict(o,note=None)]}
+            return read(c,path,**args)
+        with patch.object(self.api,'read',side_effect=projected):
+            poll(self.engine)
+        self.assertEqual(self.status()['status'],'verified')
+        self.assertTrue(self.info['qr_trial_checks']['detail_match'])
+    def test_after_deadline_not_credited(self):
+        o=self.order()
+        self.t+=301
+        poll(self.engine)
+        o['paid_on']=iso(T+300)
+        poll(self.engine)
+        self.assertEqual(self.status()['status'],'review')
+        self.assertFalse(self.info['qr_trial_checks']['paid'])
+    def test_no_acceptance_by_amount_or_substring(self):
+        o=self.order()
+        o['note']='x'+o['note']
+        poll(self.engine)
+        self.assertEqual(self.status()['status'],'ready')
+        self.t+=2101
+        poll(self.engine)
+        o['note']=o['note'][1:]
+        poll(self.engine)
+        self.assertEqual(self.status()['status'],'expired')
+    def test_ambiguous_orders_not_accepted(self):
+        o=self.order()
+        self.api.orders.append(dict(o,id=502))
+        poll(self.engine)
+        self.assertEqual(self.status()['status'],'review')
     def test_retry_after_cleanup_connection_failure(self):
         self.order()
         with patch('scm_qr_trial.hide',side_effect=OSError()):

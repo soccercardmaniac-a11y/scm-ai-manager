@@ -365,7 +365,7 @@ export async function mount(host,ticket){
    starting:'Đang chuẩn bị sản phẩm cọc trên Sapo…',
    verified:'Đã xác nhận giao dịch thử 20.000₫ từ Sapo. Không ghi tiền vào ví. Thu cọc cho khách vẫn đang tắt.',
    review:'Cần đối chiếu đơn thử trong Sapo. Không chuyển khoản lần nữa.',
-   expired:'Đã hết 5 phút. Nếu đã đặt đơn hoặc chuyển tiền, hãy kiểm tra trong Sapo trước khi thử lại.',
+   expired:q?.rechecking?'Đã hết 5 phút. Hệ thống vẫn kiểm tra các giao dịch đã thanh toán đúng hạn trong 30 phút tiếp theo. Không chuyển tiền lần nữa.':'Đã hết hạn. Nếu đã đặt đơn hoặc chuyển tiền, hãy kiểm tra trong Sapo. Không chuyển tiền lần nữa.',
    failed:'Chưa chuẩn bị được sản phẩm. Kiểm tra trạng thái sản phẩm cọc trong Sapo.'
   }[s];
   let html=title+(label?`<p><b>${esc(label)}</b></p>`:'');
@@ -374,7 +374,7 @@ export async function mount(host,ticket){
    return html+`<p>Hạn thử ${esc(until)} (giờ Việt Nam). Quay lại mục Thanh toán để xem kết quả.</p><div class="bar">${s==='ready'?btn('qrResume','Tiếp tục đến Sapo','primary'):''}${btn('refresh','Cập nhật kết quả')}</div>`
   }
   if(q?.cleanup)return html+'<p>Đang đưa sản phẩm về trạng thái ẩn. Nếu thông báo kéo dài, hãy kiểm tra trên Sapo.</p>';
-  if(s==='review'||s==='verified')return html;
+  if(s==='review'||s==='verified'||q?.rechecking)return html;
   if(!data.retailVerified)return html+'<p>Hãy kiểm tra một đơn đã thanh toán qua QR ở trên trước khi thử.</p>';
   return html+`<p>Đã đối chiếu được đơn web. Bạn có thể thử đúng luồng cọc bằng một giao dịch thật với giỏ trống. Chỉ tài khoản quản lý được bắt đầu.</p>
    <div class="bar">${btn('testQr','Thử QR 20.000₫','primary','','card')}<span class="muted">Không mở phiên hoặc cộng ví.</span></div>`
@@ -518,7 +518,7 @@ export async function mount(host,ticket){
  const polling=setInterval(()=>{
   if(expired||!host.isConnected){clearInterval(polling);return}
   const panel=$('#trial-panel');
-  if(!panel||document.hidden||busy||!data?.qrTest?.cleanup)return;
+  if(!panel||document.hidden||busy||!(data?.qrTest?.cleanup||data?.qrTest?.rechecking))return;
   run(async()=>{
    const next=await api('overview');
    if(panel.isConnected&&JSON.stringify(next.qrTest)!==JSON.stringify(data.qrTest)){

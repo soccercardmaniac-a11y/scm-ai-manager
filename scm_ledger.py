@@ -268,7 +268,7 @@ class Ledger:
 
     def reconcile_list(self):
         with self.tx() as tx:
-            return tx.rows("SELECT code,oid FROM scma_intent WHERE status IN ('created','waiting') OR (status='expired' AND expires>?) ORDER BY created",self.now()-1800)
+            return tx.rows("SELECT code,oid,amount,created FROM scma_intent WHERE status IN ('created','waiting') OR (status='expired' AND expires>?) ORDER BY created",self.now()-1800)
 
     def validate(self):
         with self.tx() as tx:

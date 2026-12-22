@@ -69,9 +69,10 @@ def shape(o,r):
         has_line_shipping=bool(o.get('line_items') and 'requires_shipping' in o['line_items'][0]))
 
 
-def paid_list(sapo,c):
+def paid_list(sapo,c,*,for_matching=False):
     """A projection can be accepted but incomplete on some Web releases."""
     cols='id,name,order_number,financial_status,source_name,cancelled_on'
+    if for_matching:cols+=',note,total_price,created_on'
     filters={'financial_status':'paid','status':'any'}
     for params in ({**filters,'fields':cols},filters,{'financial_status':'paid'},{}):
         try:

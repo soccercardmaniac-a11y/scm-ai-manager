@@ -6,13 +6,14 @@ import secrets
 import time
 
 from scm_bank import GATEWAY,bank_id
-from scm_evidence import HOLD,canonical_id,verdict,vnd
+from scm_evidence import HOLD,canonical_id,verdict,vnd,instant,order_note
 from scm_hold import SKU,ALIAS,TAG
 from scm_identity import ADMIN,require
 
 PRODUCT='100742234'
 VARIANT='244307329'
 LOCK=Lock()
+RECHECK_SECONDS=1800
 SCHEMA="""CREATE TABLE IF NOT EXISTS scma_qr_test(
     code TEXT PRIMARY KEY, cid TEXT NOT NULL, opid TEXT NOT NULL UNIQUE,
     started INTEGER NOT NULL, expires INTEGER NOT NULL, status TEXT NOT NULL,
@@ -53,6 +54,7 @@ def summary(tx,now):
     status=r['status']
     if status in ('waiting','ready','starting') and now>=r['expires']:status='review' if r['oid'] else 'expired'
     out=dict(status=status,expires=r['expires'],amount=HOLD,cleanup=bool(r['cleanup']))
+    if status=='expired':out['rechecking']=now<r['expires']+RECHECK_SECONDS
     if status=='ready':out.update(variant=VARIANT,code=r['code'])
     return out
 
@@ -99,10 +101,35 @@ def cleanup(engine,code):
     except Exception:
         engine.info['hold_item']='check_cleanup'
 
-def record(db,code,oid,order,rows):
+def trial_checks(row,order,rows):
+    """Only boolean diagnostics. Never expose a note, identity or reference."""
+    if not isinstance(order,dict) or not isinstance(rows,list):return dict(unique_order=False)
+    lines=order.get('line_items')
+    line=lines[0] if type(lines) is list and len(lines)==1 and type(lines[0]) is dict else {}
+    customer=order.get('customer') if type(order.get('customer')) is dict else {}
+    payments=[r for r in rows if type(r) is dict and r.get('kind') in ('sale','capture') and r.get('status')=='success']
+    sale=payments[0] if len(payments)==1 else {}
+    shipping=order.get('shipping_lines')
+    def timely(x):return row['started']<=instant(x)<row['expires']
+    return dict(
+        note=order_note(order)==row['code'],raw_note=order.get('note')==row['code'],
+        customer=canonical_id(order.get('customer_id') or customer.get('id'))==row['cid'],
+        open=order.get('closed_on',True) is None,created=timely(order.get('created_on')),
+        paid=timely(order.get('paid_on')),sale=timely(sale.get('created_on')),
+        chronology=instant(order.get('created_on'))<=instant(sale.get('created_on')),
+        variant=canonical_id(line.get('variant_id'))==VARIANT,sku=line.get('sku')==SKU,
+        quantity=line.get('quantity')==1,price=vnd(line.get('price'))==HOLD,
+        physical_excluded=line.get('requires_shipping') is False,
+        shipping=isinstance(shipping,list) and all(type(x) is dict and vnd(x.get('price'))==0 for x in shipping),
+        total=vnd(order.get('total_price'))==vnd(sale.get('amount'))==HOLD,
+        discounts=vnd(order.get('total_discounts'))==0 and not order.get('discount_codes'),
+        bank=bool(bank_id(order,rows)))
+
+def record(db,code,oid,order,rows,*,checks=None):
     with db.tx() as tx:
         row=tx.one('SELECT * FROM scma_qr_test WHERE code=?',code)
-        if not row or row['status'] not in ('ready','waiting'):return
+        if not row or row['status'] not in ('ready','waiting','expired'):return
+        if checks is not None:checks.update(trial_checks(row,order,rows))
         def review():
             tx.do("UPDATE scma_qr_test SET status='review' WHERE code=?",code)
         t=db.now()
@@ -110,7 +137,7 @@ def record(db,code,oid,order,rows):
         if row['oid'] and row['oid']!=oid:return review()
         if tx.one("SELECT 1 FROM scma_intent WHERE oid=?",oid) or tx.one("SELECT 1 FROM scma_qr_test WHERE oid=? AND code<>?",oid,code):return review()
         q=dict(row,created=row['started'],amount=HOLD,variant=VARIANT,sku=SKU,kind='deposit')
-        outcome=verdict(q,order,rows,GATEWAY,t)
+        outcome=verdict(q,order,rows,GATEWAY,t,trial_recheck=True)
         if outcome=='waiting':
             tx.do("UPDATE scma_qr_test SET oid=?,status='waiting' WHERE code=?",oid,code)
             return
@@ -119,27 +146,38 @@ def record(db,code,oid,order,rows):
         if tx.one("SELECT 1 FROM scma_bank WHERE reference_hash=?",fingerprint) or tx.one("SELECT 1 FROM scma_intent WHERE receipt=?",outcome):return review()
         tx.do("UPDATE scma_qr_test SET oid=?,receipt=?,reference_hash=?,status='verified' WHERE code=?",oid,outcome,fingerprint,code)
 
-def poll(engine):
+def poll(engine,*,retry=True):
     db=engine.db
     with LOCK:
         with db.tx() as tx:
-            row=tx.one("SELECT * FROM scma_qr_test WHERE cleanup=1 ORDER BY rowid DESC LIMIT 1")
+            row=tx.one("SELECT * FROM scma_qr_test ORDER BY rowid DESC LIMIT 1")
             if not row:return
             code=row['code']
+            engine.info['qr_trial_state']=row['status']
+            recovering=(row['status']=='expired' and not row['cleanup'] and
+                        retry and row['expires']>db.now()-RECHECK_SECONDS and not db.live)
+            if not row['cleanup'] and not recovering:return
             if row['status']=='starting':
                 tx.do("UPDATE scma_qr_test SET status='failed' WHERE code=?",code)
             elif row['status'] in ('ready','waiting') and db.now()>=row['expires']:
                 tx.do("UPDATE scma_qr_test SET status=? WHERE code=?",'review' if row['oid'] else 'expired',code)
-        if row['status'] in ('ready','waiting') and db.now()<row['expires']:
-            engine.provider.observe([dict(code=code,oid=row['oid'])],lambda *a: record(db,*a))
+        if recovering or (row['status'] in ('ready','waiting') and db.now()<row['expires']):
+            checks={}
+            engine.provider.observe([dict(code=code,oid=row['oid'],created=row['started'],expires=row['expires'],amount=HOLD)],
+                                    lambda *a: record(db,*a,checks=checks),checks=checks)
+            engine.info['qr_trial_checks']=checks
         with db.tx() as tx:
-            r=tx.one("SELECT status FROM scma_qr_test WHERE code=?",code)
-        if r['status'] not in ('ready','waiting'):cleanup(engine,code)
+            r=tx.one("SELECT status,cleanup FROM scma_qr_test WHERE code=?",code)
+        engine.info['qr_trial_state']=r['status']
+        if r['cleanup'] and r['status'] not in ('ready','waiting'):cleanup(engine,code)
 
 def worker(engine):
+    last_retry=None
     while engine.db and not engine.db.pg:
         try:
-            poll(engine)
+            retry=last_retry is None or time.monotonic()-last_retry>=45
+            poll(engine,retry=retry)
+            if retry and engine.info.get('qr_trial_state')=='expired':last_retry=time.monotonic()
             engine.info['qr_test_service']='ready'
         except Exception:engine.info['qr_test_service']='retry'
         time.sleep(8)

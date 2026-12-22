@@ -63,6 +63,8 @@ Mở [Thanh toán đấu giá](https://scmhobbystore.com/dau-gia?quan-tri=1&muc=
 
 Quay lại mục **Thanh toán** để xem kết quả. Máy chủ tìm đơn theo ghi chú, kiểm tra giao dịch và tự yêu cầu ẩn sản phẩm khi hoàn tất hoặc hết giờ. Nếu báo lỗi, hết hạn, chưa thấy kết quả hoặc chưa ẩn được sản phẩm, kiểm tra đơn, tiền nhận và trạng thái sản phẩm ngay trong Sapo trước khi thử lại. Không chuyển lại khi chưa xác minh. Khoản thử tách khỏi ví, không tự hoàn ngân hàng và không mở thu cọc công khai. Chỉ bản ghi thử giữ mã đơn, mã giao dịch và dấu vân tay của biên nhận để tránh sử dụng lại.
 
+Nếu danh sách đơn chưa có ghi chú, máy chủ tìm trong các đơn web đã thanh toán và đọc chi tiết để ghép đúng mã. Sau khi hết hạn và ẩn sản phẩm, máy chủ tiếp tục tìm đơn thử bị bỏ sót trong 30 phút. Chỉ đơn được tạo và thanh toán trong 5 phút ban đầu mới có thể được xác nhận. Việc kiểm tra lại không gia hạn thanh toán, không tạo đơn và không thay đổi số dư.
+
 ### Trước khi nhận cọc của khách
 
 1. Xác nhận đúng biến thể `SCM-AUCTION-HOLD-20000` giá 20.000đ. Loại khỏi mã giảm giá, phí vận chuyển và nhóm bán thông thường. Bản chuẩn bị có tồn kho 0 và chưa xuất bản. Không mở nếu khách có thể tự mua ngoài phiên mà không được cảnh báo.

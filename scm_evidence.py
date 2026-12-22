@@ -22,14 +22,18 @@ def instant(value):
         return dt.timestamp() if dt.tzinfo else -1
     except (ValueError,OverflowError):return -1
 
-def verdict(q,order,rows,gateway,t):
+def order_note(order):
+    value=order.get('note')
+    return value.strip() if type(value) is str else ''
+
+def verdict(q,order,rows,gateway,t,*,trial_recheck=False):
     """Return a receipt only for the one QR transaction on the bound web order."""
     if not isinstance(order,dict) or norm(gateway)!=norm(GATEWAY):return 'review'
     oid=canonical_id(order.get('id'))
     if not oid or (q['oid'] and oid!=q['oid']):return 'review'
     if order.get('source_name')!='web' or order.get('test') not in (False,None):return 'review'
     if order.get('cancelled_on',True) is not None or order.get('closed_on',True) is not None:return 'review'
-    if order.get('currency')!='VND' or order.get('note')!=q['code']:return 'review'
+    if order.get('currency')!='VND' or order_note(order)!=q['code']:return 'review'
     customer=order.get('customer')
     ids=[v for v in (order.get('customer_id'),customer.get('id') if isinstance(customer,dict) else None) if v is not None]
     if not ids or not all(canonical_id(v)==q['cid'] for v in ids):return 'review'
@@ -62,7 +66,11 @@ def verdict(q,order,rows,gateway,t):
     if vnd(r.get('amount'))!=q['amount'] or r.get('currency')!='VND':return 'review'
     if r.get('payment_method_id') is not None and canonical_id(r['payment_method_id'])!='7665769':return 'review'
     at=instant(r.get('created_on'))
-    if not instant(order.get('created_on'))<=at<q['expires'] or at>=t+1 or t>=q['expires']:return 'review'
+    if not instant(order.get('created_on'))<=at<q['expires'] or at>=t+1:return 'review'
+    # Only isolated owner tests can be verified retrospectively here. The
+    # actual order, sale and bank payment must all predate the deadline.
+    if t>=q['expires'] and not (trial_recheck and q['kind']=='deposit' and
+                                re.fullmatch(r'SCMT[0-9A-F]{24}',q['code'])):return 'review'
     if not reference(order,r):return 'review'
     paid_at=instant(order.get('paid_on'))
     if not q['created']<=paid_at<min(q['expires'],t+1):return 'review'
@@ -130,20 +138,53 @@ class Sapo:
                 elif method and state!='qr_name_only':
                     state='qr_method_without_gateway'
             return 'receipt_metadata_only' if usable and state=='unconfirmed' else state
-    def observe(self,tickets,commit):
+    def observe(self,tickets,commit,*,checks=None):
         # Only codes minted by our server are considered. No public order lookup or confirm API.
         if not tickets:return
         with self.client() as c:
             refs={q['code']:q for q in tickets}
             found={code:set() for code in refs}
+            cache={}
             for page in range(1,6):
                 orders=self._find_orders(c,100,page,'id,note')
                 if not isinstance(orders,list):return
                 for o in orders:
                     if not isinstance(o,dict):continue
-                    note=o.get('note')
-                    if type(note) is str and note in refs and canonical_id(o.get('id')):found[note].add(str(o['id']))
+                    note=order_note(o)
+                    if note in refs and canonical_id(o.get('id')):found[note].add(str(o['id']))
                 if len(orders)<100:break
+            if checks is not None:checks['list_match']=any(found.values())
+            # The unfiltered web listing may not return a note for every order.
+            # A paid-web query is an independent discovery path, never proof.
+            if any(not found[k] and not q['oid'] for k,q in refs.items()):
+                from scm_qr import paid_list,eligible
+                paid=paid_list(self,c,for_matching=True)
+                candidates=[]
+                for item in paid:
+                    if not eligible(item):continue
+                    note=order_note(item)
+                    oid=canonical_id(item['id'])
+                    if note in refs:
+                        found[note].add(oid)
+                    elif any(
+                        (not q.get('amount') or 'total_price' not in item or vnd(item['total_price'])==q['amount'])
+                        and (not q.get('created') or 'created_on' not in item or instant(item['created_on'])>=q['created']-1)
+                        and (not q.get('expires') or 'created_on' not in item or instant(item['created_on'])<q['expires'])
+                        and (not note or q['code'] in note)
+                        for q in tickets):
+                        candidates.append(oid)
+                if checks is not None:checks.update(paid_list_match=any(found.values()),candidates=bool(candidates))
+                if any(not found[k] and not q['oid'] for k,q in refs.items()):
+                    for oid in candidates[:5]:
+                        order=self.read(c,'orders/'+oid+'.json')['order']
+                        if not isinstance(order,dict) or canonical_id(order.get('id'))!=oid:continue
+                        note=order_note(order)
+                        if checks is not None and any(code in note for code in refs):
+                            checks.update(contains_code=True,standalone=any(code in note.splitlines() for code in refs))
+                        if note in refs:
+                            cache[oid]=order
+                            found[note].add(oid)
+                if checks is not None:checks['detail_match']=bool(cache)
             for code,q in refs.items():
                 ids=found[code]
                 if q['oid']:ids.add(q['oid'])
@@ -153,6 +194,6 @@ class Sapo:
                 if not ids:continue
                 oid=next(iter(ids))
                 if not canonical_id(oid):continue
-                order=self.read(c,'orders/'+oid+'.json')['order']
+                order=cache.get(oid) or self.read(c,'orders/'+oid+'.json')['order']
                 rows=self.read(c,'orders/'+oid+'/transactions.json')['transactions']
                 commit(code,oid,order,rows)
