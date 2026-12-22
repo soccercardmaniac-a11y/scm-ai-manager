@@ -11,13 +11,48 @@ import httpx
 from scm_identity import HOST,require,Stop
 from scm_evidence import canonical_id,vnd,HOLD,verdict,order_note
 from scm_bank import GATEWAY,METHOD,norm
-from scm_public import checkout
+from scm_public import checkout,PRIVATE
 from scm_qr_trial import VARIANT
 
 SCHEMA="""CREATE TABLE IF NOT EXISTS scma_inline(
   code TEXT PRIMARY KEY REFERENCES scma_intent(code), stage TEXT NOT NULL)"""
 cache={}
 cache_lock=threading.Lock()
+
+def private_ticket(engine,cid,data):
+    """A single owner-initiated, non-public payment intent. Never start on deploy."""
+    from scm_desk import ready
+    from scm_public import preflight
+    from scm_identity import load_member
+    require(ready(engine) and data.get('confirm')=='privateQR' and
+            data.get('amount')==HOLD and engine.info.get('qr_checkout')=='ready','confirm')
+    db=engine.db
+    def existing(tx):
+        row=tx.one("SELECT code,cid,amount,expires,kind,status FROM scma_intent WHERE lot=?",PRIVATE)
+        if not row:return None
+        require(row.pop('cid')==cid and row['status'] in ('created','waiting')
+                and row['expires']>db.now(),'expired')
+        return row
+    with db.tx() as tx:
+        old=existing(tx)
+        if old:return old
+        member=tx.one('SELECT 1 FROM scma_member WHERE cid=?',cid)
+    preflight(engine)
+    contact(engine.provider,cid)
+    if not member:
+        with engine.provider.client() as c:since=load_member(c,cid,True)
+        db.register(cid,since)
+    with db.tx() as tx:
+        old=existing(tx)
+        if old:return old
+        t=db.now()
+        tx.do("""INSERT INTO scma_lot(id,title,image,start,stop,opening,step,status,price)
+            VALUES(?,'Kiểm tra QR riêng','',?,?,1000000,1,'open',0)""",PRIVATE,t,t+300)
+        lot=tx.one('SELECT * FROM scma_lot WHERE id=?',PRIVATE)
+        code=db.ticket(tx,cid,lot,'deposit',t)
+        tx.do("""INSERT INTO scma_staff_log(opid,cid,digest,at,action,subject)
+            VALUES(?,?,'privateQR',?,'privateQR',?)""",code,cid,t,PRIVATE)
+        return existing(tx)
 
 class PaymentForm(HTMLParser):
     def __init__(self):
@@ -81,7 +116,7 @@ def form_fields(c,customer,code,report):
     def check_cart(cart):
         items=cart.get('items') or []
         require(len(items)==1 and items[0].get('quantity')==1 and
-                canonical_id(items[0].get('variant_id'))==VARIANT and items[0].get('sku')==SKU and
+                canonical_id(items[0].get('variant_id'))==VARIANT and items[0].get('sku') in (None,SKU) and
                 items[0].get('requires_shipping') is not True and vnd(cart.get('total_price'))==HOLD
                 and vnd(cart.get('total_discount',0))==0,'amount')
     check_cart(boot_cart(c,VARIANT))

@@ -114,6 +114,20 @@ class Public(unittest.TestCase):
         self.t+=301
         self.assertFalse(self.engine.public()['lots'])
 
+    def test_no_wallet_or_charge_for_free_room(self):
+        lot=self.rehearsal(0)
+        req=cmd('practiceBid',lot=lot,version=0,price=10000,method='free')
+        self.assertRaises(Stop,self.engine.handle,'901',dict(req,method='qr',activate=True))
+        view=self.engine.handle('901',req)
+        self.assertTrue(view['lots'][0]['leading'])
+        self.assertFalse(view['opened'])
+        self.assertIsNone(view['wallet'])
+        self.assertFalse(self.api.writes)
+        self.assertEqual(detail(self.db,dict(id=lot))['bids'][0]['price'],10000)
+        self.assertRaises(Stop,self.engine.handle,'901',cmd('withdraw',amount=10000))
+        self.t+=120
+        self.assertTrue(self.db.snapshot('901')['lots'][0]['highest'])
+
     def test_rehearsal_refund_highest_and_late(self):
         lot=self.rehearsal(HOLD)
         req=cmd('practiceBid',lot=lot,version=0,price=10000,method='qr')
@@ -171,6 +185,28 @@ class Public(unittest.TestCase):
         self.t+=LENGTH
         self.assertRaises(Stop,self.engine.handle,OWNER,req)
         scm_checkout.cache.pop(code,None)
+
+    def test_private_qr_restricted_and_never_becomes_a_sale(self):
+        from scm_public import PRIVATE
+        req=cmd('privateQR',amount=HOLD)
+        def issue(cid):
+            return handle(KEY,self.engine,self.engine.info,dict(req,proof=proof(cid)))
+        with patch('scm_checkout.contact',return_value={}):
+            self.assertRaises(Stop,issue,'22')
+            q=issue(OWNER)
+            self.assertEqual(q,issue(OWNER))
+        self.assertFalse(self.engine.public()['lots'])
+        self.assertNotIn('pilot',self.engine.public())
+        self.assertFalse(overview(self.engine)['items'])
+        self.assertFalse(self.api.writes)
+        self.assertRaises(Stop,self.engine.handle,'22',cmd('bid',lot=PRIVATE,price=1000000,version=0,method='qr'))
+        self.assertRaises(Stop,self.engine.handle,'22',dict(op='directQR',code=q['code']))
+        real=self.make_order(q['code'])
+        self.t+=301
+        self.db.tick()
+        self.db.reconcile(*real)
+        self.assertEqual(self.db.snapshot(OWNER)['wallet']['free'],HOLD)
+        self.assertRaises(Stop,issue,OWNER)
 
     def test_private_and_one_time(self):
         self.assertRaises(Stop,handle,KEY,self.engine,self.engine.info,dict(self.start,proof=proof('22')))

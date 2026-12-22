@@ -7,6 +7,7 @@ from scm_hold import SKU
 from scm_qr_trial import LOCK,VARIANT,get_item,put
 
 PILOT='SCM-THU-COC-01'
+PRIVATE='SCM-QR-RIENG-01'
 LENGTH=30*60
 SCHEMA="""CREATE TABLE IF NOT EXISTS scma_checkout(
     code TEXT PRIMARY KEY REFERENCES scma_intent(code), started INTEGER NOT NULL)"""

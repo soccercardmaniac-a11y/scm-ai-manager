@@ -4,7 +4,7 @@ import re,time,secrets,hashlib,json,os,uuid,sqlite3
 from scm_identity import require,Stop,load_member
 from scm_evidence import HOLD,canonical_id,verdict,Sapo
 from scm_bank import GATEWAY,norm,bank_id
-from scm_public import PILOT
+from scm_public import PILOT,PRIVATE
 import scm_exercise
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS scma_member(cid TEXT PRIMARY KEY,created BIGINT NOT NULL,free BIGINT DEFAULT 0 NOT NULL CHECK(free>=0),held BIGINT DEFAULT 0 NOT NULL CHECK(held>=0),wait BIGINT DEFAULT 0 NOT NULL CHECK(wait>=0));
@@ -78,7 +78,7 @@ class Ledger:
             self.schedule_in(tx,lot,title,image,start,stop,opening,step)
 
     def schedule_in(self,tx,lot,title,image,start,stop,opening,step,local=False):
-        require(lot!=PILOT,'invalid')
+        require(lot not in (PILOT,PRIVATE),'invalid')
         require(re.fullmatch('[A-Za-z0-9_-]{3,48}',lot) and 0<len(title)<160,'invalid')
         if local:
             from scm_desk import SERVICE
@@ -101,7 +101,7 @@ class Ledger:
 
     def settle(self,tx,record,t,abort=False):
         lot=record['id']
-        test=lot==PILOT or bool(scm_exercise.find(self,tx,lot))
+        test=lot in (PILOT,PRIVATE) or bool(scm_exercise.find(self,tx,lot))
         winner=None if abort or test else record['leader']
         status='cancelled' if abort else 'won' if winner else 'empty'
         require(tx.do("UPDATE scma_lot SET status=?,due=? WHERE id=? AND status='open'",status,record['price']-HOLD if winner else None,lot).rowcount==1,'closed')
@@ -149,6 +149,7 @@ class Ledger:
         l=tx.one('SELECT * FROM scma_lot WHERE id=?',c['lot'])
         require(l,'closed')
         lot=l['id']
+        require(lot!=PRIVATE,'closed')
         demo=scm_exercise.find(self,tx,lot)
         if demo:return scm_exercise.bid(self,tx,cid,c,t,l,demo)
         require(op!='practiceBid','invalid')
@@ -190,7 +191,9 @@ class Ledger:
         self.tick()
         with self.tx() as tx:
             t=self.now()
-            require(tx.one('SELECT cid FROM scma_member WHERE cid=?',cid),'account')
+            if not tx.one('SELECT cid FROM scma_member WHERE cid=?',cid):
+                require(op=='practiceBid' and c.get('method')=='free' and type(c.get('lot')) is str
+                        and canonical_id(cid) and (scm_exercise.find(self,tx,c['lot']) or {}).get('deposit')==0,'account')
             previous=tx.one('SELECT digest,code FROM scma_command WHERE cid=? AND opid=?',cid,c['key'])
             if previous:
                 require(previous['digest']==digest,'duplicate')
@@ -229,7 +232,7 @@ class Ledger:
             if not oid or not order or canonical_id(order.get('id'))!=oid or (q['oid'] and q['oid']!=oid):return review()
             if tx.one('SELECT code FROM scma_intent WHERE oid=? AND code<>?',oid,code):return review()
             tx.do('UPDATE scma_intent SET oid=? WHERE code=?',oid,code)
-            pilot=q['kind']=='deposit' and (q['lot']==PILOT or bool(scm_exercise.find(self,tx,q['lot'])))
+            pilot=q['kind']=='deposit' and (q['lot'] in (PILOT,PRIVATE) or bool(scm_exercise.find(self,tx,q['lot'])))
             result=verdict(q,order,rows,self.gateway,t,pilot_recheck=pilot)
             if result=='waiting' and q['status']!='expired':
                 tx.do("UPDATE scma_intent SET status='waiting' WHERE code=?",code)
@@ -278,12 +281,14 @@ class Ledger:
                 out['ticket']=check(tx.one("SELECT * FROM scma_intent WHERE cid=? AND code=? AND status IN ('created','review','waiting')",cid,ticket))
             for l in tx.rows("SELECT * FROM scma_lot WHERE status='open' OR (status='won' AND (leader=? OR stop>?)) ORDER BY start DESC",cid,t-86400):
                 lot=l['id']
+                if lot==PRIVATE:continue
                 data={k:l[k] for k in ('id','title','image','price','start','step','bids','status')}
                 data.update(end=l['stop'],deposit=HOLD,next=l['price']+l['step'] if l['bids'] else l['opening'],qrReady=self.live)
                 demo=scm_exercise.find(self,tx,lot)
                 if demo:
                     data.update(practice=True,deposit=demo['deposit'],next=l['price']+l['step'],
                                 qrReady=bool(self.live and demo['deposit']))
+                    if cid:data['leading']=demo['leader']==cid
                 if l['start']>t:data['status']='upcoming'
                 if member:
                     data['held']=bool(tx.one("SELECT lot FROM scma_hold WHERE cid=? AND lot=? AND status='held'",cid,lot))
@@ -399,6 +404,19 @@ class Engine:
         if op=='checkout':
             from scm_public import checkout
             return checkout(self,cid,data.get('code'))
+        if op in ('bid','practiceBid') and data.get('method')=='qr' and data.get('activate') is True:
+            require(type(data.get('lot')) is str and self.db.live,'invalid')
+            with self.db.tx() as tx:
+                lot=tx.one("SELECT * FROM scma_lot WHERE id=? AND status='open' AND start<=? AND stop>?",
+                           data['lot'],self.db.now(),self.db.now()+15)
+                require(lot and lot['id'] not in (PILOT,PRIVATE),'closed')
+                exercise=scm_exercise.find(self.db,tx,lot['id'])
+                require((op=='practiceBid' and exercise and exercise['deposit']==HOLD) or
+                        (op=='bid' and not exercise),'invalid')
+                member=tx.one('SELECT cid FROM scma_member WHERE cid=?',cid)
+            if not member:
+                with self.provider.client() as c:since=load_member(c,cid,True)
+                self.db.register(cid,since)
         code=None
         if op in ('open','view'):
             with self.db.tx() as tx:member=tx.one('SELECT cid FROM scma_member WHERE cid=?',cid)

@@ -89,7 +89,7 @@ async function compress(file){
  }
 }
 
-export async function mount(host,ticket){
+export async function mount(host,ticket,showPrivateQR){
  if(window.self!==window.top)throw Error('session');
  const root=host.attachShadow({mode:'open'});
  const $=selector=>root.querySelector(selector);
@@ -359,7 +359,13 @@ export async function mount(host,ticket){
   const q=data.qrTest, s=q?.status;
   if(data.live){
    const test=data.items.find(i=>i.pilot);
+   const privateStatus=data.privateQR;
+   const active=privateStatus&&privateStatus.expires>data.now&&['created','waiting'].includes(privateStatus.status);
+   const check=!showPrivateQR?'':!privateStatus||active?
+    '<div class="bar">'+btn('privateQR',active?'Xem lại QR riêng':'Kiểm tra QR riêng 20.000₫')+'</div>':
+    '<p>Đơn kiểm tra riêng · '+esc(states[privateStatus.status]||privateStatus.status)+'</p>';
    return '<h2>Cọc qua QR Sapo</h2><p>Đã bật nhận cọc. Mỗi người cọc 20.000₫ một lần cho mỗi phiên.</p>'+
+    check+
     (test?`<p>${test.status==='open'?'Phiên thử kết thúc lúc '+date(test.stop)+' (giờ Việt Nam).':'Phiên thử đã kết thúc.'} Toàn bộ cọc được hoàn về ví SCM khi chốt phiên.</p><div class="bar">${btn('detail','Chi tiết phiên thử','',test.id)}${back}</div>`:
      data.items.some(i=>['open','upcoming'].includes(i.status))?'':
      '<p>Thử công khai một lần trong 30 phút. Không bán thẻ. Mọi người có thể cọc thật và nhận lại vào ví khi hết giờ.</p><div>'+btn('openPilot','Mở phiên thử công khai','primary')+'</div>')
@@ -483,6 +489,12 @@ export async function mount(host,ticket){
  async function doAction(action,id){
   if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;
   switch(action){
+   case 'privateQR':{
+    if(!data.privateQR&&!await ask('Tạo một đơn cọc riêng 20.000₫?','Sapo sẽ nhận họ tên, email và số điện thoại từ hồ sơ SCM để tạo một đơn chờ thanh toán. Ví SCM được kích hoạt miễn phí nếu cần. Sapo có thể gửi email đơn hàng. Sản phẩm cọc có thể hiện trên web trong lúc tạo mã. Không mở phiên công khai, không thay đổi giỏ và không tự chuyển tiền. Nếu bạn quét và chuyển, tiền được hoàn về ví SCM khi hết 5 phút.','Tạo QR riêng'))return;
+    const q=await change('privateQR',{amount:20000});
+    data.privateQR=q;
+    return showPrivateQR(q)
+   }
    case 'rehearse':case 'practiceQR':{
     const i=current.item,amount=action==='practiceQR'?20000:0;
     if(i.id!==id||i.phase!=='draft')throw Error('changed');

@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse, Response
 from scm_identity import HOST, Stop, require, verify, is_manager, throttle
 from scm_evidence import HOLD, canonical_id
 from scm_qr_trial import SCHEMA as QR_TRIAL_SCHEMA, summary as qr_summary
-from scm_public import PILOT,SCHEMA as CHECKOUT_SCHEMA,launch,preflight
+from scm_public import PILOT,PRIVATE,SCHEMA as CHECKOUT_SCHEMA,launch,preflight
 import scm_exercise
 import scm_checkout
 
@@ -38,6 +38,7 @@ DB_SCHEMA = (
        action TEXT NOT NULL, subject TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS scma_item_by_phase ON scma_item(phase,updated)",
     scm_exercise.SCHEMA,
+    scm_exercise.FREE_BIDS,
     scm_checkout.SCHEMA,
 )
 
@@ -208,6 +209,7 @@ def lots(tx,now):
         if item['phase']=='preview' and item['stop'] and item['stop']<=now:
             item['status']='expired'
     for l in active.values():
+        if l['id']==PRIVATE:continue
         items.append(dict(**l,photos=[],description='',phase='listed',rev=0))
     for item in items:
         if item['id']==PILOT:
@@ -278,6 +280,7 @@ def overview(engine):
         t=db.now()
         db.advance(tx,t)
         return dict(now=t,items=lots(tx,t),live=ready(engine),hold=HOLD,minimum=1000000,
+            privateQR=tx.one('SELECT status,expires FROM scma_intent WHERE lot=?',PRIVATE),
             qrTest=qr_summary(tx,t),retailVerified=engine.info.get('qr_metadata')=='verified_retail_receipt',
             withdrawals=tx.rows("SELECT id,cid,amount,at,status,payout FROM scma_withdrawal ORDER BY CASE WHEN status IN ('pending','approved') THEN 0 ELSE 1 END,at DESC"),
             review=tx.rows("SELECT lot,cid,oid,amount,code,kind,created FROM scma_intent WHERE status='review' ORDER BY created DESC"))
@@ -292,7 +295,8 @@ def detail(db,data):
         require(item,'missing',404)
         return dict(now=t,item=item,
             holds=tx.rows('SELECT cid,source,status FROM scma_hold WHERE lot=? ORDER BY cid',lot),
-            bids=tx.rows('SELECT n,cid,price,at FROM scma_bid WHERE lot=? ORDER BY n DESC',lot),
+            bids=tx.rows("""SELECT n,cid,price,at FROM scma_bid WHERE lot=?
+                         UNION ALL SELECT n,cid,price,at FROM scma_free_bid WHERE lot=? ORDER BY n DESC""",lot,lot),
             orders=tx.rows('SELECT cid,oid,amount,status,kind,created FROM scma_intent WHERE lot=? ORDER BY created DESC',lot),
             history=tx.rows('SELECT action,at FROM scma_staff_log WHERE subject=? ORDER BY at DESC,rowid DESC LIMIT 30',lot))
 
@@ -302,7 +306,7 @@ def customer(engine,data):
     require(cid,'invalid')
     with engine.db.tx() as tx:
         require(any(tx.one('SELECT 1 FROM '+table+' WHERE cid=? LIMIT 1',cid)
-                for table in ('scma_hold','scma_withdrawal','scma_intent')),'missing',404)
+                for table in ('scma_hold','scma_withdrawal','scma_intent','scma_free_bid')),'missing',404)
     with engine.provider.client() as c:
         obj=engine.provider.read(c,'customers/'+cid+'.json',fields='id,first_name,last_name,email,phone')['customer']
     require(canonical_id(obj.get('id'))==cid,'account')
@@ -450,6 +454,9 @@ def handle(secret,engine,info,data):
         from scm_qr_trial import start
         throttle('qr-test:'+cid,3)
         return start(engine,cid,data)
+    if op=='privateQR':
+        throttle('qr-self:'+cid,3)
+        return scm_checkout.private_ticket(engine,cid,data)
     throttle('edit:'+cid,30)
     return mutate(engine,cid,data)
 

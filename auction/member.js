@@ -82,7 +82,7 @@ function renderWallet(){
   const manage=make('a','Quản lý đấu giá','sl-btn');manage.href=deskPath;
   manage.style.cssText='display:block;margin:12px 0;background:#8df1de;color:#092253;text-align:center;text-decoration:none';
   wallet.append(manage,p('Bạn đang sử dụng tài khoản quản trị.'));
-  if(!state.opened&&!state.pilot&&!state.lots.some(l=>l.practice))return
+  if(!state.opened&&!state.pilot&&!state.lots.some(l=>l.practice&&l.deposit&&l.status==='open'))return
  }
  if(!state.opened){
   wallet.append(p('Kích hoạt ví để theo dõi cọc và tiền hoàn theo tài khoản. Không mất phí.'),button('Kích hoạt ví đấu giá',()=>show('Kích hoạt ví đấu giá',p('SCM lưu trạng thái đăng ký theo tài khoản cửa hàng. Kích hoạt miễn phí, chưa thu cọc hay mở lệnh rút.'),button('Xác nhận kích hoạt',()=>submit('open')))));return
@@ -180,14 +180,15 @@ function renderLots(){
    else if(state.manager&&!item.practice)details.append(p('Tài khoản quản trị không tham gia trả giá.'))
    else if(item.leading)details.append(p('Bạn đang dẫn đầu.'))
    else if(item.intent)details.append(button('Xem yêu cầu thanh toán',()=>instructions(item.intent)));
-   else if(!state.opened)details.append(button('Kích hoạt ví để tham gia',()=>wallet.querySelector('button')?.click()));
    else if(state.live&&item.practice&&!item.deposit)details.append(button('Trả giá thử '+vnd(item.next),()=>submit('practiceBid',{lot:item.id,price:item.next,version:item.bids,method:'free'})));
    else if(item.practice&&item.deposit&&!item.held&&clock()>=item.end-15)details.append(p('Đã dừng nhận cọc mới.'));
    else if(state.live&&item.deposit&&!item.held&&item.qrReady){
-    details.append(button('Cọc '+vnd(item.deposit)+' bằng QR Sapo',()=>submit(item.practice?'practiceBid':'bid',{lot:item.id,price:item.next,version:item.bids,method:'qr'})));
-    if(state.wallet.free>=item.deposit)details.append(button('Dùng số dư ví và trả giá '+vnd(item.next),()=>bid(item),'sl-link'));
+    const label=(state.opened?'Cọc ':'Kích hoạt ví và cọc ')+vnd(item.deposit)+' bằng QR Sapo';
+    details.append(button(label,()=>submit(item.practice?'practiceBid':'bid',{lot:item.id,price:item.next,version:item.bids,method:'qr',activate:!state.opened})));
+    if(state.wallet?.free>=item.deposit)details.append(button('Dùng số dư ví và trả giá '+vnd(item.next),()=>bid(item),'sl-link'));
     details.append(p('Tạo đơn cọc riêng theo tài khoản SCM. Quét xong, bạn chọn mức giá để trả.'))
    }
+   else if(!state.opened)details.append(button('Kích hoạt ví để tham gia',()=>wallet.querySelector('button')?.click()));
    else if(state.live)details.append(button('Trả giá '+vnd(item.next),()=>bid(item)));
    else details.append(p('Tạm dừng nhận giá.'))
   }
@@ -214,11 +215,12 @@ function bid(lot){
  }
  show('Xác nhận tham gia',...rows)
 }
-async function depositQR(i){
+async function depositQR(i,owner=false){
  const timer=pair('Thời gian còn lại',''),display=make('div',undefined,'sl-qr');
  timer.dataset.until=String(i.expires);timer.dataset.payment=i.code;
  display.setAttribute('role','status');display.append(p('Đang lấy mã QR từ Sapo…'));
- show('Cọc qua QR Sapo',pair('Tiền cọc',vnd(i.amount)),timer,display,p('Mỗi phiên chỉ chuyển một lần. SCM tự cập nhật khi ngân hàng xác nhận.'),button('Kiểm tra thanh toán',refreshReceipt,'sl-link'));
+ const check=owner?button('Cập nhật kết quả',()=>location.reload(),'sl-link'):button('Kiểm tra thanh toán',refreshReceipt,'sl-link');
+ show('Cọc qua QR Sapo',pair('Tiền cọc',vnd(i.amount)),timer,display,p(owner?'Kiểm tra riêng của quản trị viên. Không cần chuyển tiền để kiểm tra hiển thị QR.':'Mỗi phiên chỉ chuyển một lần. SCM tự cập nhật khi ngân hàng xác nhận.'),check);
  tickPayment();
  try{
   const r=await ask('directQR',{code:i.code});
@@ -269,7 +271,7 @@ function tickPayment(){
  if(!modal.open||!pair)return;
  const remaining=Math.max(0,Number(pair.dataset.until)-clock());
  pair.lastElementChild.textContent=Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');
- if(!remaining)show('Yêu cầu đã hết hạn',p(msg.expired),button('Cập nhật ví',()=>{modal.close();reload()}))
+ if(!remaining)show('Yêu cầu đã hết hạn',p(msg.expired),button('Đóng',()=>{modal.close();if(state)reload()}))
 }
 setInterval(tickPayment,1000);
 async function refreshReceipt(){
@@ -323,9 +325,17 @@ async function checkout(i){
   location.assign('/checkout')
  }catch(e){error(e)}finally{busy=false}
 }
-function paint(next){offset=next.now*1000-Date.now();if(next.pilot)next.lots.push(next.pilot);state=next;notice.textContent='';renderWallet();renderLots()}
+let displayed='';
+function paint(next){
+ offset=next.now*1000-Date.now();
+ if(next.pilot)next.lots.push(next.pilot);
+ const key=JSON.stringify({...next,now:0,ticket:null});
+ notice.textContent='';
+ if(state&&displayed===key){state=next;return}
+ state=next;renderWallet();renderLots();displayed=key
+}
 async function submit(op,data={}){
- if(busy||reading)return;
+ if(busy)return;
  busy=true;
  const intent=JSON.stringify({op,...data});
  if(!operation||operation.intent!==intent)operation={intent,key:crypto.randomUUID()};
@@ -335,12 +345,13 @@ async function submit(op,data={}){
   const dismissed=data.method==='qr'&&!modal.open;
   modal.close();paint(next);if(next.ticket&&!dismissed)await instructions(next.ticket)
  }
- catch(e){error(e)}finally{busy=false}
+ catch(e){if(data.method==='qr'&&modal.open)body.replaceChildren(p('Mã QR chưa được cấp.'));error(e)}finally{busy=false}
 }
 async function reload(){
  if(reading||busy)return;
  reading=true;
- try{paint(await ask())}catch(e){error(e)}finally{reading=false}
+ const previous=state;
+ try{const result=await ask();if(!busy&&state===previous)paint(result)}catch(e){if(!busy)error(e)}finally{reading=false}
 }
 async function management(){
  document.title='Quản lý đấu giá | SCM Hobby Store';
@@ -359,18 +370,19 @@ async function management(){
    if(data.accountRef)area.append(p('Mã tài khoản SCM · '+data.accountRef));
    return
   }
-  const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/desk.js?v=3');
+  const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/desk.js?v=4');
   const host=make('div');
   root.querySelector('.sl-wrap').replaceChildren(host);
-  await mod.mount(host,force=>ticket(force))
+  offset=data.now*1000-Date.now();
+  await mod.mount(host,force=>ticket(force),i=>depositQR(i,true))
  }catch(e){
   const more=make('div');more.append(p(msg[e.message]||'Chưa tải được trang quản lý. Hãy kiểm tra kết nối rồi thử lại.'),button('Tải lại',()=>location.reload()));
   root.querySelector('.sl-wrap').replaceChildren(back,more)
  }
 }
+root.querySelector('[data-sl="close"]').onclick=()=>modal.close();
 if(new URLSearchParams(location.search).get('quan-tri')==='1'){management();return}
 root.querySelector('[data-sl="refresh"]').onclick=reload;
-root.querySelector('[data-sl="close"]').onclick=()=>modal.close();
 pick('demo').addEventListener('toggle',()=>{
  const demo=document.getElementById('scm-auction');
  if(pick('demo').open&&!pick('demo').dataset.loaded){
