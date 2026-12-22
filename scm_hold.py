@@ -37,7 +37,13 @@ def prepare(c,api,listing,info,job):
             v.get('inventory_quantity')==0 and v.get('inventory_policy')=='deny' and v.get('inventory_management')=='bizweb','draft_values')
     info.update(hold_item='draft_verified',deposit=HOLD,shippable=False,hold_product_id=pid,hold_variant_id=canonical_id(v['id']))
 def run(c,api,listing,report):
-    path=Path(__file__).with_name('hold_setup.json')
-    if path.is_file():
-        try:prepare(c,api,listing,report,json.loads(path.read_text()))
-        except Exception as e:report.update(hold_item='review',hold_reason=e.reason if isinstance(e,Stop) else type(e).__name__)
+    # No creation during normal app restarts, even if a stale manifest returns.
+    try:
+        p=api(c,'GET','products/100742234.json')['product']
+        v=p['variants'][0]
+        require(canonical_id(p.get('id'))=='100742234' and len(p['variants'])==1 and
+                p['alias']==ALIAS and v.get('sku')==SKU and canonical_id(v.get('id'))=='244307329' and
+                vnd(v.get('price'))==HOLD and v.get('requires_shipping') is False,'identity')
+        hidden=not p.get('published_on') and v.get('inventory_quantity')==0 and v.get('inventory_policy')=='deny'
+        report.update(hold_item='draft_verified' if hidden else 'review',deposit=HOLD,shippable=False)
+    except Exception:report['hold_item']='review'

@@ -9,6 +9,9 @@ const when=t=>new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Min
 const msg={session:'Phiên đăng nhập đã hết. Vui lòng tải lại trang.',account:'Chưa xác minh được tài khoản Sapo.',member_store:'Tài khoản đã được xác thực. Dịch vụ lưu ví đang được kết nối.',registration:'Chưa thể lưu đăng ký ví. Bạn có thể thử lại sau.',offline:'SCM chưa mở giao dịch. Không có khoản tiền nào được thu.',slow:'Bạn thao tác quá nhanh. Hãy đợi một phút.',funds:'Số dư khả dụng không đủ.',price:'Giá vừa thay đổi. Cập nhật phiên để xem giá mới.',closed:'Phiên đã kết thúc hoặc chưa mở.',duplicate:'Thao tác đã được xử lý. Hãy cập nhật ví.',retry:'Vui lòng kiểm tra lịch sử ví trước khi thao tác lại.',cart:'Giỏ đang có sản phẩm khác. Hãy hoàn tất đơn đó trước. Giỏ của bạn vẫn được giữ nguyên.',cashier:'Không tạo được giỏ riêng đúng số tiền. Vui lòng kiểm tra giỏ hàng trước khi tiếp tục.',invalid:'Kiểm tra lại thông tin vừa nhập.',pending:'Bạn đã có một yêu cầu chờ xử lý.',expired:'Yêu cầu đã hết hạn. Nếu đã chuyển tiền, hãy liên hệ SCM để đối soát.',review:'Giao dịch cần SCM đối soát. Vui lòng không chuyển khoản lại.',service:'Chưa kết nối được ví. Hãy bấm Cập nhật để thử lại.'};
 let state=null,busy=false,proof=pick('proof')?.content.textContent.trim(),last=Date.now(),reading=false,operation=null;
 const logged=!!proof;
+const empty=lots.firstElementChild.cloneNode(true);
+let offset=0;
+const clock=()=>Math.floor((Date.now()+offset)/1000);
 pick('proof')?.remove();
 function make(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el}
 const p=t=>make('p',t);
@@ -41,11 +44,11 @@ function error(e){
  const text=msg[e.message]||msg.service;
  if(modal.open)pick('error').textContent=text;
  else notice.textContent=text;
- if(!state&&logged)wallet.replaceChildren(p(text),button('Thử kết nối lại',()=>reload()));
+ if(!state&&logged){notice.textContent='';wallet.replaceChildren(p(text),button('Thử kết nối lại',()=>reload()))}
 }
 function history(){
  const rows=state.wallet.history;
- const list=rows.map(r=>pair(r.name+' · '+when(r.at),(r.amount>0?'+':'')+vnd(r.amount)));
+ const list=rows.map(r=>pair(r.name+(r.lot?' · '+r.lot:'')+' · '+when(r.at),r.amount?(r.amount>0?'+':'')+vnd(r.amount):r.held<0?vnd(-r.held)+' từ cọc':r.pending<0?vnd(-r.pending):'Đã ghi nhận'));
  for(const w of state.wallet.pending)list.unshift(button('Hủy yêu cầu rút '+vnd(w.amount),()=>submit('revoke',{reference:w.id}),'sl-link'));
  show('Lịch sử ví',...(list.length?list:[p('Bạn chưa có giao dịch nào.')]))
 }
@@ -66,7 +69,7 @@ function renderWallet(){
  if(!state.live)wallet.append(p('Chưa mở nhận cọc mới.'))
 }
 function renderLots(){
- if(!state.lots.length)return;
+ if(!state.lots.length){lots.replaceChildren(empty.cloneNode(true));return}
  lots.replaceChildren();
  for(const item of state.lots){
   const section=make('article',undefined,'sl-lot'),image=make('img');image.alt=item.title;image.src=item.image;
@@ -98,21 +101,37 @@ function bid(lot){
  else{
   rows.push(pair('Tiền cọc',vnd(lot.deposit)),p('Đặt cọc một lần cho phiên này. Sau khi QR được xác nhận, hãy kiểm tra giá mới và xác nhận trả giá.'));
   if(state.wallet.free>=lot.deposit)rows.push(button('Cọc bằng ví và trả giá',()=>submit('bid',{...data,method:'wallet'})));
+  if(!lot.qrReady&&state.wallet.free<lot.deposit)rows.push(p('Số dư chưa đủ và QR chưa sẵn sàng.'));
   if(lot.qrReady)rows.push(button('Cọc bằng QR Sapo',()=>submit('bid',{...data,method:'qr'})));
  }
  show('Xác nhận tham gia',...rows)
 }
 function instructions(i){
  if(i.status==='review'){show('Đang đối soát',p(msg.review));return}
+ if(i.expires<=clock()){show('Yêu cầu đã hết hạn',p(msg.expired));return}
  const rows=[pair('Thanh toán',vnd(i.amount)),pair('Hạn xác nhận',when(i.expires)),p('Chọn Chuyển khoản QR tự động. Không dùng mã giảm giá. Chỉ tiếp tục khi tổng đơn đúng số tiền và ghi chú đơn có mã dưới đây.'),make('strong',i.code),p('Sau khi thanh toán, quay lại trang này để kiểm tra giao dịch. Không chuyển lại nếu đã trả tiền.')];
- if(i.expires>Date.now()/1000&&i.status==='created')rows.push(button('Đến trang thanh toán Sapo',()=>checkout(i)));
+ const timer=pair('Thời gian còn lại','');
+ timer.dataset.until=String(i.expires);rows.splice(2,0,timer);
+ if(i.expires>clock()&&i.status==='created')rows.push(button('Đến trang thanh toán Sapo',()=>checkout(i)));
  rows.push(button('Kiểm tra trạng thái',()=>{modal.close();reload()},'sl-link'));
- show('Giao dịch qua Sapo',...rows)
+ show('Giao dịch qua Sapo',...rows);tickPayment()
 }
+function tickPayment(){
+ const pair=body.querySelector('[data-until]');
+ if(!modal.open||!pair)return;
+ const remaining=Math.max(0,Number(pair.dataset.until)-clock());
+ pair.lastElementChild.textContent=Math.floor(remaining/60)+':'+String(remaining%60).padStart(2,'0');
+ if(!remaining)show('Yêu cầu đã hết hạn',p(msg.expired),button('Cập nhật ví',()=>{modal.close();reload()}))
+}
+setInterval(tickPayment,1000);
 async function checkout(i){
  if(busy)return;busy=true;
  try{
-  if(Date.now()/1000>=i.expires)throw Error('expired');
+  await ticket(true);
+  const current=await ask('view');
+  const active=current.lots?.some(row=>row.intent?.code===i.code&&row.intent.status==='created'&&row.intent.variant===i.variant&&row.intent.amount===i.amount);
+  if(!current.live||!active)throw Error('expired');
+  if(clock()>=i.expires)throw Error('expired');
   const cart=async()=>{const r=await fetch('/cart.js',{cache:'no-store',credentials:'same-origin'});if(!r.ok)throw Error('cart');return r.json()};
   const matches=c=>c.item_count===1&&c.items?.length===1&&String(c.items[0].variant_id)===String(i.variant)&&c.items[0].quantity===1&&Number(c.total_price)===i.amount;
   const prev=await cart();
@@ -126,11 +145,11 @@ async function checkout(i){
   }
   const next=await cart();
   if(!matches(next)||next.note!==i.code)throw Error('cashier');
-  if(Date.now()/1000>=i.expires)throw Error('expired');
+  if(clock()>=i.expires)throw Error('expired');
   location.assign('/checkout')
  }catch(e){error(e)}finally{busy=false}
 }
-function paint(next){state=next;notice.textContent='';renderWallet();renderLots()}
+function paint(next){offset=next.now*1000-Date.now();state=next;notice.textContent='';renderWallet();renderLots()}
 async function submit(op,data={}){
  if(busy||reading)return;
  busy=true;

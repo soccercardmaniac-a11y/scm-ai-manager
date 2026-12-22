@@ -91,7 +91,7 @@ def install(mcp,key,secret,info,engine):
              'Access-Control-Allow-Headers':'content-type','Access-Control-Max-Age':'120'}
     def handle(data):
         action=data.get('op')
-        require(type(action) is str and action in ('view','open','bid','withdraw','revoke','pay','cancel_intent'),'invalid',400)
+        require(type(action) is str and action in ('view','open','bid','withdraw','revoke','pay'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
             return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))
