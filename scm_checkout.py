@@ -389,6 +389,66 @@ def receipt_result(q,order,report,client=None,*,preview=False):
         except (ValueError,Stop,httpx.HTTPError):pass
     return result
 
+def inspect_template(engine):
+    """Temporary, read-only incident check. Never disclose HTML or individual values."""
+    if time.time()>1797951800:return
+    from scm_qr import matches_number
+    db=engine.db
+    out=engine.info['store_layout']={}
+    try:
+        with db.tx() as tx:
+            rows=tx.rows("""SELECT i.* FROM scma_intent i JOIN scma_exercise e ON i.lot=e.lot
+                WHERE i.lot='SCM-11BF77AF36EE' AND i.kind='deposit' AND i.variant=? AND i.amount=?
+                AND i.oid IS NOT NULL AND i.receipt IS NULL AND i.expires<=?""",VARIANT,HOLD,db.now())
+        with engine.provider.client() as c:
+            meta=engine.provider.read(c,'orders.json',limit=20,page=1)['orders']
+        found=[q for q in rows if any(canonical_id(o.get('id'))==q['oid'] and matches_number(o,'1026') for o in meta)]
+        require(len(found)==1,'missing')
+        q=found[0]
+        _,order=verified_order(engine.provider,q,db,historical=True)
+        require(matches_number(order,'1026'),'unmatched')
+        names='checkout_id checkout_token token payment_url payment_link payment_gateway_names order_status_url landing_site order_url checkout_url payment_details payment_method payment_code payment_type qr qr_code qr_url gateway gateway_id payment_method_id payment_gateway_id payment_provider note_attributes confirmation_url pay_url status_url processing_method'.split()
+        out['fields']=[k for k in names if order.get(k)]
+        with httpx.Client(base_url=HOST,follow_redirects=False,trust_env=False,timeout=8) as c:
+            t=order['token']
+            require(re.fullmatch('[a-zA-Z0-9_-]{8,128}',t),'token')
+            link=HOST+'/checkout/thankyou/'+t
+            page=load_page(c,link)
+            form=PaymentForm()
+            form.feed(page.text)
+            require(str(page.url).split('?')[0]==link,'redirect')
+            page=confirm_receipt(c,page,form,order,out)
+            require('1026' in page.text,'number')
+            raw=page.text.casefold()
+            keys='mbbank bank vietqr viet_qr qr-code qrcode qr_code qr_code_url data:image base64 qrimage getqr paymenturl payment_url paymentlink payment_link paymentid hyperlink transfer pending polling paymentstatus checkoutstatus orderstatus gateway 000201 5303704 6304 3859 napas 970422 va_number bankaccount virtualaccount download redirecturl countdown payment_method paymentmethod window.open payon qrpro mb-bank sapopay'.split()
+            out['present']=[k for k in keys if k in raw]
+            out['elements']={k:len(re.findall('<'+k+r'\b',raw)) for k in 'img svg path use a iframe script canvas object button'.split()}
+            words=set('chuyển khoản ngân hàng mã qr để thanh toán đơn này bằng tiền qua tự động kiểm tra hình ảnh xác nhận bạn có thể quét sử dụng vui lòng tạo lại được và đã hết hạn trong phút link tải về tại đây ứng dụng thông tin kết nối nút ứng nếu chưa phát sinh lỗi thử đang chờ sau khi hoàn tất giao dịch hiển thị thành công hiện không cách bên dưới trên cầu yêu bấm vào số tài nội dung chính cần hướng dẫn cho tiếp tục hệ thống mở lần nữa mua hoặc sẽ gửi đến email liên sách hàng thực hiện mb mbbank hỗ trợ giao dịch qua vietqr lưu nhập ghi chú nhật cập phút giây còn hiệu lực mã nhanh sao chép chi tiết duyệt trang đối soát đặt hàng chỉ đúng sai vui lòng màn hình điện thoại mới trạng thái truy cập hiển thông báo đóng giá trị điều hướng chấp nhấp xem tiến hành hàng ảnh bảo đảm'.split())
+            out['instructions']=[]
+            out['assets']=[]
+            class Reader(HTMLParser):
+                skip=False
+                def handle_starttag(self,tag,attrs):
+                    d=dict(attrs)
+                    if tag in ('script','style'):self.skip=True
+                    if tag not in ('img','a','svg','script','button','iframe','canvas'):return
+                    uri=d.get('src') or d.get('href') or ''
+                    if not uri and tag=='script':return
+                    host=urlsplit(urljoin(HOST,uri)).hostname or ''
+                    domain=next((s for s in ('scmhobbystore.com','bizweb.dktcdn.net','sapo.vn','dktcdn.net','mysapo.net','mbbank.com.vn','vietqr.io','vietqr.vn','sapoapps.vn','sapocdn.net') if host==s or host.endswith('.'+s)),'other')
+                    labels=' '.join(str(d.get(k) or '') for k in ('class','alt','id','title','href','src','onclick','role','style')).lower()
+                    marks=[k for k in 'qr account product bank logo checkout payment transfer icon print download order success retry confirm receipt tracking shop cart thumbnail button home detail check favicon link png jpg webp svg base64 thankyou phone mail'.split() if k in labels]
+                    out['assets'].append([tag,domain if uri else '-',marks])
+                def handle_endtag(self,tag):
+                    if tag in ('script','style'):self.skip=False
+                def handle_data(self,data):
+                    if self.skip:return
+                    if any(k in data for k in ('qr','chuyển','ngân hàng','hết hạn','thanh toán','tài khoản','quét','giao dịch','vui lòng','mã này','mã đã')):
+                        out['instructions'].append(' '.join(w for w in re.findall(r'\w+',data) if w in words)[:240])
+            Reader().feed(raw)
+            out['done']=True
+    except Exception as exc:out['stop']=exc.reason if isinstance(exc,Stop) else type(exc).__name__
+
 def inspect_expired(engine,cid,code):
     """Owner-only inspection of the owner's own no-sale trial. No new payment window."""
     from scm_desk import ready
