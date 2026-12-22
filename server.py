@@ -289,8 +289,17 @@ def test_product_action() -> dict:
 async def health(request):
     return JSONResponse({'status':'ok'})
 
+def check_auction_support():
+    """One bounded, metadata-only check. No visitor-triggered calls."""
+    if not KEY or not SECRET:
+        return
+    from auction_support import probe
+    with httpx.Client(auth=(KEY,SECRET), timeout=16, follow_redirects=False, trust_env=False) as client:
+        probe(client, api, get_asset, digest, theme_info.setdefault('auction',{}))
+
 if __name__=='__main__':
     Thread(target=startup, daemon=True).start()
     Thread(target=run_payment_probe, daemon=True).start()
+    Thread(target=check_auction_support, daemon=True).start()
     mcp.run(transport='streamable-http')
 
