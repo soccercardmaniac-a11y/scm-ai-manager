@@ -7,8 +7,9 @@ const api='https://scm-ai-manager.onrender.com/scm/auction/v1';
 const vnd=n=>Number(n).toLocaleString('vi-VN')+'₫';
 const when=t=>new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'short'});
 const msg={session:'Phiên đăng nhập đã hết. Vui lòng tải lại trang.',account:'Chưa xác minh được tài khoản Sapo.',member_store:'Tài khoản đã được xác thực. Dịch vụ lưu ví đang được kết nối.',registration:'Chưa thể lưu đăng ký ví. Bạn có thể thử lại sau.',offline:'SCM chưa mở giao dịch. Không có khoản tiền nào được thu.',slow:'Bạn thao tác quá nhanh. Hãy đợi một phút.',funds:'Số dư khả dụng không đủ.',price:'Giá vừa thay đổi. Cập nhật phiên để xem giá mới.',closed:'Phiên đã kết thúc hoặc chưa mở.',duplicate:'Thao tác đã được xử lý. Hãy cập nhật ví.',retry:'Vui lòng kiểm tra lịch sử ví trước khi thao tác lại.',cart:'Giỏ đang có sản phẩm khác. Hãy hoàn tất đơn đó trước. Giỏ của bạn vẫn được giữ nguyên.',cashier:'Không tạo được giỏ riêng đúng số tiền. Vui lòng kiểm tra giỏ hàng trước khi tiếp tục.',invalid:'Kiểm tra lại thông tin vừa nhập.',pending:'Bạn đã có một yêu cầu chờ xử lý.',expired:'Yêu cầu đã hết hạn. Nếu đã chuyển tiền, hãy liên hệ SCM để đối soát.',review:'Giao dịch cần SCM đối soát. Vui lòng không chuyển khoản lại.',service:'Chưa kết nối được ví. Hãy bấm Cập nhật để thử lại.'};
-let state=null,busy=false,proof=pick('proof')?.content.textContent.trim(),last=Date.now(),reading=false,operation=null;
-const logged=!!proof;
+let state=null,busy=false,proof=null,last=0,reading=false,operation=null,refreshing=null;
+const account=pick('proof')?.content.textContent.trim().split('.')[0];
+const logged=!!account;
 const empty=lots.firstElementChild.cloneNode(true);
 let offset=0;
 const clock=()=>Math.floor((Date.now()+offset)/1000);
@@ -21,13 +22,30 @@ function pair(a,b){const el=make('div',undefined,'sl-pair');el.append(make('span
 function show(title,...children){pick('dialog-title').textContent=title;pick('error').textContent='';body.replaceChildren(...children);if(!modal.open)modal.showModal()}
 async function ticket(force=false){
  if(!logged)return '';
- if(!force&&Date.now()-last<45000)return proof;
- const r=await fetch('/dau-gia?scm_wallet='+Date.now(),{credentials:'same-origin',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'});
- const parsed=(await r.text()).match(/<template id="sl-proof">([0-9]+\.[0-9]+\.[a-f0-9]{64})<\/template>/i);
- if(!parsed||parsed[1].split('.')[0]!==proof.split('.')[0]){
-  wallet.replaceChildren(p(msg.session));lots.replaceChildren();state=null;modal.close();throw Error('session')
- }
- proof=parsed[1];last=Date.now();return proof
+ if(!force&&proof&&Date.now()-last<45000)return proof;
+ if(refreshing)return refreshing;
+ refreshing=freshTicket();
+ try{return await refreshing}finally{refreshing=null}
+}
+async function freshTicket(){
+ const started=Date.now(),control=new AbortController(),timer=setTimeout(()=>control.abort(),26000);
+ const flags={cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',signal:control.signal};
+ try{
+  const response=await fetch(api,{...flags,method:'POST',credentials:'omit',headers:{'content-type':'application/json'},body:JSON.stringify({op:'challenge'})});
+  if(!response.ok)throw Error('service');
+  const {challenge,pages}=await response.json();
+  if(!/^[a-f0-9]{48}$/.test(challenge)||!Array.isArray(pages)||pages.length!==2||!pages.every(n=>Number.isInteger(n)&&n>=100000000&&n<900000000))throw Error('service');
+  const responses=await Promise.all(pages.map(async n=>{
+   const r=await fetch('/dau-gia?page='+n,{...flags,credentials:'same-origin'});
+   if(!r.ok)throw Error('service');
+   const signed=(await r.text()).match(/<template id="sl-proof">([0-9]+\.[0-9]+\.[a-f0-9]{64})<\/template>/i)?.[1];
+   if(!signed||signed.split('.')[0]!==account||signed.split('.')[1]!==String(n)){
+    proof=null;wallet.replaceChildren(p(msg.session));lots.replaceChildren();state=null;modal.close();throw Error('session')
+   }
+   return signed
+  }));
+  proof={challenge,responses};last=started;return proof
+ }finally{clearTimeout(timer)}
 }
 async function ask(op='view',data={},renew=false){
  const payload={...data,op,proof:await ticket(renew)};

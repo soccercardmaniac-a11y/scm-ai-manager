@@ -15,6 +15,8 @@ Khách vào [Đấu giá thẻ](https://scmhobbystore.com/dau-gia) bằng tài k
 
 Máy chủ đối chiếu tài khoản Sapo đã xác thực với `SCM_AUCTION_OWNER_REF` trong Render ở từng yêu cầu quản trị. Mã đối chiếu không dùng để đăng nhập. Không ghi mã thật vào kho mã nguồn. Nếu đổi tài khoản chủ, gỡ quyền cũ và đối chiếu lại với chủ cửa hàng trước khi cấp quyền mới. Không cấp quyền qua tên hiển thị hoặc email tự nhập.
 
+Mỗi lần làm mới, máy chủ phát hai số ngẫu nhiên để Sapo ký cùng mã khách đăng nhập. Thời hạn 90 giây tính từ lúc máy chủ phát yêu cầu. Trình duyệt tự lấy xác nhận mới khi cần, không dựa vào đồng hồ được lưu sẵn trong mẫu Sapo. Dịch vụ dùng một tiến trình để giữ các yêu cầu ngắn hạn này trong bộ nhớ.
+
 Bản quản lý dùng ổ SQLite đang gắn trên SCM. Tệp JPEG ở `/var/data/scm-auction-media` nằm riêng với bản sao sổ. Sao lưu cả thư mục này khi sao lưu dữ liệu ra ổ khác. Đường dẫn ảnh chỉ mở công khai khi thẻ đang giới thiệu hoặc thuộc phiên đang mở, sắp mở hoặc đã có người thắng. Ẩn thẻ không thể thu hồi bản ảnh người xem đã tải trước đó.
 
 ## Ba trạng thái

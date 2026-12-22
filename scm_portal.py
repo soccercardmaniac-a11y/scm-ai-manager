@@ -1,11 +1,11 @@
 """Version-pinned release of just the SCM auction template."""
 from pathlib import Path
-import time,re,json,hashlib,httpx
+import time,re,json,hashlib,httpx,secrets
 from auction_release import BASE,THEME,ALT,PUBLIC,bundle
 from scm_identity import require,Stop,identity_key
 ROOT=Path(__file__).resolve().parent
 PRACTICE='895c0d78b50f80f4581c3b5828058806608b416620c31a185af3f7ec6018f57d'
-MARK='SCM-PORTAL-4'
+MARK='SCM-PORTAL-5'
 def digest(v):
     return hashlib.sha256(v.replace('\r\n','\n').lstrip('\ufeff').rstrip('\r\n').encode()).hexdigest()
 
@@ -57,17 +57,22 @@ def verify_public(report,secret):
     sk=identity_key(secret)
     with httpx.Client(timeout=12,trust_env=False,follow_redirects=False) as client:
         for attempt in range(4):
-            r=client.get(PUBLIC+'/dau-gia',params={'scmview':str(time.time_ns()),'page':2},headers={'Cache-Control':'no-cache'})
+            r=client.get(PUBLIC+'/dau-gia',params={'scmview':str(time.time_ns())},headers={'Cache-Control':'no-cache'})
             t=r.text
-            sample=re.search(r'id="sl-time" data-page="(\d+)" data-query="(\d)">(\d{10})</time>',t)
-            if sample:
-                page,has_query,stamp=sample.groups()
-                report.update(guest_age_seconds=int(time.time())-int(stamp),page_clock=page=='2',query_clock=has_query=='1')
             ok=(r.status_code==200 and MARK in t and 'id="scm-live"' in t and 'id="scm-auction"' in t
                 and 'data-scm-account="guest"' in t and '<template id="sl-proof">' not in t.split('<section id="scm-live"',1)[-1].split('<script>',1)[0] and sk not in t
                 and 'id="sl-demo"' in t and 'Kích hoạt ví đấu giá' in t and 'class="scm-au-nav"' in t)
             report.update(public_http=r.status_code,guest_verified=ok,rendered=MARK in t,nav_visible='class="scm-au-nav"' in t)
-            if ok:return True
+            if ok:
+                report['challenge_pages']=0
+                for start in (100000000,500000000):
+                    page=start+secrets.randbelow(400000000)
+                    sample=client.get(PUBLIC+'/dau-gia',params={'page':page},headers={'Cache-Control':'no-cache'})
+                    if sample.status_code!=200 or sk in sample.text or f'id="sl-page">{page}</span>' not in sample.text:
+                        report['challenge_http']=sample.status_code
+                        return False
+                    report['challenge_pages']+=1
+                return True
             time.sleep(1)
     return False
 

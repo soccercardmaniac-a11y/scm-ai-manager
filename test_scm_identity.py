@@ -19,6 +19,22 @@ class TestMember(unittest.TestCase):
         self.assertIn('hidden id="scm-auction"',t)
         self.assertNotIn(self.secret,t)
         self.assertIn("hmac_sha256: '__SERVER_ONLY__'",t)
+    def test_storefront_challenge(self):
+        def proof(c,uid):
+            out={'challenge':c['challenge'],'responses':[]}
+            for p in c['pages']:
+                payload=uid+'.'+str(p)
+                signed=hmac.digest(au.identity_key(self.secret).encode(),(au.CHALLENGE_DOMAIN+payload).encode(),'sha256').hex()
+                out['responses'].append(payload+'.'+signed)
+            return out
+        c=au.challenge(self.t)
+        p=proof(c,'123456')
+        self.assertEqual(au.verify(p,self.secret,self.t+13),'123456')
+        self.assertRaises(au.Stop,au.verify,p,self.secret,self.t+90)
+        self.assertRaises(au.Stop,au.verify,proof(c,'678'),self.secret,self.t+20)
+        other=au.challenge(self.t+105)
+        self.assertRaises(au.Stop,au.verify,dict(p,challenge=other['challenge']),self.secret,self.t+109)
+        self.assertEqual(au.verify(proof(other,'123456'),self.secret,self.t+110),'123456')
     def test_membership(self):
         rows=[]
         class Client:

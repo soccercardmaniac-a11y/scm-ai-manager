@@ -1,5 +1,5 @@
 """SCM-native customer attestations and customer-owned wallet registration."""
-import hmac,re,time,threading,collections,json,os
+import hmac,re,time,threading,collections,json,os,secrets
 import httpx
 from starlette.responses import JSONResponse,Response
 from starlette.concurrency import run_in_threadpool
@@ -12,6 +12,9 @@ WALLET_KEY='member_since'
 LOCK=threading.Lock()
 _rates=collections.OrderedDict()
 _seen=collections.OrderedDict()
+_challenges=collections.OrderedDict()
+CHALLENGE_LIFE=90
+CHALLENGE_DOMAIN='scm-wallet-member-v2.'
 
 class Stop(Exception):
     def __init__(self,reason,status=409):
@@ -36,7 +39,47 @@ def is_manager(secret,cid):
     return bool(re.fullmatch('[a-f0-9]{24}',owner) and
                 hmac.compare_digest(owner,account_ref(secret,cid)))
 
+def challenge(now):
+    # Sapo caches the Liquid clock, but exposes the integer current_page on each render.
+    # Two independent page values, paired and issued by this server. No account or
+    # credential in the URL. A one-worker process loses all outstanding requests on restart.
+    token=secrets.token_hex(24)
+    pages=[100000000+secrets.randbelow(400000000),500000000+secrets.randbelow(400000000)]
+    with LOCK:
+        while _challenges and (len(_challenges)>=4096 or next(iter(_challenges.values()))[0]+CHALLENGE_LIFE<=now):
+            _challenges.popitem(last=False)
+        _challenges[token]=(now,tuple(pages),None)
+    return dict(challenge=token,pages=pages)
+
+def verify_challenge(proof,secret,now,report):
+    token=proof.get('challenge')
+    responses=proof.get('responses')
+    require(type(token) is str and re.fullmatch('[a-f0-9]{48}',token) and
+            type(responses) is list and len(responses)==2,'session',401)
+    with LOCK:
+        entry=_challenges.get(token)
+    require(entry and 0<=now-entry[0]<CHALLENGE_LIFE,'session',401)
+    started,pages,cid=entry
+    key=identity_key(secret).encode()
+    for page,signed in zip(pages,responses):
+        require(type(signed) is str and len(signed)<124,'session',401)
+        match=re.fullmatch(r'([1-9][0-9]{0,18})\.([0-9]{9})\.([a-fA-F0-9]{64})',signed)
+        require(match,'session',401)
+        user,number,signature=match.groups()
+        require(number==str(page) and (not cid or user==cid),'session',401)
+        expected=hmac.digest(key,(CHALLENGE_DOMAIN+user+'.'+number).encode(),'sha256').hex()
+        require(hmac.compare_digest(signature.lower(),expected),'session',401)
+        cid=user
+    with LOCK:
+        current=_challenges.get(token)
+        require(current and current[2] in (None,cid),'session',401)
+        _challenges[token]=(started,pages,cid)
+    if report is not None:
+        report.update(fresh_member_verified=True,sapo_age_seconds=int(now-started))
+    return cid
+
 def verify(proof,secret,now,report=None):
+    if type(proof) is dict:return verify_challenge(proof,secret,now,report)
     require(type(proof) is str and len(proof)<124,'session',401)
     match=re.fullmatch(r'([1-9][0-9]{0,18})\.([0-9]{10})\.([a-fA-F0-9]{64})',proof)
     require(match,'session',401)
@@ -101,6 +144,7 @@ def install(mcp,key,secret,info,engine):
              'Access-Control-Allow-Headers':'content-type','Access-Control-Max-Age':'120'}
     def handle(data):
         action=data.get('op')
+        if action=='challenge':return challenge(time.time())
         require(type(action) is str and action in ('view','open','bid','withdraw','revoke','pay'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
