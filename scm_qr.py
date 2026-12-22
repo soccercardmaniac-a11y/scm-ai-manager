@@ -138,11 +138,12 @@ def sample(sapo,number='',private=False):
             sig.update(bank=match(o,r),reference_verified=bool(reference(o,r)))
             sig.update(receipt_id=bool(canonical_id(r.get('id'))),vnd=r.get('currency')==o.get('currency')=='VND',
                        matches_time=instant(r.get('created_on'))>=instant(o.get('created_on'))>0)
+            sig['verified']=all(sig[k] for k in ('reference_verified','matches_total','receipt_id','vnd','matches_time'))
             if sig not in report['signals']:report['signals'].append(sig)
             report['result']='observed'
             if private:
                 report['order']=str(o.get('name') or o.get('order_number') or oid)[:30]
-                report['status']='matched' if sig['matches_total'] and sig['receipt_id'] and sig['vnd'] and sig['matches_time'] else 'review'
+                report['status']='matched' if sig['verified'] else 'review'
                 return report
             if len(report['signals'])>=2:break
     return report

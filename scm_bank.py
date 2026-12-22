@@ -33,6 +33,15 @@ def clean_timestamp(value):
     except (TypeError,ValueError,OverflowError):pass
     return None
 
+def rail(raw):
+    # Report only known processor enums. Unknown or manual categories never authorize credit.
+    value=re.sub(r'[ _.-]','',norm(raw))
+    if value in {'qr','vietqr','vietqrpro','qrpro','dynamicqr','qrtransfer','qrpayment','qrcode','vietqrpayment','sapoqr','sapovietqr'}:return 'qr'
+    if value in {'banktransfer','transfer','bank','chuyểnkhoản','banking','banktransferauto','autotransfer','accounttransfer','transfermoney','banktransferpro','autobanktransfer','bankpayment','credittransfer','internetbanking'}:return 'transfer'
+    if value in {'va','virtualaccount','virtualbankaccount','vatransfer','vapayment','virtualaccounttransfer','virtualaccountpayment','bankva','transferbyva','virtualbanking'}:return 'virtual_account'
+    if re.fullmatch('[0-9]{1,3}',value):return 'type_'+value
+    return value if value in {'online','sale','automatic','payment','capture','credit','transaction','moneyin','cashin','in','atm','sapo','sapopay','deposit','card','cash','manual','offline','order','pay','bankaccount','mb','bankingtransfer','other','collect','collection','receive','realtime','wallet','cod'} else 'unknown'
+
 def match(o,r):
     """Pure checks. No raw reference, bank data, names, or order identifiers in diagnostic flags."""
     data=body(r.get('receipt'))
@@ -53,8 +62,7 @@ def match(o,r):
         order_link=bool(link and link in identifiers),
         order_link_via_parent=bool(link and link==text(r.get('parent_id'))),
         order_link_via_tx=bool(link and link==text(r.get('id'))),
-        qr_type=('qr' in kind),
-        transfer_type=kind.replace('_','').replace(' ','').replace('-','') in ('banktransfer','transfer','bank','chuyểnkhoản'),
+        rail=rail(kind),
         has_type=bool(kind),
         bank_present=bool(data.get('bankcode')),
         reference_present=bool(4<=len(ref)<=200 and ref.casefold() not in ('false','none','null','manual','test') and
@@ -66,7 +74,7 @@ def reference(o,r):
     flags=match(o,r)
     good=('exact_gateway','web','automatic','valid_method','sale','order_link',
           'bank_present','reference_present','payment_time')
-    if not all(flags[k] for k in good) or not (flags['qr_type'] or flags['transfer_type']):return None
+    if not all(flags[k] for k in good) or flags['rail'] not in ('qr','transfer','virtual_account'):return None
     data=body(r.get('receipt'))
     # Keep only a one-way fingerprint for uniqueness, never store bank receipt content.
     stable=data['bankcode'].strip().upper()+'\0'+data['reference'].strip().upper()

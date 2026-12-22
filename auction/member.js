@@ -151,11 +151,11 @@ function bid(lot){
 function instructions(i){
  if(i.status==='review'){show('Đang đối soát',p(msg.review));return}
  if(i.expires<=clock()){show('Yêu cầu đã hết hạn',p(msg.expired));return}
- const rows=[pair('Thanh toán',vnd(i.amount)),pair('Hạn xác nhận',when(i.expires)),p('Chọn Chuyển khoản QR tự động. Không dùng mã giảm giá. Chỉ tiếp tục khi tổng đơn đúng số tiền và ghi chú đơn có mã dưới đây.'),make('strong',i.code),p('Sau khi thanh toán, quay lại trang này để kiểm tra giao dịch. Không chuyển lại nếu đã trả tiền.')];
+ const rows=[pair('Thanh toán',vnd(i.amount)),pair('Hạn xác nhận',when(i.expires)),p(i.status==='waiting'?'Sapo đã nhận đơn. SCM đang chờ ngân hàng xác nhận.':'Chọn Chuyển khoản QR tự động. Không dùng mã giảm giá. Chỉ tiếp tục khi tổng đơn đúng số tiền và ghi chú đơn có mã dưới đây.'),make('strong',i.code),p('SCM tự kiểm tra giao dịch khi bạn quay lại trang đấu giá. Nếu đã chuyển tiền, đừng quét lại.')];
  const timer=pair('Thời gian còn lại','');
- timer.dataset.until=String(i.expires);rows.splice(2,0,timer);
+ timer.dataset.until=String(i.expires);timer.dataset.payment=i.code;rows.splice(2,0,timer);
  if(i.expires>clock()&&i.status==='created')rows.push(button('Đến trang thanh toán Sapo',()=>checkout(i)));
- rows.push(button('Kiểm tra trạng thái',()=>{modal.close();reload()},'sl-link'));
+ rows.push(button('Kiểm tra ngay',()=>refreshReceipt(),'sl-link'));
  show('Giao dịch qua Sapo',...rows);tickPayment()
 }
 function tickPayment(){
@@ -166,6 +166,30 @@ function tickPayment(){
  if(!remaining)show('Yêu cầu đã hết hạn',p(msg.expired),button('Cập nhật ví',()=>{modal.close();reload()}))
 }
 setInterval(tickPayment,1000);
+async function refreshReceipt(){
+ const timer=body.querySelector('[data-payment]');
+ if(!modal.open||!timer||!state||busy||reading||document.hidden)return;
+ const old=state.lots.find(l=>l.intent?.code===timer.dataset.payment);
+ if(!old)return;
+ reading=true;
+ try{
+  const next=await ask('view');
+  if(!modal.open||!timer.isConnected)return;
+  paint(next);
+  const row=next.lots.find(l=>l.id===old.id);
+  if(row?.intent?.code===timer.dataset.payment){
+   if(row.intent.status!==old.intent.status)instructions(row.intent);
+   else pick('error').textContent='';
+   return
+  }
+  if(old.intent.kind==='deposit'&&row?.held){
+   show('Đã nhận cọc 20.000₫',p('Bạn có thể trả giá cho phiên này. Không cần cọc thêm.'),button('Xem giá hiện tại',()=>{modal.close();reload()}))
+  }else if(old.intent.kind==='balance'&&row?.winner&&row.paid){
+   show('Đã thanh toán',p('SCM đã nhận đủ số tiền còn lại của phiên.'),button('Đóng',()=>modal.close()))
+  }else show('Kiểm tra giao dịch',p('Phiên hoặc yêu cầu thanh toán đã thay đổi. Nếu đã chuyển tiền, hãy liên hệ SCM để kiểm tra. Đừng thanh toán lại.'))
+ }catch(e){error(e)}finally{reading=false}
+}
+setInterval(refreshReceipt,8000);
 async function checkout(i){
  if(busy)return;busy=true;
  try{
@@ -222,7 +246,7 @@ async function management(){
    if(data.accountRef)area.append(p('Mã tài khoản SCM · '+data.accountRef));
    return
   }
-  const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/desk.js?v=1');
+  const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/desk.js?v=2');
   const host=make('div');
   root.querySelector('.sl-wrap').replaceChildren(host);
   await mod.mount(host,force=>ticket(force))
@@ -239,7 +263,7 @@ pick('demo').addEventListener('toggle',()=>{
  if(demo){demo.hidden=!pick('demo').open;if(!demo.hidden)demo.scrollIntoView({block:'start',behavior:'smooth'})}
 });
 window.addEventListener('pageshow',e=>{if(e.persisted){modal.close();reload()}});
-document.addEventListener('visibilitychange',()=>{if(!document.hidden&&logged&&Date.now()-last>45000)reload()});
+document.addEventListener('visibilitychange',()=>{if(!document.hidden&&logged){if(modal.open)refreshReceipt();else reload()}});
 setInterval(()=>{if(!document.hidden&&!modal.open&&state?.lots?.some(l=>l.status==='open'||l.intent||l.status==='upcoming'))reload()},9000);
 reload()
 })();

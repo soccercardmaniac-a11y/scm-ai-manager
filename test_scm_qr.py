@@ -11,8 +11,8 @@ class TestCheck(unittest.TestCase):
         _,_,order,self.rows=emit('DO_NOT_EXPORT')
         self.order=dict(order,name='#123456',order_number=123456)
         self.api.orders=[self.order]
-        self.rows[0].update(authorization='DO_NOT_EXPORT',user_id=None,
-                            receipt={'transactionId':'DO_NOT_EXPORT','unfamiliar':'DO_NOT_EXPORT'})
+        self.rows[0].update(authorization='DO_NOT_EXPORT',user_id=None)
+        self.rows[0]['receipt'].update(transactionId='DO_NOT_EXPORT',unfamiliar='DO_NOT_EXPORT')
         self.api.payment=self.rows
 
     def test_shape_and_lookup(self):

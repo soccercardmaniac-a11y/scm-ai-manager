@@ -292,7 +292,7 @@ async def health(request):
 
 import scm_identity,scm_portal,scm_ledger,scm_hold,scm_desk,logging
 logging.getLogger("httpx").setLevel(logging.WARNING)
-auction_status=theme_info['auction_release']={'tag':'qr-bank1','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+auction_status=theme_info['auction_release']={'tag':'qr-bank2','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
 auction_engine=scm_ledger.Engine(KEY,SECRET,auction_status)
 scm_identity.install(mcp, KEY, SECRET, auction_status, auction_engine)
 scm_desk.install(mcp,SECRET,auction_engine,auction_status)
@@ -303,16 +303,14 @@ def check_auction_support():
             scm_hold.run(c,api,listing,auction_status)
         try:
             time.sleep(3)
-            auction_status['qr_metadata']=auction_engine.provider.qr_compatibility()
+            from scm_qr import sample
+            cap=sample(auction_engine.provider)
+            auction_status['qr_capabilities']=cap
+            auction_status['qr_metadata']='verified_retail_receipt' if any(s.get('verified') for s in cap['signals']) else cap['result']
         except httpx.HTTPStatusError as err:
             auction_status['qr_metadata']='http_'+str(err.response.status_code)
         except Exception as err:
             auction_status['qr_metadata']='unavailable_'+type(err).__name__
-        try:
-            from scm_qr import sample
-            auction_status['qr_capabilities']=sample(auction_engine.provider)
-        except Exception as err:
-            auction_status['qr_capabilities']='unavailable_'+type(err).__name__
 
 if __name__=='__main__':
     Thread(target=startup, daemon=True).start()
