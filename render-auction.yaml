@@ -1,0 +1,26 @@
+# Review only through the manually synced SCM auction Blueprint.
+# Preserve the shop's two existing Sapo variables outside version control.
+databases:
+  - name: scm-auction-ledger
+    region: singapore
+    plan: 0.1c-256mb
+    diskSizeGB: 1
+    storageAutoscalingEnabled: false
+    postgresMajorVersion: "17"
+    ipAllowList: []
+services:
+  - type: web
+    name: scm-ai-manager
+    runtime: python
+    region: singapore
+    plan: 0.5c-512mb
+    repo: https://github.com/soccercardmaniac-a11y/scm-ai-manager
+    branch: main
+    autoDeployTrigger: commit
+    buildCommand: pip install "mcp>=1.12,<2" -r requirements-auction.txt
+    startCommand: python server.py
+    envVars:
+      - key: SCM_AUCTION_DSN
+        fromDatabase:
+          name: scm-auction-ledger
+          property: connectionString
