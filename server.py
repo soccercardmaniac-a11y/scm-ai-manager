@@ -292,7 +292,7 @@ async def health(request):
 
 import scm_identity,scm_portal,logging
 logging.getLogger("httpx").setLevel(logging.WARNING)
-auction_status=theme_info['auction_release']={'tag':'member1','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+auction_status=theme_info['auction_release']={'tag':'member2','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
 scm_identity.install(mcp, KEY, SECRET, auction_status, None)
 def check_auction_support():
     scm_portal.start(KEY,SECRET,api,get_asset,auction_status)

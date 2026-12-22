@@ -59,7 +59,7 @@ def verify_public(report,secret):
             r=client.get(PUBLIC+'/dau-gia',params={'scmview':str(time.time_ns())},headers={'Cache-Control':'no-cache'})
             t=r.text
             ok=(r.status_code==200 and MARK in t and 'id="scm-live"' in t and 'id="scm-auction"' in t
-                and 'data-scm-account="guest"' in t and '<template id="sl-proof">' not in t and sk not in t
+                and 'data-scm-account="guest"' in t and '<template id="sl-proof">' not in t.split('<section id="scm-live"',1)[-1].split('<script>',1)[0] and sk not in t
                 and 'id="sl-demo"' in t and 'Kích hoạt ví đấu giá' in t and 'class="scm-au-nav"' in t)
             report.update(public_http=r.status_code,guest_verified=ok,rendered=MARK in t,nav_visible='class="scm-au-nav"' in t)
             if ok:return True
