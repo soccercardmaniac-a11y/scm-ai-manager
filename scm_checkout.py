@@ -216,52 +216,6 @@ def form_fields(c,customer,code,report):
     report['store_method']='POST'
     return target,fields,str(page.url),form.csrf
 
-def checkout_contract(engine):
-    """Compare original public shop checkout shapes only. No new orders or payment actions."""
-    if time.time()>1797951800:return
-    from scm_qr import matches_number
-    db=engine.db
-    out=engine.info['store_checkout_shape']={}
-    try:
-        with db.tx() as tx:
-            rows=tx.rows("""SELECT i.* FROM scma_intent i JOIN scma_exercise e ON i.lot=e.lot
-                WHERE i.lot='SCM-11BF77AF36EE' AND i.kind='deposit' AND i.variant=? AND i.amount=?
-                AND i.oid IS NOT NULL AND i.receipt IS NULL AND i.expires<=?""",VARIANT,HOLD,db.now())
-            test=tx.one("SELECT oid FROM scma_qr_test WHERE status='verified' AND receipt IS NOT NULL")
-        with engine.provider.client() as c:
-            meta=engine.provider.read(c,'orders.json',limit=20,page=1)['orders']
-        found=[q for q in rows if any(canonical_id(o.get('id'))==q['oid'] and matches_number(o,'1026') for o in meta)]
-        require(len(found)==1,'missing')
-        q=found[0]
-        _,order=verified_order(engine.provider,q,db,historical=True)
-        require(matches_number(order,'1026'),'unmatched')
-        if test and canonical_id(test['oid']):
-            with engine.provider.client() as c:
-                paid=engine.provider.read(c,'orders/'+str(test['oid'])+'.json')['order']
-            if matches_number(paid,'1023') and vnd(paid.get('total_price'))==HOLD:
-                keys='source_name payment_method_id payment_gateway_names gateway processing_method currency total_price total_discounts'.split()
-                out['same']=[k for k in keys if k in order and paid.get(k)==order[k]]
-                out['differ']=[k for k in keys if paid.get(k)!=order.get(k)]
-                for name,o in [('original',paid),('direct',order)]:
-                    out[name]=[k for k in 'country_code province_code province address1 city district ward phone'.split() if (o.get('billing_address') or {}).get(k)]
-        with httpx.Client(base_url=HOST,follow_redirects=False,trust_env=False,timeout=8) as c:
-            t=order['checkout_token']
-            require(re.fullmatch('[a-zA-Z0-9_-]{8,128}',t),'token')
-            link=HOST+'/checkout/'+t
-            reply=c.get(link)
-            out['response']=reply.status_code
-            if reply.is_redirect:
-                out['redirect']=[k for k in ('/checkout/','/thankyou/','/cart','/payment/','/account','/processing') if k in reply.headers.get('location','')]
-                return
-            out.update(response_shape(reply))
-            out['bound']=q['code'] in reply.text
-            out['order']='1026' in reply.text
-            out['auth']='name="orderNumber"' in reply.text
-            form=PaymentForm()
-            form.feed(reply.text)
-            out['details']=form_summary(form,reply)
-    except Exception as e:out['stop']=e.reason if isinstance(e,Stop) else type(e).__name__
-
 def response_shape(reply):
     """No values, order details, cookies or URLs in the status report."""
     raw=reply.text.lower()
@@ -271,11 +225,6 @@ def response_shape(reply):
              counts={k:len(re.findall('<'+k+r'\b',raw)) for k in 'img iframe script canvas object button form input meta'.split()},
              marker=[k for k in ('hết hạn','không thể','lỗi','đã được tạo','thanh toán lại','thanh toán ngay','đang chuyển','đang xử lý','chưa được','tạo mã','quét mã','xem mã','đặt hàng thành công','tạo đơn','liên kết','chuyển hướng','hệ thống','đơn thành công','hết hàng','bắt buộc','vui lòng kiểm tra','không thành công','không hợp lệ') if k in raw])
     out['hosts']=[h for h in ('mysapo.net','sapo.vn','mbbank.com.vn','bizweb.vn','sapoapps.vn','vietqr.io','vietqr.vn','payon.vn','dktcdn.net','pay.sapo.vn','payos.vn') if h+'/' in raw]
-    out['alerts']=[]
-    vocabulary=set('không thể đơn hàng số tiền lỗi thanh toán ngân hàng giao dịch hiện tại được đã thất bại thực thành công đặt phương thức chấp nhận chuyển khoản đến bán sử dụng thanh toán bạn cần nhập thiếu tỉnh thành phố tạo lại hết hạn tên mã qr tải thông tin hợp lệ đăng nhập hệ thống vui lòng thử sau kết nối yêu cầu có mới chọn số lượng phí ứng dụng hỗ trợ địa chỉ tài khoản nhà cung cấp mã quét chờ dịch vụ tiến hành qua quá hạn hủy đơn nhận được khoản tiền xử lý quay trở về cửa hàng gặp sự cố khách chưa chung không khả dụng liên hệ chủ hàng'.split())
-    for tag in re.finditer(r'<(?:p|li|span|div)\b[^>]*(?:alert|error|warn|notice|modal|pending|message|progress|invalid)[^>]*>([^<]{2,500})<',raw):
-        words=' '.join(w for w in re.findall(r'\w+',tag[1]) if w in vocabulary)
-        if len(words)>6:out['alerts'].append(words[:160])
     out['signals']=[k for k in ('startpollingcheckoutstatus','page.visit','refreshon','paymentmethod-7665769','startpoll','thankyouurl','checkoutform','payment-icon--33','checkoutprocessing','paynow','pending','error-message','alert--danger','alert-danger','alert--warning','payment-error','paymenterror','processingcheckout','paymentpending','authentication','transaction','verification','window.open','payment-popup','transactionid','progress','popup','paymentfailed','redirecturl','callback') if k in raw]
     out['routes']=[k for k in ('/checkout/','/payment/','/payments/','/processing','/thankyou','/gateway','/redirect','/transaction','/orders/','/confirm','/bank','/qr','/pay/','/mbbank','/session/','/status') if k in raw]
     return out
@@ -424,6 +373,51 @@ def confirm_receipt(client,page,form,order,report):
                    failed=bool(validation_errors(reply.text)))
     return reply
 
+def native_payment(client,order,number,report):
+    """Read the original pending Sapo checkout, never resubmit or expose its form.
+
+    Only accept a labelled QR from a payment page bound to the independently
+    verified order. Never follow an untrusted payment URL or send new form
+    data when navigating the original checkout.
+    """
+    token=order.get('checkout_token')
+    if not isinstance(token,str) or not re.fullmatch('[A-Za-z0-9_-]{8,128}',token):return
+    if not re.fullmatch('[0-9]{1,18}',number):return
+    route=HOST+'/checkout/'+token
+    seen=set()
+    steps=[]
+    report['store_native']=dict(steps=steps)
+    for _ in range(4):
+        if route in seen:return
+        seen.add(route)
+        u=urlsplit(route)
+        if not route.startswith(HOST+'/checkout/') or not re.fullmatch(r'/checkout/[A-Za-z0-9_/-]{4,350}',u.path):
+            steps.append('outside_checkout')
+            return
+        parts=u.path.casefold().split('/')
+        kind=next((k for k in ('authenticate','thankyou','processing','payment','payments','complete','status','mbbank','bank','qr','transfer','error','confirm','redirect','failed','success','verify') if k in parts),'checkout' if token in u.path else 'other')
+        steps.append(kind)
+        if kind in ('thankyou','error','failed','complete','success'):return
+        page=client.get(route,headers={'Cache-Control':'no-cache'})
+        target=page.headers.get('X-Next-Redirect') or (page.headers.get('location') if page.is_redirect else None)
+        if target:
+            route=urljoin(route,target)
+            continue
+        if page.status_code!=200 or 'html' not in page.headers.get('content-type','').lower():return
+        form=PaymentForm()
+        form.feed(page.text)
+        summary=report['store_native']
+        summary.update(lookup='orderNumber' in form.controls,checkout='paymentMethod' in form.controls,
+                       candidates=len(form.images),inline=bool(payment_image(page)))
+        if {'paymentMethod','billingName','password','orderNumber'}&form.controls.keys():return
+        content=' '.join(re.sub(r'<[^>]*>',' ',page.text).split())
+        has_order=bool(re.search(r'(?:#|đơn hàng\s*:?\s*#?)\s*'+number+r'(?!\d)',content,re.I))
+        amount=bool(re.search(r'(?<![0-9.,])20[., ]?000\s*(?:₫|đ|VND)(?!\w)',content,re.I))
+        closed=bool(re.search('hết hạn|quá hạn|đã hủy|đã huỷ|đã thanh toán|đã nhận tiền|expired',content,re.I))
+        summary.update(bound=has_order,amount=amount,closed=closed)
+        if has_order and amount and not closed:return payment_image(page)
+        return
+
 def receipt_result(q,order,report,client=None,*,preview=False):
     # The order token, not the cart's checkout token, identifies the Sapo
     # thank-you page. It must come from the independently matched order.
@@ -452,6 +446,13 @@ def receipt_result(q,order,report,client=None,*,preview=False):
                 result.pop('receiptPage')
                 result['image']=image
         except (ValueError,Stop,httpx.HTTPError):pass
+        if not result.get('image') and (preview or time.time()<q['expires']-2):
+            try:
+                image=native_payment(client,order,number,report)
+                if image:
+                    result.pop('receiptPage',None)
+                    result['image']=image
+            except (ValueError,Stop,httpx.HTTPError):pass
     return result
 
 def inspect_expired(engine,cid,code):
@@ -580,7 +581,7 @@ def transaction(engine,cid,code,choice=None,*,refresh_only=False):
             # Durable at-most-once marker before the sole order-creating POST.
             mark('submitting')
             reply=submit_checkout(c,*request)
-            if q['lot']==PRIVATE and time.time()<1797953900:
+            if q['lot']==PRIVATE:
                 try:report['store_first']=response_shape(reply)
                 except Exception:pass
             report['store_qr_response']=reply.status_code

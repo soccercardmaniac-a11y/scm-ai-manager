@@ -195,6 +195,32 @@ class Billing(unittest.TestCase):
         self.assertIsNone(parse(f'<img src="{src}">'))
         self.assertIsNone(parse(markup+f'<img alt="QR" src="{png(180)}">'))
 
+    def test_original_checkout_must_bind_order_and_amount_never_resubmit(self):
+        order={'checkout_token':'original-checkout-123'}
+        for location,markup,expected in [
+            ('/checkout/payment/sample','Đơn hàng #1234 · 20.000₫','provider-image'),
+            ('/checkout/payment/sample','Đơn hàng #12345 · 20.000₫',None),
+            ('/checkout/payment/sample','Đơn hàng #1234 · 120.000₫',None),
+            ('/checkout/payment/sample','Đơn hàng #1234 · 20.000₫ đã hết hạn',None),
+            ('/checkout/payment/sample','Đơn hàng #1234 · 20.000₫ <input name="paymentMethod">',None),
+            ('https://example.org/checkout/payment/other','Đơn hàng #1234 · 20.000₫',None),
+            ('/cart','Đơn hàng #1234 · 20.000₫',None),
+            ('/checkout/thankyou/example','Đơn hàng #1234 · 20.000₫',None)]:
+            calls=[]
+            def route(r):
+                self.assertEqual(r.method,'GET')
+                self.assertEqual(r.url.host,'scmhobbystore.com')
+                self.assertTrue(r.url.path.startswith('/checkout/'))
+                calls.append(r.url.path)
+                if len(calls)==1:return httpx.Response(302,headers={'Location':location})
+                return httpx.Response(200,text=markup,headers={'Content-Type':'text/html'})
+            with type(self.shop)(base_url=pay.HOST,transport=httpx.MockTransport(route)) as client,patch.object(pay,'payment_image',return_value='provider-image'):
+                report={}
+                self.assertEqual(pay.native_payment(client,order,'1234',report),expected)
+                self.assertEqual(len(calls),2 if location=='/checkout/payment/sample' else 1)
+                self.assertNotIn('1234',str(report))
+                self.assertNotIn(order['checkout_token'],str(report))
+
     def test_receipt_lookup_scope(self):
         sent=[]
         def route(r):
