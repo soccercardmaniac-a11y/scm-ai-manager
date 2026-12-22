@@ -1,0 +1,33 @@
+{% comment %}SCM auction storefront, v1. Uses only the native customer context and a local practice wallet.{% endcomment %}
+<main id="scm-auction" class="s-ui">
+<style>
+/*SCMROOMCSS*/
+</style>
+<div class="s-wrap">
+  <div class="au-top">
+    <div class="au-title"><h1>Đấu giá thẻ</h1><span class="au-label">Bản thử</span></div>
+    <div class="au-tools">
+      <button type="button" data-do="rules">Thể lệ</button>
+      <button type="button" data-do="wallet" class="au-wallet"><svg stroke="currentColor" fill="none" stroke-width="1.7" viewBox="0 0 24 24" aria-hidden="true"><path d="M20 10V7H5a2 2 0 0 1 0-4h12v4M3 5v14a2 2 0 0 0 2 2h15v-5"/><rect x="14" y="10" width="8" height="6" rx="2"/></svg>Ví thử <strong data-wallet>500.000₫</strong></button>
+      {% if customer %}
+      <a class="au-user" href="/account" data-scm-account="member"><span></span>Tài khoản SCM</a>
+      {% else %}
+      <a class="au-user" href="/account/login?returnUrl=/dau-gia" data-scm-account="guest">Đăng nhập SCM</a>
+      {% endif %}
+    </div>
+  </div>
+  <div class="au-intro"><b>Chưa có phiên mở bán.</b> Trải nghiệm trả giá bằng tiền mô phỏng. Không thu tiền, giữ hàng hay tạo đơn thật.</div>
+  <div data-stage>
+    <section class="au-panel au-static"><h2>Thử đấu giá cùng SCM</h2><p>Dùng ví thử hoặc mô phỏng thanh toán QR. Mỗi người chỉ cần cọc một lần trong một phiên.</p>
+    <noscript>Hãy bật JavaScript để mở phòng đấu giá thử.</noscript></section>
+  </div>
+  <div class="au-bottom"><p>{% if customer %}Bạn đã đăng nhập bằng tài khoản cửa hàng.{% else %}Dùng tài khoản cửa hàng khi đăng nhập.{% endif %} Dữ liệu thử chỉ tồn tại trên trang này và được tạo lại khi tải lại trang.</p>
+    <button type="button" data-do="reset">Đặt lại bản thử</button>
+  </div>
+</div>
+<dialog aria-labelledby="au-modal-heading"><div class="au-modal"></div></dialog>
+<div role="status" class="au-msg" hidden></div>
+<script>
+/*SCMROOMJS*/
+</script>
+</main>

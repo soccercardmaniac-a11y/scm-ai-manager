@@ -11,7 +11,7 @@ def code(e):
     return m.group(1) if m else 'unavailable'
 
 def probe(client, api, asset, digest, out):
-    out.update(state='checking', money=False, version='read2')
+    out.update(state='checking', money=False, version='read3')
     if datetime.now(timezone.utc).timestamp() > 1797983999:
         out.update(state='expired')
         return
@@ -49,10 +49,19 @@ def probe(client, api, asset, digest, out):
         # Project all responses immediately. No logging of IDs, raw API results or reference values.
         # Match the storefront version which rejects 'fields' on the order collection.
         fields=('id','source_name','financial_status','gateway','currency','customer_id','payment_gateway_names','payment_method','gateway_code','total_price')
-        orders=[{k:r[k] for k in fields if k in r} for r in get('orders.json',limit=10)['orders'] if isinstance(r,dict)]
+        orders=[]
+        for r in get('orders.json',limit=10)['orders']:
+            if not isinstance(r,dict):continue
+            summary={k:r[k] for k in fields if k in r}
+            summary['has_buyer_link']=bool(r.get('customer_id') or (isinstance(r.get('customer'),dict) and r['customer'].get('id')))
+            summary['has_metadata']=any(k in r for k in ('note_attributes','note','attributes','tags'))
+            orders.append(summary)
+
         web=[r for r in orders if r.get('source_name')=='web' and type(r.get('id')) is int and r['id']>0]
         qr=lambda s: bool(re.search('qr|vietqr',str(s or ''),re.I))
         out['has_web']=bool(web)
+        out['buyer_link_seen']=any(x.get('has_buyer_link') for x in web)
+        out['reference_fields_seen']=any(x.get('has_metadata') for x in web)
         out['web_gateway_qr']=any(any(qr(r.get(k)) for k in ('gateway','gateway_code','payment_gateway_names','payment_method')) for r in web)
         out['web_customer_field']=any('customer_id' in r for r in web)
         out['web_paid_sample']=any(r.get('financial_status')=='paid' for r in web)
@@ -76,5 +85,9 @@ def probe(client, api, asset, digest, out):
                     out['vnd']=out.get('vnd',False) or r.get('currency')=='VND' or row.get('currency')=='VND'
                 if r.get('order_id')==row['id'] and r.get('status')=='success' and r.get('kind') in ('sale','capture') and qr(r.get('gateway')) and r.get('currency')=='VND' and row.get('financial_status')=='paid':
                     out['successful_qr_evidence']=True
+                    from decimal import Decimal
+                    if (row.get('has_buyer_link') and row.get('total_price') is not None and r.get('amount') is not None and
+                        Decimal(str(row['total_price']))==Decimal(str(r['amount'])) and r.get('id') and r.get('created_on')):
+                        out['linked_qr_matching_total']=True
     except Exception as e: out['tx_error']=code(e)
     out['state']='checked'

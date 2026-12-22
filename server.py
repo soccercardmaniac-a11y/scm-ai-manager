@@ -155,6 +155,7 @@ def update_home_title(client):
 
 def inspect_store(client):
     from stock_display import stock_verified
+    from auction_release import verified_nav
     import json
     meta=json.loads((ROOT/'scm_v2.json').read_text(encoding='utf-8'))
     themes=api(client,'GET','themes.json')['themes']
@@ -165,7 +166,7 @@ def inspect_store(client):
         return
     for key,expected in meta['targets'].items():
         value = get_asset(client,1190063,key)
-        if digest(value)==expected or (key=='layouts/theme.bwt' and title_adjustment_verified(value,expected)) or stock_verified(key,value,expected,digest):
+        if digest(value)==expected or (key=='layouts/theme.bwt' and title_adjustment_verified(value,expected)) or stock_verified(key,value,expected,digest) or verified_nav(key,value,expected,digest):
             report['verified']+=1
         else:
             report['different'].append(key)
@@ -294,8 +295,10 @@ def check_auction_support():
     if not KEY or not SECRET:
         return
     from auction_support import probe
+    from auction_release import release
     with httpx.Client(auth=(KEY,SECRET), timeout=16, follow_redirects=False, trust_env=False) as client:
         probe(client, api, get_asset, digest, theme_info.setdefault('auction',{}))
+        release(client, api, get_asset, digest, theme_info.setdefault('auction_release',{}))
 
 if __name__=='__main__':
     Thread(target=startup, daemon=True).start()

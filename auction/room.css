@@ -1,0 +1,170 @@
+#scm-auction{background:#f3f6fa;font:400 15px/1.5 var(--font,Arial);color:#091428;padding:31px 0 38px;scroll-margin:5px;text-align:left;--b:#075bdf;--l:#dce3ee;--m:#53647b;--d:#0b1a32}
+#scm-auction [hidden]{display:none!important}
+#scm-auction button,#scm-auction a,#scm-auction .au-top,#scm-auction .au-tools,#scm-auction .au-title,#scm-auction .au-row,#scm-auction .au-lead,#scm-auction .au-bid,#scm-auction .au-line,#scm-auction .au-caption,#scm-auction h3,#scm-auction .au-filter,#scm-auction .au-bottom{display:flex;align-items:center;gap:10px}
+#scm-auction button,#scm-auction a{justify-content:center;font:700 14px/1.45 var(--font,Arial);color:var(--d);text-decoration:none;min-width:0;padding:0;cursor:pointer}
+#scm-auction button:hover,#scm-auction a:hover{color:var(--b)}
+#scm-auction button:disabled{cursor:default;opacity:.45}
+#scm-auction h1,#scm-auction h2{font:italic 700 32px/1.07 var(--sport,Impact);letter-spacing:0;text-transform:uppercase;color:var(--d);margin:0}
+#scm-auction h1{font-size:43px}
+#scm-auction h3{font:bold 17px/1.45 var(--font,Arial)}
+#scm-auction svg{flex:none}
+#scm-auction .au-row,#scm-auction .au-top,#scm-auction .au-line,#scm-auction .au-bottom{justify-content:space-between}
+#scm-auction .au-title{gap:16px}
+#scm-auction .au-label{color:#1554af;background:#e1ecff;padding:5px 11px;font-size:13px;border-radius:7px;font-weight:700}
+#scm-auction .au-tools{gap:21px}
+#scm-auction .au-wallet{border:1px solid #cad8ee;background:#fff;gap:7px;padding:9px 14px;border-radius:9px}
+#scm-auction .au-wallet strong,#scm-auction .au-wallet svg,#scm-auction .au-user,#scm-auction button.au-link{color:var(--b)}
+#scm-auction .au-wallet svg{width:17px;height:17px}
+#scm-auction .au-user span{width:8px;height:8px;border-radius:8px;background:#148650}
+#scm-auction .au-intro{font-size:14px;color:var(--m);margin:11px 0 20px}
+#scm-auction .au-bottom{margin-top:25px;font-size:13px}
+#scm-auction .au-bottom button{color:var(--b);flex:none}
+#scm-auction .au-panel,#scm-auction .au-card{border:1px solid var(--l);border-radius:17px;background:white;overflow:hidden;box-shadow:0 3px 13px #0f2b6205}
+#scm-auction .au-static,#scm-auction .au-empty{padding:38px;text-align:center}
+#scm-auction .au-hero{display:grid;grid-template-columns:35% 39% 26%;min-height:455px}
+#scm-auction .au-art{isolation:isolate;position:relative;display:grid;place-items:center;overflow:hidden;background:radial-gradient(ellipse at 76% 37%,var(--light,#194fc0) 0%,transparent 63%),radial-gradient(ellipse at 0 89%,var(--tint,#a02c53) -15%,transparent 59%),var(--ground,#091a41)}
+#scm-auction .au-art:before,#scm-auction .au-art:after{content:"";position:absolute;z-index:-1;inset:-80%;transform:rotate(-42deg);background:repeating-linear-gradient(0deg,transparent 0px 9px,#fff1 10px 11px,transparent 11px 17px);opacity:.43;mask-image:linear-gradient(90deg,#000,transparent 70%)}
+#scm-auction .au-art:after{background:linear-gradient(transparent 40%,#fff1 40.2%,transparent 50%,#fff1 56%,#fff2 56.2%,transparent 56.4%,transparent 61%,#fff2 61.2%,transparent 61.4%);mask-image:none;opacity:.86}
+#scm-auction .ac1{--light:#2165ac;--tint:#ad174f;--ground:#160e3a}
+#scm-auction .ac2{--light:#d73528;--tint:#7b1b36;--ground:#260c1c}
+#scm-auction .ac3{--light:#576b9b;--tint:#4e4277;--ground:#101e38}
+#scm-auction .ac4{--light:#2b99c1;--tint:#19688a;--ground:#092043}
+#scm-auction .ac5{--light:#bb2b52;--tint:#76153a;--ground:#260e20}
+#scm-auction .au-slab{display:block;position:relative;overflow:hidden;transform:rotate(-6deg);width:clamp(162px,14vw,193px);border-radius:4px;box-shadow:0 18px 32px #020f3266,0 0 0 1px #ffffff5e;transition:transform .22s}
+#scm-auction .au-slab img{position:absolute;max-width:none!important;max-height:none!important;pointer-events:none;object-fit:fill;display:block}
+#scm-auction .au-pic{inset:0;position:absolute;cursor:zoom-in;width:100%;height:100%}
+#scm-auction .au-pic:hover .au-slab,#scm-auction .au-card:hover .au-slab{transform:rotate(-3deg) scale(1.035)}
+#scm-auction .au-tag,#scm-auction .au-time,#scm-auction .au-art .au-round{position:absolute;display:flex;align-items:center;background:#061534aa;border:1px solid #ffffff40;backdrop-filter:blur(7px);color:white;z-index:2}
+#scm-auction .au-round{width:36px;height:36px;border-radius:100%}
+#scm-auction .au-tag,#scm-auction .au-time{top:17px;left:17px;gap:7px;font-size:13px;font-weight:700;border-radius:99px;padding:6px 12px}
+#scm-auction .au-tag:before{content:"";background:#58dceb;border-radius:100%;width:8px;height:8px}
+#scm-auction .au-zoom{top:16px;right:16px}
+#scm-auction .au-prev{left:15px}
+#scm-auction .au-next{right:15px}
+#scm-auction .au-stamp{position:absolute;color:white;bottom:16px;font-size:12px;font-weight:700;text-transform:uppercase;letter-spacing:.11em;pointer-events:none}
+#scm-auction .au-detail{display:flex;flex-direction:column;padding:31px clamp(20px,2.45vw,37px) 24px}
+#scm-auction .au-detail h2{font-size:clamp(35px,3.02vw,45px)}
+#scm-auction p,#scm-auction small,#scm-auction .au-hint span,#scm-auction .au-stats span,#scm-auction .au-caption{color:var(--m)}
+#scm-auction p{font-size:14px;line-height:1.55;margin:7px 0}
+#scm-auction small{display:block;font-size:13px;line-height:1.45;font-weight:400}
+#scm-auction .au-stats{display:grid;grid-template-columns:54% 46%;margin:18px 0 15px}
+#scm-auction .au-stats>div+div{border-left:1px solid var(--l);padding-left:clamp(15px,1.8vw,30px)}
+#scm-auction .au-stats span{display:flex;align-items:center;gap:5px;font-size:14px}
+#scm-auction .au-stats strong{font-size:clamp(21px,2vw,29px);font-weight:700;line-height:1.3;letter-spacing:-.042em;margin-top:5px;display:block;white-space:nowrap;font-variant-numeric:tabular-nums}
+#scm-auction .au-stats>div:first-child strong{color:var(--b)}
+#scm-auction .au-lead{font-size:14px;color:var(--m);gap:7px;margin:0 0 20px}
+#scm-auction .au-lead b{color:var(--d)}
+#scm-auction .au-face{width:34px;height:34px;border-radius:100%;font-weight:700;display:grid;place-items:center;flex:none;font-size:12px;background:#d9e8ff;color:#074fbb}
+#scm-auction .au-lead .au-face{height:29px;width:29px}
+#scm-auction .af1{background:#ffead8;color:#a64713}
+#scm-auction .af2{background:#e9e1ff;color:#6b3bb7}
+#scm-auction .au-ctrl{border-top:1px solid var(--l);margin-top:auto;padding-top:19px}
+#scm-auction .au-hint{font-size:14px}
+#scm-auction .au-step{display:flex;align-items:center;border:1px solid #c6d2e4;border-radius:10px;padding:5px;margin:10px 0 13px}
+#scm-auction .au-step button{width:39px;height:36px;border-radius:6px;background:#edf4ff;color:var(--b)}
+#scm-auction output{display:block;flex:1;text-align:center;color:var(--d);padding:0;font-size:19px;line-height:1.25;font-weight:700}
+#scm-auction .au-main,#scm-auction .au-outline{background:var(--b);color:#fff;font-size:16px;min-height:49px;padding:11px 13px;border:1px solid var(--b);border-radius:10px;width:100%;margin:10px 0 0}
+#scm-auction .au-main:hover{background:#0047bd}
+#scm-auction .au-outline{background:#fff;border-color:#cad7e9;color:var(--d)}
+#scm-auction .au-outline:hover,#scm-auction .au-chosen{color:var(--b);background:#eef5ff;border-color:var(--b)}
+#scm-auction .au-btnrow{display:flex;gap:10px}
+#scm-auction .au-btnrow button{flex:1;font-size:14px}
+#scm-auction .au-good{color:#05764d;font-size:16px;font-weight:700}
+#scm-auction .au-caption{font-size:13px;justify-content:center;gap:6px;margin:12px 0 2px}
+#scm-auction .au-center{margin:13px auto 0}
+#scm-auction .au-mobile{display:none}
+#scm-auction aside{border-left:1px solid var(--l);padding:30px clamp(18px,2.1vw,32px) 23px;display:flex;flex-direction:column}
+#scm-auction aside h3{margin-bottom:14px}
+#scm-auction .au-bid{padding:13px 0;font-size:14px;font-weight:700}
+#scm-auction .au-bid+.au-bid{border-top:1px solid #e9eef6}
+#scm-auction .au-bid b{margin-left:auto}
+#scm-auction .au-bid:first-of-type b{color:var(--b)}
+#scm-auction aside .au-link{margin-top:auto;padding-top:12px}
+#scm-auction .au-sub{margin:32px 0 17px}
+#scm-auction .au-filter{gap:7px}
+#scm-auction .au-filter button{background:white;border:1px solid var(--l);padding:8px 15px;border-radius:9px;color:var(--m)}
+#scm-auction .au-filter button.on{background:var(--b);color:white;border-color:var(--b)}
+#scm-auction .au-grid{display:grid;grid-template-columns:repeat(5,minmax(0,1fr));gap:18px}
+#scm-auction .au-card{display:block;border-radius:13px;text-align:left}
+#scm-auction .au-card .au-art{height:clamp(174px,15vw,220px)}
+#scm-auction .au-card .au-slab{width:clamp(79px,7.15vw,104px)}
+#scm-auction .au-time{left:10px;bottom:10px;top:auto;padding:4px 9px;gap:5px;font-size:12px}
+#scm-auction .au-txt{display:block;padding:14px 15px 16px}
+#scm-auction .au-txt b{font-size:16px}
+#scm-auction .au-txt small{margin-top:3px}
+#scm-auction .au-txt strong{font-size:17px;display:block;margin-top:10px;color:var(--b)}
+#scm-auction dialog{border:none;padding:0;background:white;border-radius:18px;box-shadow:0 22px 64px #06152e3d;width:min(430px,92vw);max-width:92vw;max-height:90vh;max-height:90dvh;overflow:auto;color:var(--d);margin:auto;position:fixed;inset:0}
+#scm-auction dialog:not([open]){display:none}
+#scm-auction dialog::backdrop{background:#05112ab8;backdrop-filter:blur(3px)}
+#scm-auction .au-modal{padding:25px}
+#scm-auction .au-modal h2{font-size:29px}
+#scm-auction .au-modal .au-row{margin-bottom:17px}
+#scm-auction .au-modal h3{margin-top:15px}
+#scm-auction .au-modal p{margin:13px 0}
+#scm-auction .au-modal .au-btnrow{display:flex}
+#scm-auction .au-line{padding:9px 0;font-size:14px;color:var(--m)}
+#scm-auction .au-line strong{color:var(--d);white-space:nowrap}
+#scm-auction .au-key{border-top:1px solid var(--l);margin:7px 0;padding-top:14px}
+#scm-auction .au-key strong{font-size:19px;color:var(--b)}
+#scm-auction .au-modal input{border:1px solid #b9c8de;width:100%;padding:10px;border-radius:8px;margin-top:5px}
+#scm-auction .au-modal label{display:block;font-size:15px}
+#scm-auction .au-large{height:min(70vh,620px);border-radius:12px}
+#scm-auction .au-large .au-slab{width:min(69vw,35vh,295px);transform:none}
+#scm-auction .au-msg{position:fixed;z-index:10000;left:50%;transform:translateX(-50%);bottom:35px;width:max-content;max-width:90%;background:var(--d);color:white;box-shadow:0 7px 24px #07193626;font-size:15px;padding:13px 19px;border-radius:12px}
+@media(max-width:1160px){
+#scm-auction .s-wrap{width:94%}
+#scm-auction .au-hero{grid-template-columns:34% 40% 26%}
+#scm-auction .au-detail{padding:26px 22px}
+#scm-auction aside{padding:26px 16px}
+#scm-auction .au-grid{gap:12px}
+#scm-auction .au-bid{font-size:13px;gap:7px}
+#scm-auction .au-txt{padding:12px}
+}
+@media(max-width:980px){
+#scm-auction .au-hero{grid-template-columns:45% 55%}
+#scm-auction .au-mobile{display:flex}
+#scm-auction aside{display:none}
+#scm-auction .au-grid{grid-template-columns:repeat(3,minmax(0,1fr))}
+#scm-auction .au-slab{width:clamp(152px,20vw,194px)}
+#scm-auction .au-detail{padding:24px}
+#scm-auction .au-stats strong{font-size:24px}
+#scm-auction .au-tools{gap:15px}
+}
+@media(max-width:760px){
+#scm-auction{padding:20px 0 26px}
+#scm-auction .s-wrap{width:92%}
+#scm-auction .au-top,#scm-auction .au-sub,#scm-auction .au-bottom{flex-direction:column;align-items:start;gap:14px}
+#scm-auction .au-tools{width:100%;justify-content:space-between;gap:4px}
+#scm-auction .au-tools>*{font-size:13px}
+#scm-auction .au-tools .au-wallet{font-size:13px;padding:7px 10px;gap:6px}
+#scm-auction h1{font-size:34px}
+#scm-auction h2{font-size:28px}
+#scm-auction .au-intro{font-size:13px;margin:12px 0}
+#scm-auction .au-hero{grid-template-columns:1fr}
+#scm-auction .au-hero>.au-art{height:clamp(290px,80vw,396px)}
+#scm-auction .au-slab{width:clamp(122px,34vw,171px)}
+#scm-auction .au-detail{padding:20px}
+#scm-auction .au-detail h2{font-size:33px}
+#scm-auction .au-stats{margin:12px 0}
+#scm-auction .au-stats strong{font-size:clamp(19px,5.9vw,26px)}
+#scm-auction .au-lead{margin-bottom:13px}
+#scm-auction .au-ctrl{padding-top:14px}
+#scm-auction .au-hint,#scm-auction .au-caption{font-size:13px}
+#scm-auction .au-sub{margin:24px 0 14px}
+#scm-auction .au-filter{width:100%;gap:5px}
+#scm-auction .au-filter button{flex:1;font-size:12px;white-space:nowrap;padding:8px 4px}
+#scm-auction .au-grid{grid-template-columns:repeat(2,minmax(0,1fr))}
+#scm-auction .au-card .au-art{height:clamp(145px,43vw,208px)}
+#scm-auction .au-card .au-slab{width:clamp(67px,20vw,99px)}
+#scm-auction .au-txt b,#scm-auction .au-txt strong{font-size:15px}
+#scm-auction .au-txt small{font-size:12px}
+#scm-auction .au-modal{padding:20px}
+}
+@media(max-width:385px){
+#scm-auction .au-tools .au-wallet svg{display:none}
+#scm-auction .au-tools .au-wallet{padding:6px;gap:5px}
+#scm-auction button,#scm-auction a{font-size:12px}
+#scm-auction .au-detail{padding:16px}
+#scm-auction .au-filter button{padding:8px 2px;font-size:12px}
+}
+@media(prefers-reduced-motion:reduce){#scm-auction .au-slab{transition:none}}
