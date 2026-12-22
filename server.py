@@ -290,14 +290,12 @@ def test_product_action() -> dict:
 async def health(request):
     return JSONResponse({'status':'ok'})
 
+import scm_identity,scm_portal,logging
+logging.getLogger("httpx").setLevel(logging.WARNING)
+auction_status=theme_info['auction_release']={'tag':'member1','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+scm_identity.install(mcp, KEY, SECRET, auction_status, None)
 def check_auction_support():
-    from wallet_preflight import check
-    report=theme_info.setdefault('auction_release',{})
-    try:
-        with httpx.Client(auth=(KEY,SECRET), timeout=15, follow_redirects=False,trust_env=False) as c:
-            check(c,api,get_asset,digest,report)
-    except Exception as e:
-        report.update(state='stopped',error=type(e).__name__)
+    scm_portal.start(KEY,SECRET,api,get_asset,auction_status)
 
 if __name__=='__main__':
     Thread(target=startup, daemon=True).start()

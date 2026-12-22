@@ -1,0 +1,75 @@
+"""Version-pinned release of just the SCM auction template."""
+from pathlib import Path
+import time,re,json,hashlib,httpx
+from auction_release import BASE,THEME,ALT,PUBLIC,bundle
+from scm_identity import require,Stop,identity_key
+ROOT=Path(__file__).resolve().parent
+PRACTICE='895c0d78b50f80f4581c3b5828058806608b416620c31a185af3f7ec6018f57d'
+MARK='SCM-PORTAL-1'
+def digest(v):
+    return hashlib.sha256(v.replace('\r\n','\n').lstrip('\ufeff').rstrip('\r\n').encode()).hexdigest()
+
+def template():
+    def read(key):return (ROOT/'auction'/('member.'+key)).read_text(encoding='utf-8')
+    css,js=read('css'),read('js')
+    require(not any(s in css+js for s in ('{{','{%','</script','</style','localStorage','sessionStorage','document.cookie')),'unsafe')
+    base=bundle()
+    require(digest(base)==PRACTICE,'changed')
+    page=read('bwt').replace('/*SCM_PORTAL_CSS*/',css).replace('/*SCM_PORTAL_JS*/',js).replace('__PORTAL_VERSION__',MARK)
+    base=base.replace('<main id="scm-auction"','<main hidden id="scm-auction"').replace('<h1>Đấu giá thẻ</h1>','<h2>Tập trả giá</h2>')
+    result=page+'\n'+base
+    require(result.count('__SERVER_ONLY__')==1 and len(result.encode())<78000,'size')
+    return result
+
+def publish(client,api,asset,secret,report):
+    cfg=ROOT/'portal_release.json'
+    if not cfg.exists():return
+    job=json.loads(cfg.read_text())
+    if not 0<int(job['expires'])-time.time()<3600:return
+    sk=identity_key(secret)
+    def read():return asset(client,THEME,ALT)
+    def put(content):
+        r=client.put(BASE+f'themes/{THEME}/assets.json',json={'asset':{'key':ALT,'value':content}})
+        require(r.status_code in (200,201),'write')
+        require(digest(read())==digest(content),'readback')
+    def active():
+        require([t['id'] for t in api(client,'GET','themes.json')['themes'] if t.get('role')=='main']==[THEME],'theme')
+    active()
+    base=read()
+    raw=template()
+    require(digest(raw)==job['next'],'artifact')
+    proposed=raw.replace('__SERVER_ONLY__',sk)
+    if digest(base)==digest(proposed):return
+    require(digest(base.replace(sk,'__SERVER_ONLY__'))==job['previous'],'conflict')
+    require(read()==base,'edit')
+    try:
+        put(proposed)
+        require(verify_public(report,secret),'public')
+    except Exception:
+        active()
+        if digest(read())==digest(proposed):
+            put(base)
+            report['restored']=True
+        raise
+
+def verify_public(report,secret):
+    sk=identity_key(secret)
+    with httpx.Client(timeout=12,trust_env=False,follow_redirects=False) as client:
+        for attempt in range(4):
+            r=client.get(PUBLIC+'/dau-gia',params={'scmview':str(time.time_ns())},headers={'Cache-Control':'no-cache'})
+            t=r.text
+            ok=(r.status_code==200 and MARK in t and 'id="scm-live"' in t and 'id="scm-auction"' in t
+                and 'data-scm-account="guest"' in t and '<template id="sl-proof">' not in t and sk not in t
+                and 'id="sl-demo"' in t and 'Kích hoạt ví đấu giá' in t and 'class="scm-au-nav"' in t)
+            report.update(public_http=r.status_code,guest_verified=ok,rendered=MARK in t,nav_visible='class="scm-au-nav"' in t)
+            if ok:return True
+            time.sleep(1)
+    return False
+
+def start(key,secret,api,asset,report):
+    try:
+        with httpx.Client(auth=(key,secret),timeout=20,trust_env=False,follow_redirects=False) as c:
+            publish(c,api,asset,secret,report)
+        report['state']='live_verified' if verify_public(report,secret) else 'review'
+    except Exception as e:
+        report.update(state='stopped',reason=e.reason if isinstance(e,Stop) else type(e).__name__)

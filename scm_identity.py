@@ -1,0 +1,129 @@
+"""SCM-native customer attestations and customer-owned wallet registration."""
+import hashlib,hmac,re,time,os,threading,collections,json
+from urllib.parse import urlsplit
+import httpx
+from starlette.responses import JSONResponse,Response
+from starlette.concurrency import run_in_threadpool
+
+HOST='https://scmhobbystore.com'
+ADMIN='https://scmgroup.mysapo.net/admin/'
+AUDIENCE='scm-wallet-v1.'
+WALLET_NS='scm_auction_v1'
+WALLET_KEY='member_since'
+LOCK=threading.Lock()
+_rates=collections.OrderedDict()
+_seen=collections.OrderedDict()
+
+class Stop(Exception):
+    def __init__(self,reason,status=409):
+        self.reason,self.status=reason,status
+        super().__init__(reason)
+
+def require(condition,reason='invalid',status=409):
+    if not condition:raise Stop(reason,status)
+
+def identity_key(secret):
+    require(isinstance(secret,str) and len(secret)>=16,'setup',503)
+    # A domain-separated key for the server-rendered template only. Never ship an admin credential.
+    return hmac.digest(secret.encode(),b'scm:scmhobbystore.com:liquid:member-id:1','sha256').hex()
+
+def verify(proof,secret,now):
+    require(type(proof) is str and len(proof)<124,'session',401)
+    match=re.fullmatch(r'([1-9][0-9]{0,18})\.([0-9]{10})\.([a-fA-F0-9]{64})',proof)
+    require(match,'session',401)
+    cid,stamp,signature=match.groups()
+    require(-15<=now-int(stamp)<=90,'session',401)
+    expected=hmac.digest(identity_key(secret).encode(),(AUDIENCE+cid+'.'+stamp).encode(),'sha256').hex()
+    require(hmac.compare_digest(signature.lower(),expected),'session',401)
+    return cid
+
+def throttle(bucket,limit):
+    with LOCK:
+        t=time.monotonic()
+        count,until=_rates.pop(bucket,(0,t+60))
+        if t>=until:count,until=0,t+60
+        _rates[bucket]=(count+1,until)
+        if len(_rates)>5000:_rates.popitem(last=False)
+        require(count<limit,'slow',429)
+
+def load_member(client,cid,activate):
+    # Store only a creation timestamp in a private namespace. No balances in storefront metadata.
+    with LOCK:
+        hit=_seen.get(cid)
+        if hit and hit[0]>time.monotonic():return hit[1]
+    require(re.fullmatch('[1-9][0-9]{0,18}',cid),'session',401)
+    path=ADMIN+'customers/'+cid
+    r=client.get(path+'.json',params={'fields':'id'})
+    if r.status_code==400:r=client.get(path+'.json')
+    require(r.status_code==200 and str((r.json().get('customer') or {}).get('id'))==cid,'account',403)
+    def read():
+        r=client.get(path+'/metafields.json',params={'namespace':WALLET_NS,'key':WALLET_KEY,'limit':100})
+        if r.status_code in (400,422):r=client.get(path+'/metafields.json')
+        require(r.status_code==200,'member_store',503)
+        fields=r.json().get('metafields')
+        require(type(fields) is list and len(fields)<100,'member_store',503)
+        own=[row for row in fields if row.get('namespace')==WALLET_NS and row.get('key')==WALLET_KEY]
+        require(len(own)<=1,'member_store',503)
+        if not own:return None
+        f=own[0]
+        require(str(f.get('owner_id'))==cid and f.get('owner_resource')=='customer' and
+                re.fullmatch('[0-9]{10}',str(f.get('value'))),'member_store',503)
+        return int(f['value'])
+    since=read()
+    if not since and activate:
+        throttle('register:'+cid,3)
+        registration={'namespace':WALLET_NS,'key':WALLET_KEY,'value_type':'string','value':str(int(time.time()))}
+        reply=client.post(path+'/metafields.json',json={'metafield':registration})
+        require(reply.status_code in (200,201,422,409),'registration',503)
+        since=read()
+        require(since,'registration',503)
+    if since:
+        with LOCK:
+            _seen[cid]=(time.monotonic()+300,since)
+            if len(_seen)>2000:_seen.popitem(last=False)
+    return since
+
+def install(mcp,key,secret,info,engine):
+    origin=HOST
+    default={'Cache-Control':'private, no-store, max-age=0','Vary':'Origin','X-Content-Type-Options':'nosniff',
+             'Referrer-Policy':'no-referrer'}
+    headers={**default,'Access-Control-Allow-Origin':origin,'Access-Control-Allow-Methods':'POST, OPTIONS',
+             'Access-Control-Allow-Headers':'content-type','Access-Control-Max-Age':'120'}
+    def handle(data):
+        action=data.get('op')
+        require(type(action) is str and action in ('view','open','bid','withdraw','revoke','pay','cancel_intent'),'invalid',400)
+        if not data.get('proof') and action=='view':
+            if engine and engine.ready():return engine.public()
+            return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))
+        cid=verify(data.get('proof'),secret,time.time())
+        throttle('member:'+cid,50)
+        if action not in ('view','open'):throttle('change:'+cid,15)
+        info['signed_member_verified']=True
+        if engine and engine.ready():
+            return engine.handle(cid,data)
+        require(action in ('open','view'),'offline',503)
+        with httpx.Client(auth=(key,secret),timeout=8,trust_env=False,follow_redirects=False) as c:
+            since=load_member(c,cid,action=='open')
+        info['member_storage']='available'
+        return dict(verified=True,opened=bool(since),since=since,live=False,wallet=None,lots=[],now=int(time.time()))
+    @mcp.custom_route('/scm/auction/v1',methods=['POST','OPTIONS'])
+    async def member_api(request):
+        if request.headers.get('origin')!=origin:return Response(status_code=403,headers=default)
+        if request.method=='OPTIONS':return Response(status_code=204,headers=headers)
+        try:
+            require(request.headers.get('content-type','').split(';')[0].strip().lower()=='application/json','invalid',415)
+            size=request.headers.get('content-length','0')
+            require(size.isdecimal() and int(size)<=2048,'invalid',413)
+            chunks=bytearray()
+            async for chunk in request.stream():
+                require(len(chunks)+len(chunk)<=2048,'invalid',413)
+                chunks.extend(chunk)
+            try:data=json.loads(chunks)
+            except (UnicodeError,ValueError,RecursionError):raise Stop('invalid',400)
+            require(type(data) is dict,'invalid',400)
+            return JSONResponse(await run_in_threadpool(handle,data),headers=headers)
+        except Stop as exc:
+            if exc.reason in ('member_store','registration','account','session'):info['last_check']=exc.reason
+            return JSONResponse({'error':exc.reason},status_code=exc.status,headers=headers)
+        except Exception:
+            return JSONResponse({'error':'service'},status_code=503,headers=headers)
