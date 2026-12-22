@@ -2,10 +2,11 @@
 from contextlib import contextmanager
 import re,time,secrets,hashlib,json,os,uuid,sqlite3
 from scm_identity import require,Stop,load_member
-from scm_evidence import HOLD,canonical_id,verdict,Sapo
+from scm_evidence import HOLD,canonical_id,verdict,Sapo,instant,vnd,order_note
 from scm_bank import GATEWAY,norm,bank_id
 from scm_public import PILOT,PRIVATE
 import scm_exercise
+import scm_proxy
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS scma_member(cid TEXT PRIMARY KEY,created BIGINT NOT NULL,free BIGINT DEFAULT 0 NOT NULL CHECK(free>=0),held BIGINT DEFAULT 0 NOT NULL CHECK(held>=0),wait BIGINT DEFAULT 0 NOT NULL CHECK(wait>=0));
 CREATE TABLE IF NOT EXISTS scma_lot(id TEXT PRIMARY KEY,title TEXT NOT NULL,image TEXT NOT NULL,start BIGINT NOT NULL,stop BIGINT NOT NULL,opening BIGINT NOT NULL CHECK(opening>=1000000),step BIGINT NOT NULL CHECK(step>0),status TEXT NOT NULL,leader TEXT,price BIGINT NOT NULL,bids BIGINT NOT NULL DEFAULT 0,due BIGINT,paid INTEGER NOT NULL DEFAULT 0,variant TEXT,sku TEXT);
@@ -15,10 +16,62 @@ CREATE TABLE IF NOT EXISTS scma_event(id TEXT PRIMARY KEY,cid TEXT REFERENCES sc
 CREATE INDEX IF NOT EXISTS scma_history ON scma_event(cid,at);
 CREATE TABLE IF NOT EXISTS scma_intent(code TEXT PRIMARY KEY,cid TEXT REFERENCES scma_member(cid),lot TEXT REFERENCES scma_lot(id),kind TEXT NOT NULL,amount BIGINT NOT NULL CHECK(amount>0),created BIGINT NOT NULL,expires BIGINT NOT NULL,variant TEXT NOT NULL,sku TEXT NOT NULL,status TEXT NOT NULL,oid TEXT UNIQUE,receipt TEXT UNIQUE);
 CREATE UNIQUE INDEX IF NOT EXISTS scma_pending ON scma_intent(cid,lot,kind) WHERE status IN ('created','waiting','review');
+CREATE INDEX IF NOT EXISTS scma_intent_member ON scma_intent(cid,lot,kind,status);
+CREATE INDEX IF NOT EXISTS scma_intent_timing ON scma_intent(status,expires);
 CREATE TABLE IF NOT EXISTS scma_withdrawal(id TEXT PRIMARY KEY,cid TEXT REFERENCES scma_member(cid),amount BIGINT NOT NULL CHECK(amount>0),at BIGINT NOT NULL,status TEXT NOT NULL,payout TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS scma_command(cid TEXT NOT NULL,opid TEXT NOT NULL,digest TEXT NOT NULL,code TEXT,PRIMARY KEY(cid,opid));
 CREATE TABLE IF NOT EXISTS scma_bank(reference_hash TEXT PRIMARY KEY,code TEXT NOT NULL UNIQUE REFERENCES scma_intent(code));
-"""
+"""+scm_proxy.SCHEMA
+
+# A failed form with no order may be replaced by a wallet hold. A request
+# that may already have created an order remains locked for reconciliation.
+FORM_FAILURES=('profile','provider_form','amount','note','province')
+DISCOVERY=1800
+
+def uncertain(tx,cid,key):
+    # Includes outstanding submissions from versions that marked every
+    # unlinked, timed-out checkout expired. Do not issue a second payable QR.
+    return tx.one("""SELECT i.* FROM scma_intent i LEFT JOIN scma_inline x ON x.code=i.code
+        WHERE i.cid=? AND i.lot=? AND i.kind='deposit' AND i.status='expired'
+        AND (i.oid IS NOT NULL OR i.receipt IS NOT NULL OR x.stage NOT IN
+            ('profile','provider_form','amount','note','province','starting','cart'))
+        ORDER BY i.created DESC LIMIT 1""",cid,key)
+
+def unpaid_void(q,oid,order,rows,t):
+    """Only an independently matched, terminally cancelled Sapo order permits a retry.
+    No money movement is made here. Absence of a receipt alone is insufficient.
+    """
+    if (q['kind']!='deposit' or q['lot'] in (PILOT,PRIVATE) or q['receipt'] or
+            not isinstance(order,dict) or not isinstance(rows,list) or not oid or
+            canonical_id(order.get('id'))!=oid or (q['oid'] and q['oid']!=oid)):return False
+    created=instant(order.get('created_on'))
+    cancelled=instant(order.get('cancelled_on'))
+    void=order.get('financial_status')=='voided'
+    if not (q['created']<=created<min(t+1,q['expires']) and
+            (void or (order.get('financial_status') in ('pending','unpaid') and created<=cancelled<t+1)) and
+            order.get('source_name')=='web' and order.get('test') in (False,None) and
+            not order.get('paid_on') and order_note(order)==q['code'] and
+            order.get('currency')=='VND' and vnd(order.get('total_price'))==q['amount']==HOLD and
+            vnd(order.get('total_discounts'))==0 and not order.get('discount_codes')):return False
+    customer=order.get('customer')
+    ids=[v for v in (order.get('customer_id'),customer.get('id') if isinstance(customer,dict) else None) if v is not None]
+    if not ids or any(canonical_id(v)!=q['cid'] for v in ids):return False
+    lines=order.get('line_items')
+    if not isinstance(lines,list) or len(lines)!=1 or not isinstance(lines[0],dict):return False
+    line=lines[0]
+    if not (canonical_id(line.get('variant_id'))==q['variant'] and line.get('sku')==q['sku']
+            and line.get('requires_shipping') is False and type(line.get('quantity')) is int
+            and line['quantity']==1 and vnd(line.get('price'))==HOLD):return False
+    return all(isinstance(r,dict) and canonical_id(r.get('order_id'))==oid and
+               ((r.get('kind')=='void' and r.get('status')=='success') or
+                (r.get('kind') in ('sale','capture','authorization') and r.get('status') in ('error','failure')))
+               for r in rows)
+
+def can_switch(tx,intent):
+    if intent['status']!='created' or intent['oid'] or intent['receipt'] or tx.pg:return False
+    stage=tx.one('SELECT stage FROM scma_inline WHERE code=?',intent['code'])
+    return bool(stage and stage['stage'] in FORM_FAILURES)
+
 class Tx:
     def __init__(self,con,pg):
         self.conn=con
@@ -115,6 +168,27 @@ class Ledger:
 
     def advance(self,tx,t):
         for lot in tx.rows("SELECT * FROM scma_lot WHERE status='open' AND stop<=?",t):self.settle(tx,lot,t)
+        if getattr(self,'desk',False):
+            # No-sale exercises may discover an on-time transfer after QR
+            # expiry. Keep the known order locked until evidence arrives.
+            tx.do("""UPDATE scma_intent SET status='expired' WHERE kind='deposit'
+                     AND status IN ('created','waiting') AND expires<=?
+                     AND lot IN (SELECT lot FROM scma_exercise)""",t)
+            tx.do("""UPDATE scma_intent SET status='review' WHERE kind='deposit'
+                     AND lot NOT IN (?,?) AND status IN ('created','waiting') AND expires<=?
+                     AND code IN (SELECT code FROM scma_inline WHERE stage NOT IN
+                         ('profile','provider_form','amount','note','province','starting','cart'))""",
+                  PILOT,PRIVATE,t)
+            # Once the late receipt window closes, surface any unresolved
+            # payment in the owner's review queue. Never credit from review.
+            tx.do("""UPDATE scma_intent SET status='review' WHERE code IN (
+                SELECT MAX(i.code) FROM scma_intent i LEFT JOIN scma_inline x ON i.code=x.code
+                WHERE i.status='expired' AND i.expires<=? AND i.kind='deposit' AND i.lot NOT IN (?,?)
+                  AND (i.oid IS NOT NULL OR x.stage NOT IN
+                       ('profile','provider_form','amount','note','province','starting','cart'))
+                  AND NOT EXISTS (SELECT 1 FROM scma_intent p WHERE p.cid=i.cid AND p.lot=i.lot
+                      AND p.kind='deposit' AND p.status IN ('created','waiting','review'))
+                GROUP BY i.cid,i.lot)""",t-DISCOVERY,PILOT,PRIVATE)
         tx.do("UPDATE scma_intent SET status=CASE WHEN oid IS NOT NULL AND lot<>? THEN 'review' ELSE 'expired' END WHERE status IN ('created','waiting') AND expires<=?",PILOT,t)
     def ticket(self,tx,cid,l,kind,t):
         deposit=kind=='deposit'
@@ -129,6 +203,44 @@ class Ledger:
         code='SCMA'+secrets.token_hex(12).upper()
         tx.do("INSERT INTO scma_intent(code,cid,lot,kind,amount,created,expires,variant,sku,status) VALUES(?,?,?,?,?,?,?,?,?,'created')",code,cid,l['id'],kind,amount,t,expires,variant,sku)
         return code
+
+    def entry(self,tx,cid,req,t,lot):
+        key=lot['id']
+        require(t<lot['stop']-15,'closed')
+        require(not tx.one('SELECT 1 FROM scma_hold WHERE cid=? AND lot=?',cid,key),'duplicate')
+        pending=tx.one("""SELECT * FROM scma_intent WHERE cid=? AND lot=? AND kind='deposit'
+                          AND status IN ('waiting','created','review')""",cid,key)
+        if pending:require(pending['status']!='review','review')
+        if getattr(self,'desk',False):
+            require(not uncertain(tx,cid,key),'review')
+        if req.get('method')=='qr':return self.ticket(tx,cid,lot,'deposit',t)
+        require(req.get('method')=='wallet','invalid')
+        if pending:
+            require(req['op']=='join' and can_switch(tx,pending),'pending')
+            tx.do("UPDATE scma_intent SET status='expired' WHERE code=?",pending['code'])
+        self.hold(tx,key,cid,t,'wallet')
+
+    def paid_bid(self,tx,cid,req,t,lot,demo=None):
+        require(self.live,'offline')
+        require(lot['status']=='open' and lot['start']<=t<lot['stop'],'closed')
+        op=req['op']
+        if op=='join':
+            require(type(req.get('amount')) is int and req['amount']==HOLD,'invalid')
+            require(scm_proxy.minimum(lot,demo,None)<=scm_proxy.LIMIT,'closed')
+            return self.entry(tx,cid,req,t,lot)
+        if op=='maxBid':
+            return scm_proxy.place(tx,cid,req,t,lot,demo)
+        # Old tabs still send one-step bids. Preserve their exact authorization
+        # and route them through the same ceiling and tie-break rules.
+        require(op==('practiceBid' if demo else 'bid'),'invalid')
+        expected=scm_proxy.minimum(lot,demo,None)
+        require(type(req.get('price')) is int and type(req.get('version')) is int
+                and req['price']==expected and expected<=scm_proxy.LIMIT
+                and req['version']==lot['bids'] and cid!=(demo or lot)['leader'],'price')
+        if req.get('method')!='held':
+            code=self.entry(tx,cid,req,t,lot)
+            if code:return code
+        return scm_proxy.place(tx,cid,req,t,lot,demo)
 
     def _apply(self,tx,cid,op,c,t):
         if op=='withdraw':
@@ -168,20 +280,7 @@ class Ledger:
         if op=='pay':
             require(l['status']=='won' and cid==l['leader'] and not l['paid'] and l['due']>0,'closed')
             return self.ticket(tx,cid,l,'balance',t)
-        require(op=='bid' and self.live,'offline')
-        require(l['status']=='open' and l['start']<=t<l['stop'],'closed')
-        expected=l['price']+l['step'] if l['bids'] else l['opening']
-        require(type(c.get('price')) is int and type(c.get('version')) is int and c['price']==expected and
-                expected<=10**10 and c['version']==l['bids'] and cid!=l['leader'],'price')
-        held=tx.one("SELECT * FROM scma_hold WHERE cid=? AND lot=? AND status='held'",cid,lot)
-        if not held:
-            if c.get('method')=='qr':return self.ticket(tx,cid,l,'deposit',t)
-            require(c.get('method')=='wallet','invalid')
-            require(not tx.one("SELECT code FROM scma_intent WHERE cid=? AND lot=? AND status IN ('waiting','created','review')",cid,lot),'pending')
-            self.hold(tx,lot,cid,t,'wallet')
-        else:require(c.get('method')=='held','duplicate')
-        tx.do("INSERT INTO scma_bid VALUES (?,?,?,?,?)",lot,l['bids']+1,cid,expected,t)
-        tx.do("UPDATE scma_lot SET leader=?,price=?,bids=bids+1 WHERE id=?",cid,expected,lot)
+        return self.paid_bid(tx,cid,c,t,l)
 
     def command(self,cid,c):
         op=c.get('op')
@@ -209,7 +308,7 @@ class Ledger:
         with self.tx() as tx:
             return not (tx.one("SELECT 1 FROM scma_lot WHERE status='open' LIMIT 1") or
                         tx.one("SELECT 1 FROM scma_intent WHERE status IN ('created','waiting') OR "
-                               "(status='expired' AND expires>?) LIMIT 1",self.now()-1800))
+                               "(status='expired' AND expires>?) LIMIT 1",self.now()-DISCOVERY))
     def resolve(self,tx,r,action,t,payout=None):
         require((r['status']=='pending' and action in ('approved','rejected','revoked')) or
                 (r['status']=='approved' and action in ('sent','rejected')),'duplicate')
@@ -226,14 +325,35 @@ class Ledger:
             t=self.now()
             self.advance(tx,t)
             q=tx.one('SELECT * FROM scma_intent WHERE code=?',code)
-            if not q or q['status'] in ('paid','review'):return
+            if not q or q['status'] in ('paid','voided'):return
+            # A review may be released only for its already linked, cancelled
+            # order. It cannot be credited from a subsequently supplied receipt.
+            if q['status']=='review' and not q['oid']:return
+            if unpaid_void(q,oid,order,rows,t) and not tx.one(
+                    'SELECT 1 FROM scma_intent WHERE oid=? AND code<>?',oid,code):
+                tx.do("UPDATE scma_intent SET status='voided',oid=? WHERE code=?",oid,code)
+                return
+            if q['status']=='review':return
             def review():
+                # If Sapo unexpectedly links an expired order after a fresh
+                # request, suspend the active request instead of billing twice.
+                if q['status']=='expired' and tx.do("""UPDATE scma_intent SET status='review'
+                        WHERE cid=? AND lot=? AND kind=? AND status IN ('created','waiting','review')""",
+                        q['cid'],q['lot'],q['kind']).rowcount:return
                 tx.do("UPDATE scma_intent SET status='review' WHERE code=?",code)
             if not oid or not order or canonical_id(order.get('id'))!=oid or (q['oid'] and q['oid']!=oid):return review()
             if tx.one('SELECT code FROM scma_intent WHERE oid=? AND code<>?',oid,code):return review()
             tx.do('UPDATE scma_intent SET oid=? WHERE code=?',oid,code)
             pilot=q['kind']=='deposit' and (q['lot'] in (PILOT,PRIVATE) or bool(scm_exercise.find(self,tx,q['lot'])))
+            if q['status']=='expired' and (t>=q['expires']+DISCOVERY or tx.one(
+                    """SELECT 1 FROM scma_intent WHERE cid=? AND lot=? AND kind=?
+                       AND status IN ('created','waiting','review')""",q['cid'],q['lot'],q['kind'])):
+                return review()
             result=verdict(q,order,rows,self.gateway,t,pilot_recheck=pilot)
+            if (q['status']=='expired' and pilot and t<q['expires']+DISCOVERY
+                    and order.get('financial_status')=='pending' and not order.get('paid_on')
+                    and isinstance(rows,list) and all(isinstance(r,dict) and r.get('status')=='pending' for r in rows)):
+                return
             if result=='waiting' and q['status']!='expired':
                 tx.do("UPDATE scma_intent SET status='waiting' WHERE code=?",code)
                 return
@@ -265,7 +385,11 @@ class Ledger:
     def snapshot(self,cid=None,ticket=None):
         def check(i):
             if not i:return None
-            return {k:i[k] for k in ('code','amount','variant','expires','status','kind')}
+            result={k:i[k] for k in ('code','amount','variant','expires','status','kind')}
+            if i['status']=='expired' and i['lot'] not in (PILOT,PRIVATE):result['status']='review'
+            if i['kind']=='deposit' and i['lot'] not in (PILOT,PRIVATE) and getattr(self,'desk',False):
+                result['canUseWallet']=can_switch(tx,i)
+            return result
         with self.tx() as tx:
             t=self.now()
             self.advance(tx,t)
@@ -298,11 +422,15 @@ class Ledger:
                     if l['leader']==cid and l['status']=='won':
                         data.update(winner=True,due=l['due'],paid=bool(l['paid']),paymentReady=self.live and bool(l['variant']))
                     data['intent']=check(tx.one("SELECT * FROM scma_intent WHERE cid=? AND lot=? AND status IN ('created','waiting','review') ORDER BY created DESC LIMIT 1",cid,lot))
+                    if not data['intent'] and not data['held'] and lot!=PILOT and l['status']=='open' and getattr(self,'desk',False):
+                        data['intent']=check(uncertain(tx,cid,lot))
                 if lot==PILOT:
                     if member and not data.get('held') and not data.get('intent'):
                         data['intent']=check(tx.one("SELECT * FROM scma_intent WHERE cid=? AND lot=? AND status='expired'",cid,lot))
                     out['pilot']={k:data[k] for k in ('id','title','start','end','status','deposit','held','intent') if k in data}
-                else:out['lots'].append(data)
+                else:
+                    if data['deposit']:scm_proxy.decorate(tx,data,cid,l,demo)
+                    out['lots'].append(data)
             if getattr(self,'desk',False):
                 from scm_desk import decorate
                 scm_exercise.attach(self,tx,out,cid)
@@ -311,7 +439,14 @@ class Ledger:
 
     def reconcile_list(self):
         with self.tx() as tx:
-            return tx.rows("SELECT code,oid,amount,created,expires FROM scma_intent WHERE status IN ('created','waiting') OR (status='expired' AND expires>?) ORDER BY created",self.now()-1800)
+            now=self.now()
+            revisit=now>=getattr(self,'_next_cancel_check',0)
+            if revisit:self._next_cancel_check=now+120
+            return tx.rows("""SELECT code,oid,amount,created,expires FROM scma_intent
+                     WHERE status IN ('created','waiting') OR (status='expired' AND expires>?)
+                     OR (status IN ('expired','review') AND kind='deposit' AND oid IS NOT NULL
+                         AND expires>? AND lot IN (SELECT id FROM scma_lot WHERE status='open'))
+                     ORDER BY created""",now-DISCOVERY,now-(86400 if revisit else DISCOVERY))
 
     def validate(self):
         with self.tx() as tx:
@@ -402,11 +537,11 @@ class Engine:
         require(not trial() or op in ('open','view'),'offline',503)
         if op=='directQR':
             from scm_checkout import transaction
-            return transaction(self,cid,data.get('code'))
+            return transaction(self,cid,data.get('code'),data.get('province'))
         if op=='checkout':
             from scm_public import checkout
             return checkout(self,cid,data.get('code'))
-        if op in ('bid','practiceBid') and data.get('method')=='qr' and data.get('activate') is True:
+        if op in ('bid','practiceBid','join') and data.get('method')=='qr' and data.get('activate') is True:
             require(type(data.get('lot')) is str and self.db.live,'invalid')
             with self.db.tx() as tx:
                 lot=tx.one("SELECT * FROM scma_lot WHERE id=? AND status='open' AND start<=? AND stop>?",
@@ -414,8 +549,9 @@ class Engine:
                 require(lot and lot['id'] not in (PILOT,PRIVATE),'closed')
                 exercise=scm_exercise.find(self.db,tx,lot['id'])
                 if exercise:require(scm_exercise.allowed(exercise,cid),'forbidden',403)
-                require((op=='practiceBid' and exercise and exercise['deposit']==HOLD) or
-                        (op=='bid' and not exercise),'invalid')
+                require((op in ('practiceBid','join') and exercise and exercise['deposit']==HOLD) or
+                        (op in ('bid','join') and not exercise),'invalid')
+                if op=='join':require(type(data.get('amount')) is int and data['amount']==HOLD,'invalid')
                 member=tx.one('SELECT cid FROM scma_member WHERE cid=?',cid)
             if not member:
                 with self.provider.client() as c:since=load_member(c,cid,True)

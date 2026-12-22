@@ -41,6 +41,7 @@ DB_SCHEMA = (
     scm_exercise.FREE_BIDS,
     scm_exercise.DAY_SCHEMA,
     scm_checkout.SCHEMA,
+    scm_checkout.VIEW_SCHEMA,
 )
 
 

@@ -145,7 +145,7 @@ def install(mcp,key,secret,info,engine):
     def handle(data):
         action=data.get('op')
         if action=='challenge':return challenge(time.time())
-        require(type(action) is str and action in ('view','open','bid','practiceBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
+        require(type(action) is str and action in ('view','open','bid','practiceBid','join','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
             return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))
@@ -156,6 +156,11 @@ def install(mcp,key,secret,info,engine):
         manager=is_manager(secret,cid)
         require(not manager or action!='bid','owner_bid',403)
         if engine and engine.ready():
+            if manager and action in ('join','maxBid'):
+                from scm_exercise import find
+                require(type(data.get('lot')) is str,'invalid',400)
+                with engine.db.tx() as tx:
+                    require(find(engine.db,tx,data['lot']),'owner_bid',403)
             result=engine.handle(cid,data)
             result['manager']=manager
             if action=='view' and data.get('desk') is True and not os.environ.get('SCM_AUCTION_OWNER_REF'):

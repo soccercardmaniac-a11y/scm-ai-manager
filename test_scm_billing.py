@@ -1,0 +1,89 @@
+"""End-to-end join against a simulated Sapo storefront and separate order API."""
+import unittest
+from unittest.mock import patch
+from urllib.parse import parse_qs
+import httpx
+import scm_checkout as pay
+from scm_billing import province
+from scm_identity import Stop
+from scm_public import sweep
+import test_scm_public as public
+from test_scm_desk import OWNER,cmd
+
+class Billing(unittest.TestCase):
+    def setUp(self):
+        self.s=public.Public()
+        self.s.setUp()
+        self.addCleanup(self.s.doCleanups)
+        self.addCleanup(self.s.tearDown)
+        self.lot=public.mutate(self.s.engine,OWNER,self.s.day_request('public'))['id']
+        self.code=self.s.engine.handle(OWNER,cmd('join',lot=self.lot,method='qr',amount=20000))['ticket']['code']
+        self.request={'op':'directQR','code':self.code}
+        self.addCleanup(pay.cache.pop,self.code,None)
+        self.posts=[]
+        self.contact={'email':'buyer@example.org','billingName':'Test','savedBilling':{'province':'Thành phố Hà Nội'}}
+        self.enterContext(patch.object(pay,'contact',return_value=self.contact))
+        self.enterContext(patch.object(pay,'previous_billing',return_value=None))
+        self.shop=httpx.Client(base_url=pay.HOST,transport=httpx.MockTransport(self.route))
+        self.enterContext(patch.object(pay.httpx,'Client',return_value=self.shop))
+        self.order=self.s.make_order(self.code)[2]
+        self.order.update(financial_status='pending',paid_on=None)
+        self.s.api.orders=[self.order]
+        self.s.api.payment=[]
+        self.s.t+=2
+
+    def route(self,r):
+        if r.url.path=='/checkout':
+            if r.method=='GET':
+                return httpx.Response(200,text="""<form method="post"><input type="hidden" name="_method" value="patch">
+                  <input name="email"><input name="billingName"><input name="note">
+                  <select name="billingProvince"></select><input name="billingAddress">
+                  <input name="paymentMethod" value="7665769"></form>""")
+            self.posts.append(parse_qs(r.content.decode()))
+            return httpx.Response(302,headers={'Location':'/checkout/thankyou/sample'})
+        if r.url.path.endswith('/sample'):return httpx.Response(200,text='<div>Payment</div>')
+        return httpx.Response(200,json=dict(item_count=1,note=self.code,total_price=20000,
+            items=[dict(variant_id=pay.VARIANT,quantity=1,requires_shipping=False)]))
+
+    def test_billing_province_once_and_restart(self):
+        self.assertEqual(province({'province':'TP. Hồ Chí Minh'}),'2')
+        self.assertIsNone(province({'province_code':'20'}))
+        first=self.s.engine.handle(OWNER,self.request)
+        self.assertTrue(first['receiptPage'].endswith('/sample'))
+        self.assertEqual(self.posts[0]['billingProvince'],['1'])
+        self.assertNotIn('billingAddress',self.posts[0])
+        self.assertNotIn('shippingMethod',self.posts[0])
+        self.assertEqual(self.posts[0]['note'],[self.code])
+        pay.cache.clear()
+        self.s.reopen()
+        self.assertRaises(Stop,self.s.engine.handle,'22',self.request)
+        self.assertEqual(self.s.engine.handle(OWNER,self.request),first)
+        self.assertEqual(len(self.posts),1)
+        self.assertFalse(self.s.db.snapshot(OWNER)['lots'][0]['held'])
+        self.s.t+=301
+        sweep(self.s.engine)
+        with self.s.db.tx() as tx:self.assertIsNone(tx.one('SELECT 1 FROM scma_qr_view'))
+        self.assertRaises(Stop,self.s.engine.handle,OWNER,self.request)
+
+    def test_missing_province_before_cart(self):
+        self.contact['savedBilling']={}
+        for _ in range(2):
+            self.assertEqual(self.s.engine.handle(OWNER,self.request)['provinces']['1'],'Hà Nội')
+        self.assertFalse(self.posts)
+        self.assertFalse(self.s.api.writes)
+        self.assertRaises(Stop,self.s.engine.handle,OWNER,dict(self.request,province='999'))
+        self.s.engine.handle(OWNER,dict(self.request,province='17'))
+        self.assertEqual(self.posts[0]['billingProvince'],['17'])
+
+    def test_unverified_order_never_exposed_or_posted_twice(self):
+        self.order['customer']={'id':'22'}
+        for _ in range(2):
+            self.assertRaises(Stop,self.s.engine.handle,OWNER,self.request)
+        self.assertEqual(len(self.posts),1)
+        self.assertFalse(self.s.db.snapshot(OWNER)['lots'][0]['held'])
+
+    def test_timeout_rechecks_only_original_order(self):
+        with patch.object(pay,'verified_order',side_effect=httpx.ReadTimeout('pending')):
+            self.assertRaises(Stop,self.s.engine.handle,OWNER,self.request)
+        self.assertTrue(self.s.engine.handle(OWNER,self.request)['receiptPage'])
+        self.assertEqual(len(self.posts),1)

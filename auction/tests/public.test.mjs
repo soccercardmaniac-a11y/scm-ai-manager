@@ -15,6 +15,7 @@ class El{
  get firstElementChild(){return this.children[0]}
  get lastElementChild(){return this.children.at(-1)}
  cloneNode(){return new El(this.tag)}
+ replaceWith(newElement){this.textContent=newElement.textContent}
  addEventListener(k,f){this['on'+k]=f}
  click(){return this.onclick()}
  remove(){}
@@ -24,7 +25,7 @@ class El{
  querySelector(s){return this.all().find(e=>e.tag===s||'.'+e.className===s||s==='[data-until]'&&e.dataset.until||s==='[data-payment]'&&e.dataset.payment)}
 }
 test('Public deposit, same manager identity, existing cart preserved, receipt and return',async()=>{
- const el=Object.fromEntries(['scm-live','sl-wallet','sl-lots','sl-modal','sl-demo','sl-body','sl-dialog-title','sl-error','sl-notice','sl-proof'].map(s=>[s,new El(s)]));
+ const el=Object.fromEntries(['scm-live','sl-wallet','sl-lots','sl-modal','sl-demo','sl-body','sl-dialog-title','sl-error','sl-notice','sl-proof','sl-count','sl-settle'].map(s=>[s,new El(s)]));
  el['sl-proof'].content={textContent:'11.unused'};
  const root=el['scm-live'],lots=el['sl-lots'],wallet=el['sl-wallet'],body=el['sl-body'];
  root.append(lots,wallet,new El('.sl-rules'),new El('[data-sl="refresh"]'),new El('[data-sl="close"]'));

@@ -75,26 +75,16 @@ def allowed(practice,cid):
 
 def bid(db,tx,cid,req,t,lot,practice):
     require(allowed(practice,cid),'forbidden',403)
+    if practice['deposit']:
+        return db.paid_bid(tx,cid,req,t,lot,practice)
     require(db.live and req['op']=='practiceBid' and lot['status']=='open'
             and lot['start']<=t<lot['stop'],'closed')
     expected=lot['price']+STEP
     key=lot['id']
     require(type(req.get('price')) is int and type(req.get('version')) is int and
             req['price']==expected and req['version']==lot['bids'] and practice['leader']!=cid,'price')
-    if practice['deposit']:
-        held=tx.one("SELECT 1 FROM scma_hold WHERE cid=? AND lot=? AND status='held'",cid,key)
-        if not held:
-            require(t<lot['stop']-15,'closed')
-            if req.get('method')=='qr':return db.ticket(tx,cid,lot,'deposit',t)
-            require(req.get('method')=='wallet','invalid')
-            require(not tx.one('SELECT 1 FROM scma_intent WHERE cid=? AND lot=?',cid,key),'pending')
-            db.hold(tx,key,cid,t,'wallet')
-        else:require(req.get('method')=='held','duplicate')
-        tx.do('INSERT INTO scma_bid VALUES(?,?,?,?,?)',key,lot['bids']+1,cid,expected,t)
-        tx.do('UPDATE scma_exercise SET leader=? WHERE lot=?',cid,key)
-    else:
-        require(req.get('method')=='free','invalid')
-        tx.do('INSERT INTO scma_free_bid VALUES(?,?,?,?,?)',key,lot['bids']+1,cid,expected,t)
+    require(req.get('method')=='free','invalid')
+    tx.do('INSERT INTO scma_free_bid VALUES(?,?,?,?,?)',key,lot['bids']+1,cid,expected,t)
     tx.do('UPDATE scma_lot SET price=?,bids=bids+1 WHERE id=?',expected,key)
 
 def people(tx,lot):
@@ -112,4 +102,7 @@ def attach(db,tx,out,cid):
         result['leader']=info['leader']
         result.update(practice=True,throughDay=bool(info['through_day']),status='finished',end=result.pop('stop'),
                       highest=bool(result.pop('leader')==cid and cid))
+        if result['deposit']:
+            import scm_proxy
+            scm_proxy.decorate(tx,result,cid,result,info)
         out['lots'].append(result)

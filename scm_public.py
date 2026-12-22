@@ -54,7 +54,7 @@ def leases(tx,t):
     rows=tx.rows("""SELECT a.code FROM scma_checkout a JOIN scma_intent i ON i.code=a.code
              JOIN scma_lot l ON l.id=i.lot WHERE i.status='created' AND i.expires>?
              AND NOT EXISTS(SELECT 1 FROM scma_inline x WHERE x.code=a.code
-                 AND x.stage IN ('profile','provider_form','amount','note','qr_image'))
+                 AND x.stage IN ('profile','provider_form','province','amount','note','qr_image'))
              AND l.status='open' AND l.stop>?""",t,t)
     return {r['code'] for r in rows}
 
@@ -98,6 +98,8 @@ def sweep(engine):
     db,api=engine.db,engine.provider
     with LOCK:
         with db.tx() as tx:
+            tx.do("""DELETE FROM scma_qr_view WHERE code IN
+                  (SELECT code FROM scma_intent WHERE expires<=? OR status NOT IN ('created','waiting'))""",db.now())
             reserved={r['code'] for r in tx.rows("SELECT code FROM scma_checkout")}
             if not reserved:return
             active=leases(tx,db.now()) if db.live else set()

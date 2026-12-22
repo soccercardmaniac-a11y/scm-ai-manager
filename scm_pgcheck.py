@@ -89,7 +89,7 @@ def check(path):
         conn.execute("SET LOCAL statement_timeout TO '4s'")
         tx = Tx(conn, True)
         names = re.findall(r'CREATE TABLE IF NOT EXISTS (scma_\w+)\(', SCHEMA)
-        require(len(names) == 9, 'schema')
+        require(len(names) == 10, 'schema')
         for statement in SCHEMA.split(';'):
             if statement.strip():
                 tx.do(statement.replace('CREATE TABLE IF NOT EXISTS', 'CREATE TEMP TABLE'))

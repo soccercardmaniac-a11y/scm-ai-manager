@@ -2,18 +2,22 @@
 import time
 import threading
 import base64
+import json
 import re
 from html.parser import HTMLParser
 from urllib.parse import urljoin,urlsplit
 import httpx
 from scm_identity import HOST,require,Stop
-from scm_evidence import canonical_id,vnd,HOLD,verdict,order_note
+from scm_evidence import canonical_id,vnd,HOLD,verdict,order_note,instant
+from scm_billing import PROVINCES,province,previous_billing
 from scm_bank import GATEWAY,METHOD,norm
 from scm_public import checkout,PRIVATE
 from scm_qr_trial import VARIANT
 
 SCHEMA="""CREATE TABLE IF NOT EXISTS scma_inline(
   code TEXT PRIMARY KEY REFERENCES scma_intent(code), stage TEXT NOT NULL)"""
+VIEW_SCHEMA="""CREATE TABLE IF NOT EXISTS scma_qr_view(
+  code TEXT PRIMARY KEY REFERENCES scma_intent(code), payload TEXT NOT NULL, verified INTEGER NOT NULL)"""
 cache={}
 cache_lock=threading.Lock()
 
@@ -139,7 +143,7 @@ def contact(provider,cid):
     with provider.client() as c:
         obj=provider.read(c,'customers/'+cid+'.json')['customer']
     require(canonical_id(obj.get('id'))==cid,'account')
-    addr=obj.get('default_address') or {}
+    addr=obj.get('default_address') or next((a for a in (obj.get('addresses') or []) if a.get('default')), {})
     phone=str(obj.get('phone') or addr.get('phone') or '').strip()
     name=' '.join(str(obj.get(k) or '').strip() for k in ('last_name','first_name')).strip()
     email=str(obj.get('email') or '').strip()
@@ -173,15 +177,21 @@ def form_fields(c,customer,code,report):
     if 'billingPhone' in fields and 'billingPhoneRegion' in form.controls:
         fields['billingPhoneRegion']=form.region or 'VN'
     saved=customer.get('savedBilling') or {}
-    # No delivery selection or shipping address. If the shop mandates
-    # billing data, use only that customer's existing Sapo billing profile.
+    # This selector is hydrated by Sapo's client. It is server-required even
+    # when the raw form has no options and no "required" attribute.
     report['store_qr_form']=form_summary(form,page)
-    for name,key in (('billingAddress','address1'),('billingProvince','province_id'),('billingDistrict','district_id'),('billingWard','ward_id')):
+    area=customer.get('billingProvince') or province(saved)
+    if 'billingProvince' in form.controls:
+        require(area in PROVINCES,'province')
+        fields['billingProvince']=area
+    for name,key in (('billingAddress','address1'),('billingDistrict','district_id'),('billingWard','ward_id')):
         if name not in form.required:continue
         value=saved.get(key)
         require(value and (key=='address1' or canonical_id(value)),'profile')
         fields[name]=str(value)
     fields.update(paymentMethod=METHOD,note=code)
+    report['store_qr_billing']=dict(province='billingProvince' in fields,
+                                    phone='billingPhone' in fields,shipping=False)
     require(not form.has_override or form.override,'provider_form')
     if form.override:fields['_method']=form.override
     report['store_method']=form.override or 'POST'
@@ -199,23 +209,39 @@ def official_page(c,r):
         return load_page(c,loc)
     return r
 
-def verified_order(provider,q,db):
+def verified_order(provider,q,db,report=None):
     # Verify independently before displaying a QR. Receiving a code, visiting
     # a success URL or submitting a form never credits the wallet.
     with provider.client() as c:
-        for wait in (0,1,2):
-            if wait:time.sleep(wait)
-            ids=[canonical_id(o.get('id')) for o in provider._find_orders(c,100,1,'id,note')
-                 if order_note(o)==q['code']]
+        ids=set()
+        if q.get('oid'):ids.add(q['oid'])
+        for wait in (0,.75,1.5):
             if ids:break
-        require(len(ids)==1 and ids[0],'pending')
-        oid=ids[0]
+            if wait:time.sleep(wait)
+            recent=provider.read(c,'orders.json',limit=30,page=1)['orders']
+            candidates=[]
+            for o in recent:
+                oid=canonical_id(o.get('id'))
+                if not oid:continue
+                if order_note(o)==q['code']:ids.add(oid)
+                elif not order_note(o) and vnd(o.get('total_price'))==HOLD and (
+                        q['created']<=instant(o.get('created_on'))<q['expires']):
+                    candidates.append(oid)
+            if not ids:
+                for oid in candidates[:5]:
+                    if order_note(provider.read(c,'orders/'+oid+'.json')['order'])==q['code']:ids.add(oid)
+        if report is not None:report['store_qr_matches']=len(ids)
+        require(len(ids)<=1,'review')
+        require(ids,'pending')
+        oid=next(iter(ids))
         o=provider.read(c,'orders/'+oid+'.json')['order']
         rows=provider.read(c,'orders/'+oid+'/transactions.json')['transactions']
-        require(canonical_id(o.get('id'))==oid and o.get('financial_status')=='pending'
-                and norm(o.get('gateway'))==norm(GATEWAY) and
-                (not o.get('payment_method_id') or str(o['payment_method_id'])==METHOD)
-                and verdict(q,o,rows,provider.gateway,db.now())=='waiting','review')
+        checks=dict(order=canonical_id(o.get('id'))==oid,pending=o.get('financial_status')=='pending',
+                    gateway=norm(o.get('gateway'))==norm(GATEWAY),
+                    method=not o.get('payment_method_id') or str(o['payment_method_id'])==METHOD,
+                    verified=verdict(q,o,rows,provider.gateway,db.now())=='waiting')
+        if report is not None:report['store_qr_checks']=checks
+        require(all(checks.values()),'review')
         return oid
 
 def payment_image(page):
@@ -230,10 +256,27 @@ def payment_image(page):
                 candidates.add(src)
     return next(iter(candidates)) if len(candidates)==1 else None
 
-def transaction(engine,cid,code):
+def finalize(engine,q,result):
+    db=engine.db
+    code=q['code']
+    oid=verified_order(engine.provider,q,db,engine.info)
+    with db.tx() as tx:
+        require(db.now()<q['expires'] and tx.do("""UPDATE scma_intent SET oid=?,status='waiting'
+             WHERE code=? AND status IN ('created','waiting') AND (oid IS NULL OR oid=?)
+             AND lot IN (SELECT id FROM scma_lot WHERE status='open' AND stop>?)""",
+             oid,code,oid,db.now()).rowcount==1,'expired')
+        tx.do("UPDATE scma_qr_view SET verified=1 WHERE code=?",code)
+        stage='image' if 'image' in result else 'receipt'
+        tx.do("UPDATE scma_inline SET stage=? WHERE code=?",stage,code)
+    engine.info['store_qr_stage']=stage
+    with cache_lock:cache[code]=result
+    return result
+
+def transaction(engine,cid,code,choice=None):
     from scm_desk import ready
     db,api,report=engine.db,engine.provider,engine.info
     require(ready(engine) and db.desk and type(code) is str and re.fullmatch('SCMA[A-F0-9]{24}',code),'invalid')
+    require(choice is None or type(choice) is str and choice in PROVINCES,'invalid')
     with db.tx() as tx:
         q=tx.one("""SELECT i.* FROM scma_intent i JOIN scma_lot l ON i.lot=l.id
             WHERE i.cid=? AND i.code=? AND i.kind='deposit' AND i.amount=? AND i.variant=?
@@ -245,18 +288,42 @@ def transaction(engine,cid,code):
                 if cache[old]['expires']<=db.now():cache.pop(old)
             if code in cache:return cache[code]
         old=tx.one('SELECT stage FROM scma_inline WHERE code=?',code)
-        if old:raise Stop(old['stage'] if old['stage'] in ('profile','provider_form','review','qr_image') else 'pending')
-        require(q['status']=='created' and not q['oid'] and q['expires']>db.now()+12 and
-                not tx.one('SELECT 1 FROM scma_checkout WHERE code=?',code),'pending')
-        tx.do("INSERT INTO scma_inline VALUES(?,'starting')",code)
+        saved=tx.one("SELECT * FROM scma_qr_view WHERE code=?",code)
+        def select_area():
+            return dict(verified=True,code=code,amount=HOLD,expires=q['expires'],provinces=PROVINCES)
+        if saved:
+            result=json.loads(saved['payload'])
+            if saved['verified'] and q['oid']:return result
+            require(old and old['stage']!='review','review')
+        else:
+            if old and old['stage']=='province' and choice is None:return select_area()
+            if old and old['stage']!='province':
+                raise Stop(old['stage'] if old['stage'] in ('profile','provider_form','review','qr_image') else 'pending')
+            require(q['status']=='created' and not q['oid'] and q['expires']>db.now()+12 and
+                    not tx.one('SELECT 1 FROM scma_checkout WHERE code=?',code),'pending')
+            if old:
+                tx.do("UPDATE scma_inline SET stage='starting' WHERE code=?",code)
+            else:tx.do("INSERT INTO scma_inline VALUES(?,'starting')",code)
     stage='starting'
+    rejected_form=False
     def mark(value):
         nonlocal stage
         stage=value
         report['store_qr_stage']=value
         with db.tx() as tx:tx.do("UPDATE scma_inline SET stage=? WHERE code=?",value,code)
     try:
+        if saved:
+            stage='verifying'
+            return finalize(engine,q,result)
         owner=contact(api,cid)
+        area=choice or province(owner.get('savedBilling'))
+        if not area and owner.get('savedBilling') is not None:
+            try:area=previous_billing(db,api,cid)
+            except (httpx.HTTPError,TypeError,ValueError,KeyError):pass
+            if not area:
+                mark('province')
+                return select_area()
+        if area:owner['billingProvince']=area
         checkout(engine,cid,code,direct=True)
         mark('cart')
         with httpx.Client(base_url=HOST,follow_redirects=False,trust_env=False,timeout=8) as c:
@@ -269,28 +336,34 @@ def transaction(engine,cid,code):
             reply=c.post(target,data=fields,headers={'Origin':HOST,'Referer':referer})
             report['store_qr_response']=reply.status_code
             page=official_page(c,reply)
-            report['store_qr_page']=('thanks' if 'thankyou' in page.url.path else
-                                     'form' if 'name="paymentMethod"' in page.text else 'payment')
-            if report['store_qr_page']=='form':
-                report['store_qr_validation']=validation_errors(page.text)
-                raise Stop('provider_form')
+            is_receipt=bool(re.fullmatch(r'/checkout/(?:[^/]+/)?thankyou(?:/[^/]*)?/?',page.url.path,re.I))
+            kind='thanks' if is_receipt else 'form' if 'name="paymentMethod"' in page.text else 'payment'
+            report['store_qr_page']=kind
+            if kind=='form':
+                errors=validation_errors(page.text)
+                report['store_qr_validation']=errors
+                rejected_form=bool(errors)
+                if errors==['province']:
+                    mark('province')
+                    from scm_public import sweep
+                    sweep(engine)
+                    return select_area()
+                raise Stop('provider_form' if rejected_form else 'pending')
             mark('verifying')
-            oid=verified_order(api,q,db)
             result=dict(verified=True,code=code,amount=HOLD,expires=q['expires'])
             image=payment_image(page)
             if image:result['image']=image
-            elif str(page.url).startswith(HOST+'/checkout/thankyou/') and not page.url.fragment:
+            elif is_receipt and str(page.url).startswith(HOST+'/checkout/') and not page.url.fragment:
                 result['receiptPage']=str(page.url)
             else:raise Stop('qr_image')
+            # Persist only the official checkout response, scoped to this
+            # customer's one active intent. Never repeat POST after a timeout.
             with db.tx() as tx:
-                require(db.now()<q['expires'] and tx.do("""UPDATE scma_intent SET oid=?,status='waiting'
-                    WHERE code=? AND status IN ('created','waiting') AND (oid IS NULL OR oid=?)""",
-                    oid,code,oid).rowcount==1,'expired')
-            with cache_lock:cache[code]=result
-            mark('image' if image else 'receipt')
-            return result
+                tx.do("INSERT INTO scma_qr_view VALUES(?,?,0)",code,json.dumps(result))
+            return finalize(engine,q,result)
     except Exception as exc:
         err=exc.reason if isinstance(exc,Stop) else 'pending' if stage in ('submitting','verifying') else 'provider_form'
+        if stage=='submitting' and err=='provider_form' and not rejected_form:err='pending'
         report['store_qr_error_at']=stage
         mark(err)
         raise Stop(err) from None
