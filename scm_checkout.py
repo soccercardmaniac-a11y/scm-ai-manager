@@ -21,6 +21,67 @@ VIEW_SCHEMA="""CREATE TABLE IF NOT EXISTS scma_qr_view(
 cache={}
 cache_lock=threading.Lock()
 
+def inspect_checkout(engine):
+    """Collect the public client contract only, never customer or checkout data."""
+    if time.time()>1797948000:return
+    diag=engine.info['store_form_diagnostic']={}
+    try:
+        js=httpx.get(HOST+'/dist/js/checkout.min.js',trust_env=False,timeout=8).raise_for_status().text
+        for name in ('handleCheckoutSubmit','sendCheckoutForm','startPollingCheckoutStatus','submitForm','serializeForm'):
+            match=re.search(name+r'\s*[:=]\s*function',js)
+            if match:
+                parts=js[match.start():match.start()+1800]
+                diag[name]=re.findall(r'[\w$./-]{1,48}|[!?:=]+',parts)[:290]
+    except Exception as e:diag['error']=type(e).__name__
+    try:
+        for _ in range(24):
+            if engine.db and engine.db.desk:break
+            time.sleep(1)
+        with engine.db.tx() as tx:
+            prev=tx.one("SELECT oid,cid FROM scma_qr_test WHERE status='verified' AND oid IS NOT NULL LIMIT 1")
+        if not prev or not canonical_id(prev['oid']):return
+        with engine.provider.client() as c:
+            obj=engine.provider.read(c,'orders/'+str(prev['oid'])+'.json')['order']
+        if (canonical_id(obj.get('customer_id') or (obj.get('customer') or {}).get('id'))!=prev['cid']
+            or canonical_id(obj.get('id'))!=str(prev['oid'])):return
+        diag['confirmedFields']=[k for k in ('billing_address','shipping_address','checkout_url',
+            'checkout_id','checkout_token','order_status_url','payment_url','thank_you_url',
+            'confirmation_url','payment_method_id','gateway','gateway_name','reference') if obj.get(k)]
+        diag['billingFields']=[k for k in ('address1','district','district_id','ward','ward_id',
+            'province','province_id','city','phone','zip','country_id') if (obj.get('billing_address') or {}).get(k)]
+        diag['coverage']=True
+        with engine.db.tx() as tx:
+            attempt=tx.one("""SELECT i.created,i.code,i.oid FROM scma_intent i JOIN scma_inline s ON i.code=s.code
+                WHERE i.cid=? AND i.kind='deposit' ORDER BY i.created DESC LIMIT 1""",prev['cid'])
+        if attempt:
+            from scm_order_recovery import no_matching_order
+            with engine.provider.client() as c:
+                orders=engine.provider.read(c,'orders.json',limit=100,page=1)['orders']
+            diag['no_order']=not attempt['oid'] and no_matching_order(orders,attempt)
+    except Exception as e:diag['preflight']=type(e).__name__
+
+def checkout_signals(page,fields):
+    # Fixed categories only. Neither customer values nor checkout IDs go to diagnostics.
+    from html import unescape
+    from scm_billing import key
+    s=unescape(page.text)
+    parsed=PaymentForm()
+    parsed.feed(s)
+    alerts=[]
+    for m in re.finditer(r'<(?:p|div|span|li)\b[^>]*class=["\x27][^"\x27]*(?:error|alert|notice|warning|invalid|danger)[^"\x27]*["\x27][^>]*>(.{1,350}?)</(?:p|div|span|li)>',s,re.I|re.S):
+        phrase=key(re.sub('<[^>]*>',' ',m[1]))
+        if phrase:
+            alerts.append([word for word in ('vuilong','nhap','chonthanh','sodienthoai','email','diachi','phuong','xa','tinh','quan','thanhpho','hoten','van chuyen','hinhthuc','thanhtoan','hople','chuaco','sanpham','soluong','khongthe','giohang','tonkho','ton tai','hethan','donhang','kiemtra','dathang','khongdu','thongtin','loi','hethong','thulai','thu lai','giamgia','quanhieu','nhieulan','dangnhap','xacminh','captcha','xacthuc') if word.replace(' ','') in phrase])
+    known=('billingAddress','billingProvince','billingDistrict','billingWard','billingCountry','billingPhone',
+           'billingPhoneRegion','billingName','email','note','paymentMethod','shippingMethod','billingCity',
+           'acceptsMarketing','_method','reductionCode','billingAddressId','submit','billingZip','country')
+    return dict(controls=[x for x in known if x in parsed.controls],unknown=len(set(parsed.controls)-set(known)),
+                reflected=[k for k in known if fields.get(k) and ('value="'+fields[k]+'"') in s],
+                alerts=alerts[:8],csrf=bool(parsed.csrf),images=len(parsed.images),
+                scripts=[tag for tag in ('thankyou','startPollingCheckoutStatus(','processing','orderId',
+                         'captcha','X-Next-Redirect','window.location','location.href','redirectUrl','validation-summary-errors',
+                         'field--error','alert--danger','notice--error','isProcessing','invalid-feedback','data-valmsg-for') if tag in s])
+
 def private_ticket(engine,cid,data):
     """A single owner-initiated, non-public payment intent. Never start on deploy."""
     from scm_desk import ready
@@ -210,11 +271,12 @@ def submit_checkout(c,target,fields,referer,csrf=None):
     if csrf:headers['X-CSRF-Token']=csrf
     return c.post(target,data=fields,headers=headers)
 
-def follow_checkout(c,link,base):
+def follow_checkout(c,link,base,initial=None):
     for _ in range(6):
         target=urljoin(base,link)
         require(target.startswith(HOST+'/checkout/'),'provider_form')
-        page=load_page(c,target)
+        page=initial if initial is not None else load_page(c,target)
+        initial=None
         if page.headers.get('X-Next-Redirect'):
             link=page.headers['X-Next-Redirect']
             base=str(page.url)
@@ -227,7 +289,15 @@ def follow_checkout(c,link,base):
         status=urljoin(str(page.url),poll.group(1)) if poll else str(page.url)
         require(status.startswith(HOST+'/checkout/'),'provider_form')
         rsp=c.get(status,headers={'X-Requested-With':'FetchApiRequest'})
-        link=rsp.headers.get('X-Next-Redirect') or rsp.headers.get('location') or str(page.url)
+        link=rsp.headers.get('X-Next-Redirect') or rsp.headers.get('location')
+        if not link:
+            rsp.raise_for_status()
+            if 'thankyou' in rsp.url.path.lower():return rsp
+            if 'json' in rsp.headers.get('content-type',''):
+                obj=rsp.json()
+                if isinstance(obj,dict):
+                    link=next((obj[k] for k in ('redirectUrl','redirect_url','redirect','returnUrl') if isinstance(obj.get(k),str)),None)
+        link=link or str(page.url)
         base=status
     return page
 
@@ -244,6 +314,8 @@ def official_page(c,r):
                   if isinstance(obj.get(k),str)),None)
         require(loc and urljoin(HOST,loc).startswith(HOST+'/checkout/'),'provider_form')
         return follow_checkout(c,loc,str(r.url))
+    if re.search(r"""startPollingCheckoutStatus\(\s*["']""",r.text) or 'processing' in r.url.path.lower():
+        return follow_checkout(c,str(r.url),str(r.url),initial=r)
     return r
 
 def verified_order(provider,q,db,report=None):
@@ -383,7 +455,14 @@ def transaction(engine,cid,code,choice=None):
             report['store_qr_response']=reply.status_code
             report['store_qr_format']=reply.headers.get('content-type','').split(';')[0][:40]
             report['store_qr_redirect']=bool(reply.headers.get('location') or reply.headers.get('X-Next-Redirect'))
+            if not report['store_qr_redirect'] and reply.status_code==200:
+                report['store_qr_signals']=checkout_signals(reply,request[1])
             page=official_page(c,reply)
+            if ('name="paymentMethod"' in page.text and 'thankyou' not in page.url.path.lower()
+                and not validation_errors(page.text) and page.url.path.startswith('/checkout/')
+                and 'captcha' not in page.text.lower() and not payment_image(page)):
+                # GET the same session, never submit the order another time.
+                page=official_page(c,load_page(c,str(page.url)))
             report['store_qr_result']=dict(
                 segments=len(page.url.path.split('/'))-1,
                 checkout=page.url.path.startswith('/checkout/'),
@@ -394,9 +473,12 @@ def transaction(engine,cid,code,choice=None):
             is_receipt=bool(re.fullmatch(r'/checkout/(?:[^/]+/)?thankyou(?:/[^/]*)?/?',page.url.path,re.I))
             kind='thanks' if is_receipt else 'form' if 'name="paymentMethod"' in page.text else 'payment'
             report['store_qr_page']=kind
-            if kind=='form':
+            if kind=='form' and not payment_image(page):
                 errors=validation_errors(page.text)
                 report['store_qr_validation']=errors
+                if not errors:
+                    verified_order(api,q,db,report)
+                    raise Stop('qr_image')
                 rejected_form=bool(errors)
                 if errors==['province']:
                     mark('province')

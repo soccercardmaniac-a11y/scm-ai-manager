@@ -91,6 +91,36 @@ class Billing(unittest.TestCase):
         self.assertTrue(self.s.engine.handle(OWNER,self.request)['receiptPage'])
         self.assertEqual(len(self.posts),1)
 
+    def test_inline_processing_status_reads_only(self):
+        calls=[]
+        def route(r):
+            calls.append((r.method,r.url.path))
+            if r.url.path.endswith('status'):
+                return httpx.Response(200,json={'redirectUrl':'/checkout/thankyou/done'})
+            return httpx.Response(200,text='Order received')
+        client=type(self.shop)(base_url=pay.HOST,transport=httpx.MockTransport(route))
+        self.addCleanup(client.close)
+        response=httpx.Response(200,request=httpx.Request('POST',pay.HOST+'/checkout/one'),
+          text="""<script>startPollingCheckoutStatus('/checkout/one/status')</script>""")
+        with patch.object(pay.time,'sleep'):
+            page=pay.official_page(client,response)
+        self.assertEqual(page.url.path,'/checkout/thankyou/done')
+        self.assertEqual(calls,[('GET','/checkout/one/status'),('GET','/checkout/thankyou/done')])
+        with patch.object(pay.time,'sleep'),self.assertRaises(Stop):
+            pay.official_page(client,httpx.Response(200,request=response.request,
+                text="""<script>startPollingCheckoutStatus('https://example.org/checkout/one')</script>"""))
+        self.assertEqual(len(calls),2)
+
+    def test_diagnostics_do_not_include_contact_or_session(self):
+        r=httpx.Response(200,text="""<input name="billingPhone" value="0912345678">
+            <div class="alert alert--danger"><span>Vui lòng nhập phường xã</span></div>
+            <input name="email" value="not-logged@example.org"><p>session-123</p>""")
+        result=pay.checkout_signals(r,{'billingPhone':'0912345678'})
+        self.assertEqual(result['reflected'],['billingPhone'])
+        self.assertIn('phuong',result['alerts'][0])
+        for secret in ('0912345678','example.org','session-123'):
+            self.assertNotIn(secret,str(result))
+
     def test_rejected_post_only_released_after_complete_no_order_check(self):
         from scm_order_recovery import release_empty_requests
         from test_scm_ledger import iso
