@@ -65,9 +65,15 @@ Quay lại mục **Thanh toán** để xem kết quả. Máy chủ tìm đơn th
 
 Nếu danh sách đơn chưa có ghi chú, máy chủ tìm trong các đơn web đã thanh toán và đọc chi tiết để ghép đúng mã. Sau khi hết hạn và ẩn sản phẩm, máy chủ tiếp tục tìm đơn thử bị bỏ sót trong 30 phút. Chỉ đơn được tạo và thanh toán trong 5 phút ban đầu mới có thể được xác nhận. Việc kiểm tra lại không gia hạn thanh toán, không tạo đơn và không thay đổi số dư.
 
+### Phiên thử cọc công khai
+
+Tài khoản quản lý vào **Thanh toán → Mở phiên thử công khai**. Chỉ có thể mở một lần trong 30 phút. Phiên này tách khỏi các thẻ đang lưu nháp. Khách và chủ cửa hàng đều có thể kích hoạt ví và chọn **Thử cọc 20.000₫**. Mỗi tài khoản cọc một lần, bằng ví hoặc QR Sapo. Trong phiên thử, hệ thống chặn trả giá, không chọn người thắng và không phát sinh nghĩa vụ mua thẻ.
+
+Khi hết giờ hoặc quản lý hủy phiên, máy chủ hoàn toàn bộ cọc đã xác nhận về ví SCM. Người tham gia có thể yêu cầu rút tiền. Biên nhận đến sau khi đóng phiên mà ghi nhận đã trả đúng hạn được đối chiếu và hoàn ngay khi phát hiện. Giao dịch sai, trùng hoặc trả quá hạn cần kiểm tra trong **Thanh toán**. Đơn kiểm tra riêng của chủ cửa hàng trước đây không được ghi thành tiền cọc của phiên công khai.
+
 ### Trước khi nhận cọc của khách
 
-1. Xác nhận đúng biến thể `SCM-AUCTION-HOLD-20000` giá 20.000đ. Loại khỏi mã giảm giá, phí vận chuyển và nhóm bán thông thường. Bản chuẩn bị có tồn kho 0 và chưa xuất bản. Không mở nếu khách có thể tự mua ngoài phiên mà không được cảnh báo.
+1. Xác nhận đúng biến thể `SCM-AUCTION-HOLD-20000` giá 20.000đ. Loại khỏi mã giảm giá, phí vận chuyển và nhóm bán thông thường. Trên SCM, sản phẩm mặc định ẩn, tồn kho 0. Chỉ khi người tham gia có yêu cầu hợp lệ bấm đến bước thanh toán, máy chủ mới tạm hiển thị sản phẩm cọc. Sản phẩm có thể xuất hiện trên cửa hàng trong lúc đó. Khi hết yêu cầu, máy chủ ẩn sản phẩm và đưa tồn kho về 0. Đơn mua trực tiếp không có mã hợp lệ không được ghi có. Kiểm tra riêng các đơn như vậy trên Sapo.
 2. Kiểm tra trên môi trường kiểm thử được phép. Giỏ phải trống và chỉ được chứa đúng một biến thể. Ghi chú đơn phải giữ nguyên mã yêu cầu do máy chủ tạo. Nếu giỏ hoặc ghi chú không khớp, dừng trước thanh toán. Không tự động xóa giỏ khách.
 3. Đối chiếu mã khách, mã phiên qua yêu cầu đã lưu, SKU, biến thể, số tiền, kênh web, trạng thái đã trả và giao dịch thu tiền thành công bằng QR. Chỉ dùng giá trị `SCM_QR_GATEWAY` đã xác nhận từ Sapo và `SCM_HOLD_VARIANT` của SCM. Kiểm tra kênh thanh toán tự động có phân biệt được với xác nhận thủ công trước khi bật. Không tin ảnh chụp hoặc tín hiệu từ trình duyệt.
 4. Giao dịch QR chỉ giữ cọc. Khách xem lại mức mới rồi mới quyết định trả giá. Hết 5 phút, sai số tiền, trùng đơn hoặc sai người đều cần đối soát. Việc hết hạn trên trang đấu giá không hủy mã của ngân hàng. Đối soát riêng các khoản đến muộn, đảo giao dịch và hoàn ngân hàng sau khi đã ghi cọc. Việc quét đơn đang chờ giới hạn 500 đơn gần nhất, không thay thế đối soát cuối ngày.

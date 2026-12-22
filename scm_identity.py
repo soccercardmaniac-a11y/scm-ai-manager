@@ -145,7 +145,7 @@ def install(mcp,key,secret,info,engine):
     def handle(data):
         action=data.get('op')
         if action=='challenge':return challenge(time.time())
-        require(type(action) is str and action in ('view','open','bid','withdraw','revoke','pay'),'invalid',400)
+        require(type(action) is str and action in ('view','open','bid','withdraw','revoke','pay','holdTest','checkout'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
             return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))
@@ -157,10 +157,9 @@ def install(mcp,key,secret,info,engine):
         require(not manager or action!='bid','owner_bid',403)
         if engine and engine.ready():
             result=engine.handle(cid,data)
-            if action=='view':
-                result['manager']=manager
-                if data.get('desk') is True and not os.environ.get('SCM_AUCTION_OWNER_REF'):
-                    result['accountRef']=account_ref(secret,cid)
+            result['manager']=manager
+            if action=='view' and data.get('desk') is True and not os.environ.get('SCM_AUCTION_OWNER_REF'):
+                result['accountRef']=account_ref(secret,cid)
             return result
         require(action in ('open','view'),'offline',503)
         with httpx.Client(auth=(key,secret),timeout=8,trust_env=False,follow_redirects=False) as c:

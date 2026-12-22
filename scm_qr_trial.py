@@ -180,4 +180,9 @@ def worker(engine):
             if retry and engine.info.get('qr_trial_state')=='expired':last_retry=time.monotonic()
             engine.info['qr_test_service']='ready'
         except Exception:engine.info['qr_test_service']='retry'
+        try:
+            from scm_public import sweep
+            sweep(engine)
+            engine.info['qr_checkout']='ready'
+        except Exception:engine.info['qr_checkout']='retry'
         time.sleep(8)

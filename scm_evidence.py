@@ -26,7 +26,7 @@ def order_note(order):
     value=order.get('note')
     return value.strip() if type(value) is str else ''
 
-def verdict(q,order,rows,gateway,t,*,trial_recheck=False):
+def verdict(q,order,rows,gateway,t,*,trial_recheck=False,pilot_recheck=False):
     """Return a receipt only for the one QR transaction on the bound web order."""
     if not isinstance(order,dict) or norm(gateway)!=norm(GATEWAY):return 'review'
     oid=canonical_id(order.get('id'))
@@ -67,10 +67,13 @@ def verdict(q,order,rows,gateway,t,*,trial_recheck=False):
     if r.get('payment_method_id') is not None and canonical_id(r['payment_method_id'])!='7665769':return 'review'
     at=instant(r.get('created_on'))
     if not instant(order.get('created_on'))<=at<q['expires'] or at>=t+1:return 'review'
-    # Only isolated owner tests can be verified retrospectively here. The
-    # actual order, sale and bank payment must all predate the deadline.
-    if t>=q['expires'] and not (trial_recheck and q['kind']=='deposit' and
-                                re.fullmatch(r'SCMT[0-9A-F]{24}',q['code'])):return 'review'
+    # Only tests without winners allow late discovery. A late payment, a
+    # closed sale or a normal bid never qualify for a retrospective hold.
+    if t>=q['expires']:
+        from scm_public import PILOT
+        owner=trial_recheck and re.fullmatch(r'SCMT[0-9A-F]{24}',q['code'])
+        public=pilot_recheck and q.get('lot')==PILOT and re.fullmatch(r'SCMA[0-9A-F]{24}',q['code'])
+        if q['kind']!='deposit' or not (owner or public):return 'review'
     if not reference(order,r):return 'review'
     paid_at=instant(order.get('paid_on'))
     if not q['created']<=paid_at<min(q['expires'],t+1):return 'review'

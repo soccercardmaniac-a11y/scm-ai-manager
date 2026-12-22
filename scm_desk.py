@@ -17,6 +17,7 @@ from starlette.responses import JSONResponse, Response
 from scm_identity import HOST, Stop, require, verify, is_manager, throttle
 from scm_evidence import HOLD, canonical_id
 from scm_qr_trial import SCHEMA as QR_TRIAL_SCHEMA, summary as qr_summary
+from scm_public import PILOT,SCHEMA as CHECKOUT_SCHEMA,launch,preflight
 
 ROOT = Path(__file__).resolve().parent
 SERVICE = 'https://scm-ai-manager.onrender.com/scm/auction'
@@ -24,6 +25,7 @@ IMAGE_LIMIT = 560 * 1024
 MAX_BODY = 3200000
 DB_SCHEMA = (
     QR_TRIAL_SCHEMA,
+    CHECKOUT_SCHEMA,
     """CREATE TABLE IF NOT EXISTS scma_item(
        id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,
        photos TEXT NOT NULL, start BIGINT, stop BIGINT, opening BIGINT NOT NULL, step BIGINT NOT NULL,
@@ -202,6 +204,8 @@ def lots(tx,now):
     for l in active.values():
         items.append(dict(**l,photos=[],description='',phase='listed',rev=0))
     for item in items:
+        if item['id']==PILOT:
+            item.update(pilot=True,description='Thử cọc thật trong 30 phút. Không bán thẻ. Hoàn toàn bộ tiền cọc về ví SCM khi kết thúc.')
         if item['phase']=='listed':
             item['participants']=tx.one("SELECT COUNT(*) AS n FROM scma_hold WHERE lot=?",item['id'])['n']
             if item['status']=='open' and item['start']>now:item['status']='upcoming'
@@ -301,6 +305,9 @@ def check_product(engine,op,data):
     from scm_hold import SKU
     db=engine.db
     require(ready(engine),'offline')
+    if op=='openPilot' or (op=='publish' and engine.info.get('qr_checkout')):
+        preflight(engine)
+        return None
     if op=='publish':
         require(inspect_item(engine.provider,'100742234',SKU,HOLD,True)==db.variant,'hold_setup')
         return None
@@ -316,6 +323,9 @@ def write(engine,tx,data,t,op,checked):
     db=engine.db
     if op=='save':
         return save(db,tx,data,t)
+    if op=='openPilot':
+        require(ready(engine) and engine.info.get('qr_checkout')=='ready','offline')
+        return launch(db,tx,data,t)
     id_=string(data.get('id'),48)
     require(data.get('confirm')==op,'confirm')
     if op in ('approved','rejected','sent'):
@@ -376,7 +386,7 @@ def mutate(engine,cid,data):
             require(old['cid']==cid and old['digest']==digest,'duplicate')
             return {'id':old['subject'],'saved':True}
     checked=None
-    if op in ('publish','invoice'):
+    if op in ('publish','invoice','openPilot'):
         with db.tx() as tx:
             old=previous(tx)
             if old:return old
