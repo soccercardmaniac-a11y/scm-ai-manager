@@ -19,6 +19,7 @@ SCHEMA="""CREATE TABLE IF NOT EXISTS scma_inline(
 VIEW_SCHEMA="""CREATE TABLE IF NOT EXISTS scma_qr_view(
   code TEXT PRIMARY KEY REFERENCES scma_intent(code), payload TEXT NOT NULL, verified INTEGER NOT NULL)"""
 cache={}
+receipt_check={}
 cache_lock=threading.Lock()
 
 def private_ticket(engine,cid,data):
@@ -215,6 +216,33 @@ def form_fields(c,customer,code,report):
     report['store_method']='POST'
     return target,fields,str(page.url),form.csrf
 
+def checkout_contract(engine):
+    """Review public Sapo JS event names only, no checkout sessions or form data."""
+    if time.time()>1797952000:return
+    try:
+        js=httpx.get(HOST+'/dist/js/checkout.min.js',trust_env=False,timeout=7).raise_for_status().text
+        out=engine.info['store_events']={}
+        out['headers']=sorted(set(re.findall(r'["\x27](X-[A-Za-z-]{3,35})["\x27]',js,re.I)))
+        for name in ['handleCheckoutSubmit','sendCheckoutForm','startPollingCheckoutStatus','handleCheckoutResponse','redirectToPayment']:
+            m=re.search(name+r'\s*[:=]\s*function',js)
+            if not m:continue
+            tokens=re.findall(r'[a-zA-Z_$][a-zA-Z_$./-]{1,50}|===|!==',js[m.start():m.start()+1800])
+            out[name]=tokens[:160]
+        out['redirect']=[re.findall(r'[a-zA-Z_$][a-zA-Z_$./-]{1,50}',js[max(0,m.start()-85):m.end()+155])[:34] for m in list(re.finditer(r'\blocation\b|X-Next-Redirect|\.redirect\(',js,re.I))[:18]]
+    except Exception:pass
+
+def response_shape(reply):
+    """No values, order details, cookies or URLs in the status report."""
+    raw=reply.text.lower()
+    fields='paymentmethod payment-method ordernumber checkoutstatus checkout-status goto redirect thankyou processing checkout-token qrcode qr-code qr_code vietqr bank transfer mbbank qrimage base64 data:image data-qr payon payurl paymenturl payment_url payment-link paymentid 000201 5303704 location.href location.replace location.assign window.open window.location document.location submit() onload paymentgateway virtualaccount qrpro 970422 napas paymentprocessing processingurl paymentstatus gateway qrpay mb-bank partner payment-qr paymentqr checkoutpayment paymentlink'.split()
+    names='location x-next-redirect x-redirect-url x-redirect x-location x-sapo-redirect x-next-url x-checkout-redirect refresh x-checkout-token x-next-step x-url x-return-url x-payment-url content-location'.split()
+    out=dict(flags=[k for k in fields if k in raw],headers=[k for k in names if k in reply.headers],
+             counts={k:len(re.findall('<'+k+r'\b',raw)) for k in 'img iframe script canvas object button form input meta'.split()},
+             marker=[k for k in ('hết hạn','không thể','lỗi','đã được tạo','thanh toán lại','thanh toán ngay','đang chuyển','đang xử lý','chưa được','tạo mã','quét mã','xem mã','đặt hàng thành công','tạo đơn','liên kết','chuyển hướng','hệ thống','đơn thành công','hết hàng','bắt buộc','vui lòng kiểm tra','không thành công','không hợp lệ') if k in raw])
+    out['hosts']=sorted(set(re.findall(r'https?://([a-z.-]{1,45}\.(?:mysapo.net|sapo.vn|mbbank.com.vn|bizweb.vn|sapoapps.vn|vietqr.io|vietqr.vn|payon.vn|dktcdn.net))(?=/)',raw)))
+    out['routes']=[k for k in ('/checkout/','/payment/','/payments/','/processing','/thankyou','/gateway','/redirect','/transaction','/orders/','/confirm','/bank','/qr','/pay/','/mbbank','/session/','/status') if k in raw]
+    return out
+
 def submit_checkout(c,target,fields,referer,csrf=None):
     headers={'Origin':HOST,'Referer':referer,'X-XHR-Referer':referer,
              'X-Requested-With':'XMLHttpRequest','Accept':'text/html, application/xhtml+xml, application/xml',
@@ -389,66 +417,6 @@ def receipt_result(q,order,report,client=None,*,preview=False):
         except (ValueError,Stop,httpx.HTTPError):pass
     return result
 
-def inspect_template(engine):
-    """Temporary, read-only incident check. Never disclose HTML or individual values."""
-    if time.time()>1797951800:return
-    from scm_qr import matches_number
-    db=engine.db
-    out=engine.info['store_layout']={}
-    try:
-        with db.tx() as tx:
-            rows=tx.rows("""SELECT i.* FROM scma_intent i JOIN scma_exercise e ON i.lot=e.lot
-                WHERE i.lot='SCM-11BF77AF36EE' AND i.kind='deposit' AND i.variant=? AND i.amount=?
-                AND i.oid IS NOT NULL AND i.receipt IS NULL AND i.expires<=?""",VARIANT,HOLD,db.now())
-        with engine.provider.client() as c:
-            meta=engine.provider.read(c,'orders.json',limit=20,page=1)['orders']
-        found=[q for q in rows if any(canonical_id(o.get('id'))==q['oid'] and matches_number(o,'1026') for o in meta)]
-        require(len(found)==1,'missing')
-        q=found[0]
-        _,order=verified_order(engine.provider,q,db,historical=True)
-        require(matches_number(order,'1026'),'unmatched')
-        names='checkout_id checkout_token token payment_url payment_link payment_gateway_names order_status_url landing_site order_url checkout_url payment_details payment_method payment_code payment_type qr qr_code qr_url gateway gateway_id payment_method_id payment_gateway_id payment_provider note_attributes confirmation_url pay_url status_url processing_method'.split()
-        out['fields']=[k for k in names if order.get(k)]
-        with httpx.Client(base_url=HOST,follow_redirects=False,trust_env=False,timeout=8) as c:
-            t=order['token']
-            require(re.fullmatch('[a-zA-Z0-9_-]{8,128}',t),'token')
-            link=HOST+'/checkout/thankyou/'+t
-            page=load_page(c,link)
-            form=PaymentForm()
-            form.feed(page.text)
-            require(str(page.url).split('?')[0]==link,'redirect')
-            page=confirm_receipt(c,page,form,order,out)
-            require('1026' in page.text,'number')
-            raw=page.text.casefold()
-            keys='mbbank bank vietqr viet_qr qr-code qrcode qr_code qr_code_url data:image base64 qrimage getqr paymenturl payment_url paymentlink payment_link paymentid hyperlink transfer pending polling paymentstatus checkoutstatus orderstatus gateway 000201 5303704 6304 3859 napas 970422 va_number bankaccount virtualaccount download redirecturl countdown payment_method paymentmethod window.open payon qrpro mb-bank sapopay'.split()
-            out['present']=[k for k in keys if k in raw]
-            out['elements']={k:len(re.findall('<'+k+r'\b',raw)) for k in 'img svg path use a iframe script canvas object button'.split()}
-            words=set('chuyển khoản ngân hàng mã qr để thanh toán đơn này bằng tiền qua tự động kiểm tra hình ảnh xác nhận bạn có thể quét sử dụng vui lòng tạo lại được và đã hết hạn trong phút link tải về tại đây ứng dụng thông tin kết nối nút ứng nếu chưa phát sinh lỗi thử đang chờ sau khi hoàn tất giao dịch hiển thị thành công hiện không cách bên dưới trên cầu yêu bấm vào số tài nội dung chính cần hướng dẫn cho tiếp tục hệ thống mở lần nữa mua hoặc sẽ gửi đến email liên sách hàng thực hiện mb mbbank hỗ trợ giao dịch qua vietqr lưu nhập ghi chú nhật cập phút giây còn hiệu lực mã nhanh sao chép chi tiết duyệt trang đối soát đặt hàng chỉ đúng sai vui lòng màn hình điện thoại mới trạng thái truy cập hiển thông báo đóng giá trị điều hướng chấp nhấp xem tiến hành hàng ảnh bảo đảm'.split())
-            out['instructions']=[]
-            out['assets']=[]
-            class Reader(HTMLParser):
-                skip=False
-                def handle_starttag(self,tag,attrs):
-                    d=dict(attrs)
-                    if tag in ('script','style'):self.skip=True
-                    if tag not in ('img','a','svg','script','button','iframe','canvas'):return
-                    uri=d.get('src') or d.get('href') or ''
-                    if not uri and tag=='script':return
-                    host=urlsplit(urljoin(HOST,uri)).hostname or ''
-                    domain=next((s for s in ('scmhobbystore.com','bizweb.dktcdn.net','sapo.vn','dktcdn.net','mysapo.net','mbbank.com.vn','vietqr.io','vietqr.vn','sapoapps.vn','sapocdn.net') if host==s or host.endswith('.'+s)),'other')
-                    labels=' '.join(str(d.get(k) or '') for k in ('class','alt','id','title','href','src','onclick','role','style')).lower()
-                    marks=[k for k in 'qr account product bank logo checkout payment transfer icon print download order success retry confirm receipt tracking shop cart thumbnail button home detail check favicon link png jpg webp svg base64 thankyou phone mail'.split() if k in labels]
-                    out['assets'].append([tag,domain if uri else '-',marks])
-                def handle_endtag(self,tag):
-                    if tag in ('script','style'):self.skip=False
-                def handle_data(self,data):
-                    if self.skip:return
-                    if any(k in data for k in ('qr','chuyển','ngân hàng','hết hạn','thanh toán','tài khoản','quét','giao dịch','vui lòng','mã này','mã đã')):
-                        out['instructions'].append(' '.join(w for w in re.findall(r'\w+',data) if w in words)[:240])
-            Reader().feed(raw)
-            out['done']=True
-    except Exception as exc:out['stop']=exc.reason if isinstance(exc,Stop) else type(exc).__name__
-
 def inspect_expired(engine,cid,code):
     """Owner-only inspection of the owner's own no-sale trial. No new payment window."""
     from scm_desk import ready
@@ -483,14 +451,19 @@ def finalize(engine,q,result,client=None):
         stage='image' if 'image' in result else 'receipt'
         tx.do("UPDATE scma_inline SET stage=? WHERE code=?",stage,code)
     engine.info['store_qr_stage']=stage
-    with cache_lock:cache[code]=result
+    with cache_lock:
+        cache[code]=result
+        if 'receiptPage' in result:receipt_check[code]=time.monotonic()
+        else:receipt_check.pop(code,None)
     return result
 
-def transaction(engine,cid,code,choice=None):
+def transaction(engine,cid,code,choice=None,*,refresh_only=False):
     from scm_desk import ready
     db,api,report=engine.db,engine.provider,engine.info
     require(ready(engine) and db.desk and type(code) is str and re.fullmatch('SCMA[A-F0-9]{24}',code),'invalid')
     require(choice is None or type(choice) is str and choice in PROVINCES,'invalid')
+    require(type(refresh_only) is bool and (not refresh_only or choice is None),'invalid')
+    refresh=False
     with db.tx() as tx:
         q=tx.one("""SELECT i.* FROM scma_intent i JOIN scma_lot l ON i.lot=l.id
             WHERE i.cid=? AND i.code=? AND i.kind='deposit' AND i.amount=? AND i.variant=?
@@ -499,16 +472,29 @@ def transaction(engine,cid,code,choice=None):
         require(q,'expired')
         with cache_lock:
             for old in list(cache):
-                if cache[old]['expires']<=db.now():cache.pop(old)
-            if code in cache:return cache[code]
+                if cache[old]['expires']<=db.now():
+                    cache.pop(old)
+                    receipt_check.pop(old,None)
+            if code in cache and q['oid'] and cache[code].get('image'):return cache[code]
         old=tx.one('SELECT stage FROM scma_inline WHERE code=?',code)
         saved=tx.one("SELECT * FROM scma_qr_view WHERE code=?",code)
+        if refresh_only:
+            require(saved and saved['verified'] and q['oid'] and q['status']=='waiting','pending')
         def select_area():
             return dict(verified=True,code=code,amount=HOLD,expires=q['expires'],provinces=PROVINCES)
         resume=old and old['stage'] in ('pending','qr_image','verifying','submitting') and not saved
         if saved:
             result=json.loads(saved['payload'])
-            if saved['verified'] and q['oid']:return result
+            if saved['verified'] and q['oid']:
+                if not result.get('receiptPage') or result.get('image'):return result
+                # A receipt can precede the QR. Refresh only this verified order
+                # without touching the cart or calling the order-creating POST.
+                with cache_lock:
+                    now=time.monotonic()
+                    if code in cache and now-receipt_check.get(code,-10)<2:return cache[code]
+                    cache[code]=result
+                    receipt_check[code]=now
+                refresh=True
             require(old and old['stage']!='review','review')
         elif not resume:
             if old and old['stage']=='province' and choice is None:return select_area()
@@ -519,7 +505,11 @@ def transaction(engine,cid,code,choice=None):
             if old:
                 tx.do("UPDATE scma_inline SET stage='starting' WHERE code=?",code)
             else:tx.do("INSERT INTO scma_inline VALUES(?,'starting')",code)
-    if resume:
+    if refresh and not result.get('orderNumber'):
+        # Some historical receipts don't carry a number or an API token.
+        # Never synthesize a replacement checkout for them.
+        return result
+    if resume or refresh:
         # An existing submission, even one that timed out, must never POST again.
         with httpx.Client(base_url=HOST,follow_redirects=False,trust_env=False,timeout=8) as client:
             return finalize(engine,q,None,client)
@@ -553,6 +543,9 @@ def transaction(engine,cid,code,choice=None):
             # Durable at-most-once marker before the sole order-creating POST.
             mark('submitting')
             reply=submit_checkout(c,*request)
+            if q['lot']==PRIVATE and time.time()<1797953900:
+                try:report['store_first']=response_shape(reply)
+                except Exception:pass
             report['store_qr_response']=reply.status_code
             report['store_qr_format']=reply.headers.get('content-type','').split(';')[0][:40]
             report['store_qr_redirect']=bool(reply.headers.get('location') or reply.headers.get('X-Next-Redirect'))

@@ -309,10 +309,19 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
   show('Kiểm tra QR đã hết hạn',pair('Tiền cọc',vnd(i.amount)),timer,display,p('Chỉ xem lại hiển thị. Không chuyển tiền. Thao tác này không tạo đơn mới.'))
  }else show('Cọc qua QR Sapo',pair('Tiền cọc',vnd(i.amount)),timer,display,p(owner?'Kiểm tra riêng của quản trị viên. Không cần chuyển tiền để kiểm tra hiển thị QR.':'Mỗi phiên chỉ chuyển một lần. SCM tự cập nhật khi ngân hàng xác nhận.'),check);
  tickPayment();
+ const active=()=>{
+  if(!modal.open||!timer.isConnected)return false;
+  if(preview)return true;
+  if(clock()>=i.expires)return false;
+  if(owner)return true;
+  const row=state?.lots?.find(l=>l.intent?.code===i.code);
+  return !!row&&!row.held&&row.status==='open'&&['created','waiting'].includes(row.intent.status)
+ };
+ if(!active())return;
  try{
   const r=await ask('directQR',{code:i.code,province,preview});
-  if(!modal.open||!timer.isConnected||!preview&&clock()>=i.expires)return;
-  if(!!r.preview!==preview)throw Error('review');
+  if(!active())return;
+  if(!r.verified||!!r.preview!==preview)throw Error('review');
   if(r.code!==i.code||r.amount!==20000||r.expires!==i.expires)throw Error('review');
   if(r.provinces){
    const select=make('select'),label=make('label','Tỉnh/thành thanh toán');
@@ -327,8 +336,11 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
    display.replaceChildren(label,select,p('Sapo cần tỉnh/thành để cấp mã. Không cần địa chỉ giao hàng.'),go);
    check.hidden=true;return
   }
+  let rendered=false,link;
   const paint=img=>{
-   if(!preview){display.replaceChildren(img);return}
+   if(rendered||!active())return;
+   rendered=true;
+   if(!preview){display.replaceChildren(img);if(link)display.append(link);return}
    img.alt='Bản xem lại QR đã hết hạn';img.style.filter='blur(8px)';img.draggable=false;
    const cover=make('strong','Đã hết hạn · Không quét mã');
    cover.style.cssText='position:absolute;left:0;right:0;top:33%;padding:24px 4px;color:white;background:#8c1531';
@@ -337,7 +349,8 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
   if(r.image?.startsWith('data:image/png;base64,')){
    const img=make('img');img.src=r.image;img.alt='Mã QR Sapo cọc 20.000₫';paint(img)
   }else if(r.receiptPage?.startsWith(location.origin+'/checkout/')&&/^\/checkout\/(?:[^/]+\/)?thankyou(?:\/[^/]*)?\/?$/i.test(new URL(r.receiptPage).pathname)){
-   const frame=make('iframe'),link=make('a','Xem biên nhận Sapo','sl-link');
+   const frame=make('iframe');
+   link=make('a','Xem biên nhận Sapo','sl-link');
    link.href=r.receiptPage;link.target='_blank';link.rel='noreferrer noopener';
    frame.title='Mã thanh toán Sapo';frame.referrerPolicy='no-referrer';
    frame.style.position='absolute';frame.style.visibility='hidden';frame.style.pointerEvents='none';
@@ -345,7 +358,7 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
    let confirmed=false,why='';
    frame.src=r.receiptPage;
    frame.onload=()=>{
-    if(!frame.isConnected)return;
+    if(!frame.isConnected||!active())return;
     try{
      const doc=frame.contentDocument;
      const form=doc?.querySelector('form[action*="authenticate/"]');
@@ -359,7 +372,7 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
       else if(!fields.some(el=>el.name==='email')||!fields.some(el=>el.name==='orderNumber'))why='Thiếu trường xác nhận trên biên nhận.';
       else{
        confirmed=true;
-       fields.filter(el=>el.name==='orderNumber').forEach(el=>el.value=r.orderNumber);
+       fields.filter(el=>el.name==='orderNumber').forEach(el=>el.value=(el.placeholder?.includes('#')?'#':'')+r.orderNumber);
        fields.filter(el=>el.name==='email').forEach(el=>el.value=buyer);
        form.target='_self';
        if(frame.isConnected&&(preview||clock()<i.expires))HTMLFormElement.prototype.submit.call(form);
@@ -367,7 +380,7 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
       }
      }
      const scan=()=>{
-      if(!frame.isConnected||!doc||(!preview&&clock()>=i.expires))return;
+      if(!frame.isConnected||!doc||!active())return;
       const matches=[...doc.querySelectorAll('img[alt*="qr" i],img[id*="qr" i],img[class*="qr" i],img[src*="vietqr" i],[class*="qr" i] img,[id*="qr" i] img,[id*="qr" i] canvas,[class*="qr" i] canvas,canvas[id*="qr" i],canvas[class*="qr" i]')].filter(el=>{
        const w=el.naturalWidth||el.width,h=el.naturalHeight||el.height;
        const label=[el.id,el.className,el.alt].join(' ');
@@ -382,10 +395,12 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
      for(const delay of [0,350,950,1800,3300,6200,9500])setTimeout(()=>{try{scan()}catch{}},delay)
     }catch(e){why='Chưa đọc được biểu mẫu xác nhận.'}
    };
-   display.replaceChildren(p(preview?'Đang kiểm tra biên nhận Sapo…':'Đã tạo đơn cọc. Đang tải mã QR…'),frame);
-   setTimeout(()=>{
-    if(!frame.isConnected)return;
-    if(preview){
+   const label=r.orderNumber?'Đơn #'+r.orderNumber:'Đơn cọc';
+   const progress=p(preview?'Đang kiểm tra biên nhận Sapo…':label+' · Đang tải mã QR…');
+   display.replaceChildren(progress,frame);
+   if(preview){
+    setTimeout(()=>{
+     if(!frame.isConnected||!active())return;
      let reason='Chưa tìm thấy hình QR trên biên nhận này.';
      try{
       const doc=frame.contentDocument,txt=doc?.body?.innerText||'';
@@ -394,25 +409,62 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
       else if(/hết hạn|quá hạn/i.test(txt))reason='Sapo đã đóng mã QR của đơn.';
       else if(/QR|chuyển khoản/i.test(txt))reason='Biên nhận đã mở được. Đơn cũ không hiển thị ảnh QR.';
      }catch{}
-     display.replaceChildren(p(reason));return
+     display.replaceChildren(p(reason))
+    },12000);
+    return
+   }
+   // Poll only this verified order. Keep Sapo's single receipt frame alive
+   // while the backend waits for its QR. Never repeat the join or cart flow.
+   const delays=[3000,6000,12000,20000];
+   let tries=0,running=false;
+   const waiting=()=>!rendered&&active()&&frame.isConnected;
+   const retry=button('Tải lại QR của đơn này',()=>poll(true),'sl-link');
+   retry.hidden=true;
+   display.append(link,retry);
+   const schedule=()=>{
+    if(!waiting())return;
+    if(tries<delays.length&&clock()+delays[tries]/1000<i.expires){
+     setTimeout(()=>poll(false),delays[tries]);return
     }
-    if(clock()>=i.expires)return;
-    const label=r.orderNumber?'Đơn #'+r.orderNumber:'Đơn cọc';
-    const retry=button('Tải lại QR của đơn này',()=>{
-     if(timer.isConnected&&modal.open&&clock()<i.expires)depositQR(i,owner,undefined,attempt+1)
-    },'sl-link');
-    display.replaceChildren(make('strong',label+' · Chưa tải được QR'),p('Bạn có thể mở lại đúng đơn này. Nếu đã chuyển tiền, hãy kiểm tra thanh toán và không chuyển lại.'),retry,link)
-   },12000)
+    progress.textContent=label+' · Chưa nhận được ảnh QR. Nếu đã chuyển tiền, hãy kiểm tra thanh toán và không chuyển lại.';
+    retry.hidden=false
+   };
+   async function poll(manual){
+    if(!waiting()||running)return;
+    if(document.hidden){setTimeout(()=>poll(manual),3000);return}
+    running=true;retry.disabled=true;
+    if(!manual)tries++;
+    try{
+     const next=await ask('directQR',{code:i.code,preview:false,refreshOnly:true});
+     if(!waiting())return;
+     if(!next.verified||next.preview||next.code!==i.code||next.amount!==i.amount||next.expires!==i.expires||
+        (r.orderNumber&&next.orderNumber&&r.orderNumber!==next.orderNumber))throw Error('review');
+     if(next.image?.startsWith('data:image/png;base64,')){
+      const img=make('img');img.alt='Mã QR Sapo cọc 20.000₫';img.src=next.image;
+      if(img.decode)await img.decode();
+      if(waiting()&&img.naturalWidth>=100&&img.naturalHeight===img.naturalWidth){paint(img);return}
+     }
+    }catch(e){
+     if(!waiting())return;
+     if(['closed','expired','review','forbidden','session'].includes(e.message)){
+      display.replaceChildren(p(msg[e.message]||msg.review));
+      if(!owner)refreshReceipt();
+      return
+     }
+    }finally{running=false;retry.disabled=false}
+    schedule()
+   }
+   schedule()
   }else throw Error('qr_image')
  }catch(e){
-  if(!timer.isConnected||!modal.open)return;
+  if(!active())return;
   const why={profile:'Hãy kiểm tra họ tên và email trong tài khoản SCM.',provider_form:'Sapo không nhận được đủ thông tin đơn cọc. Bạn có thể dùng số dư ví nếu có.',qr_image:'Đang kiểm tra mã trên đơn vừa tạo.',pending:'SCM đang đối chiếu đơn cọc với Sapo.'};
   if(preview){display.replaceChildren(p('Không có biên nhận cọc chờ thanh toán phù hợp.'));return}
   const retry=['pending','service','qr_image'].includes(e.message)||e.name==='AbortError';
   display.replaceChildren(p(why[e.message]||msg[e.message]||'Chưa tải được mã từ Sapo.'),p('Nếu đã chuyển khoản, đừng chuyển lại.'));
   if(retry){
-   const resume=()=>{if(timer.isConnected&&modal.open&&clock()<i.expires)depositQR(i,owner,undefined,attempt+1)};
-   if(attempt<2)setTimeout(resume,3000);
+   const resume=()=>{if(active())depositQR(i,owner,undefined,attempt+1)};
+   if(attempt<2&&['pending','qr_image'].includes(e.message))setTimeout(resume,3000);
    else display.append(button('Tải lại mã của đơn này',resume,'sl-link'))
   }
  }

@@ -537,7 +537,7 @@ class Engine:
         require(not trial() or op in ('open','view'),'offline',503)
         if op=='directQR':
             from scm_checkout import transaction
-            return transaction(self,cid,data.get('code'),data.get('province'))
+            return transaction(self,cid,data.get('code'),data.get('province'),refresh_only=data.get('refreshOnly',False))
         if op=='checkout':
             from scm_public import checkout
             return checkout(self,cid,data.get('code'))

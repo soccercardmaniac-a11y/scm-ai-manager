@@ -20,6 +20,7 @@ class Billing(unittest.TestCase):
         self.code=self.s.engine.handle(OWNER,cmd('join',lot=self.lot,method='qr',amount=20000))['ticket']['code']
         self.request={'op':'directQR','code':self.code}
         self.addCleanup(pay.cache.pop,self.code,None)
+        self.addCleanup(pay.receipt_check.pop,self.code,None)
         self.posts=[]
         self.contact={'email':'buyer@example.org','billingName':'Test','savedBilling':{'province':'Thành phố Hà Nội'}}
         self.enterContext(patch.object(pay,'contact',return_value=self.contact))
@@ -137,6 +138,39 @@ class Billing(unittest.TestCase):
             self.assertEqual(result['expires'],r['expires'])
         self.assertFalse(self.s.db.snapshot(OWNER)['lots'][0]['held'])
         self.assertEqual(self.posts,[1])
+
+    def test_read_only_refresh_cannot_create_a_checkout_or_extend_expiry(self):
+        readonly=dict(self.request,refreshOnly=True)
+        self.assertRaises(Stop,self.s.engine.handle,OWNER,readonly)
+        self.assertFalse(self.s.api.writes)
+        self.assertFalse(self.posts)
+        self.order.update(token='test-receipt-123',name='#1234',order_number=1234)
+        receipts=[]
+        def route(r):
+            if r.url.path=='/checkout/thankyou/test-receipt-123':
+                receipts.append(r.method)
+                return httpx.Response(200,text='Đơn hàng #1234')
+            return self.route(r)
+        def shop():
+            return type(self.shop)(base_url=pay.HOST,transport=httpx.MockTransport(route))
+        with patch.object(pay.httpx,'Client',side_effect=lambda **kw:shop()),patch.object(pay,'payment_image',return_value=None):
+            first=self.s.engine.handle(OWNER,self.request)
+            self.assertEqual(first['orderNumber'],'1234')
+            self.assertEqual(self.s.engine.handle(OWNER,readonly),first)
+            self.assertEqual(receipts,['GET'])
+            self.assertRaises(Stop,self.s.engine.handle,'22',readonly)
+            pay.receipt_check[self.code]-=4
+            with patch.object(pay,'payment_image',return_value='mock-provider-image'):
+                second=self.s.engine.handle(OWNER,readonly)
+                self.assertEqual(second['image'],'mock-provider-image')
+                self.assertEqual(second['expires'],first['expires'])
+                self.assertEqual(second['orderNumber'],first['orderNumber'])
+                self.assertEqual(self.s.engine.handle(OWNER,readonly),second)
+            self.assertEqual(receipts,['GET','GET'])
+            self.s.t+=301
+            self.assertRaises(Stop,self.s.engine.handle,OWNER,readonly)
+        self.assertEqual(len(self.posts),1)
+        self.assertFalse(self.s.db.snapshot(OWNER)['lots'][0]['held'])
 
     def test_read_only_recovery_of_timeout(self):
         self.order.update(token='receipt-abc')
