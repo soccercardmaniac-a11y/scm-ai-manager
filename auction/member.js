@@ -337,7 +337,7 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
   if(r.image?.startsWith('data:image/png;base64,')){
    const img=make('img');img.src=r.image;img.alt='Mã QR Sapo cọc 20.000₫';paint(img)
   }else if(r.receiptPage?.startsWith(location.origin+'/checkout/')&&/^\/checkout\/(?:[^/]+\/)?thankyou(?:\/[^/]*)?\/?$/i.test(new URL(r.receiptPage).pathname)){
-   const frame=make('iframe'),link=make('a','Mở mã trên biên nhận Sapo','sl-link');
+   const frame=make('iframe'),link=make('a','Xem biên nhận Sapo','sl-link');
    link.href=r.receiptPage;link.target='_blank';link.rel='noreferrer noopener';
    frame.title='Mã thanh toán Sapo';frame.referrerPolicy='no-referrer';
    frame.style.position='absolute';frame.style.visibility='hidden';frame.style.pointerEvents='none';
@@ -370,7 +370,8 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
       if(!frame.isConnected||!doc||(!preview&&clock()>=i.expires))return;
       const matches=[...doc.querySelectorAll('img[alt*="qr" i],img[id*="qr" i],img[class*="qr" i],img[src*="vietqr" i],[class*="qr" i] img,[id*="qr" i] img,[id*="qr" i] canvas,[class*="qr" i] canvas,canvas[id*="qr" i],canvas[class*="qr" i]')].filter(el=>{
        const w=el.naturalWidth||el.width,h=el.naturalHeight||el.height;
-       return w>=100&&w===h
+       const label=[el.id,el.className,el.alt].join(' ');
+       return w>=100&&w===h&&!/logo|icon|badge/i.test(label)
       });
       if(!matches.length||new Set(matches.map(x=>x.currentSrc||x.src||x)).size>1)return;
       const code=matches[0];
@@ -391,13 +392,17 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
       if(!doc)reason='Trình duyệt chưa đọc được biên nhận Sapo.';
       else if(doc.querySelector('input[type="email"],input[name="email"]'))reason='Sapo cần xác nhận thông tin để xem biên nhận. '+(why||(confirmed?'Đã gửi thông tin xác nhận.':'Biểu mẫu đã thay đổi.'));
       else if(/hết hạn|quá hạn/i.test(txt))reason='Sapo đã đóng mã QR của đơn.';
-      else if(/QR|chuyển khoản/i.test(txt))reason='Biên nhận chuyển khoản chưa hiển thị ảnh QR. '+(doc.querySelector('iframe')?'Đang dùng khung thanh toán riêng.':doc.querySelector('canvas')?'Có bản vẽ trên biên nhận.':doc.images.length+' ảnh trên biên nhận.');
+      else if(/QR|chuyển khoản/i.test(txt))reason='Biên nhận đã mở được. Đơn cũ không hiển thị ảnh QR.';
      }catch{}
      display.replaceChildren(p(reason));return
     }
-    frame.removeAttribute('style');
-    display.replaceChildren(frame,link)
-   },preview?12000:9000)
+    if(clock()>=i.expires)return;
+    const label=r.orderNumber?'Đơn #'+r.orderNumber:'Đơn cọc';
+    const retry=button('Tải lại QR của đơn này',()=>{
+     if(timer.isConnected&&modal.open&&clock()<i.expires)depositQR(i,owner,undefined,attempt+1)
+    },'sl-link');
+    display.replaceChildren(make('strong',label+' · Chưa tải được QR'),p('Bạn có thể mở lại đúng đơn này. Nếu đã chuyển tiền, hãy kiểm tra thanh toán và không chuyển lại.'),retry,link)
+   },12000)
   }else throw Error('qr_image')
  }catch(e){
   if(!timer.isConnected||!modal.open)return;

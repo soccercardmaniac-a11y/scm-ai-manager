@@ -145,6 +145,22 @@ class Billing(unittest.TestCase):
         self.assertEqual(self.posts,[])
         self.assertEqual(self.s.api.writes,[])
 
+    def test_nested_qr_and_non_qr_badges(self):
+        import base64,struct,zlib
+        def chunk(label,data):
+            return struct.pack('>I',len(data))+label+data+struct.pack('>I',zlib.crc32(label+data))
+        def png(n):
+            raw=b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',n,n,8,0,0,0,0))
+            raw+=chunk(b'IDAT',zlib.compress(bytes((n+1)*n)))+chunk(b'IEND',b'')
+            return 'data:image/png;base64,'+base64.b64encode(raw).decode()
+        src=png(220)
+        def parse(markup):return pay.payment_image(httpx.Response(200,text=markup))
+        markup=f'<div class="payment-qr"><div><img src="{src}"></div></div>'
+        self.assertEqual(parse(markup),src)
+        self.assertIsNone(parse(f'<img class="qr-logo" src="{src}">'))
+        self.assertIsNone(parse(f'<img src="{src}">'))
+        self.assertIsNone(parse(markup+f'<img alt="QR" src="{png(180)}">'))
+
     def test_receipt_lookup_scope(self):
         sent=[]
         def route(r):

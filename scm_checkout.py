@@ -21,26 +21,6 @@ VIEW_SCHEMA="""CREATE TABLE IF NOT EXISTS scma_qr_view(
 cache={}
 cache_lock=threading.Lock()
 
-def inspect_contract(engine):
-    """Temporarily inspect identifiers in the public JS, never any private checkout."""
-    if time.time()>1797949680:return
-    out=engine.info['store_form_diagnostic']={}
-    try:
-        js=httpx.get(HOST+'/dist/js/checkout.min.js',trust_env=False,timeout=6).raise_for_status().text
-        out['payment']=sorted(set(re.findall(r'[a-zA-Z_/.:-]{0,22}(?:qr|bank|paymen|transfer|mbbank|thankyou)[a-zA-Z_/.-]{0,24}',js,re.I)))[:150]
-        out['qrSteps']=[re.findall(r'[\w$./-]{1,48}|[!?:=]+',js[m.start()-120:m.start()+500])[:108]
-                        for m in list(re.finditer('vietqr|qrCode|bankTransfer',js,re.I))[:5]]
-    except Exception as e:out['error']=type(e).__name__
-
-def markup_summary(page):
-    html=page.text
-    return dict(anchors=[p if p.lower() in ('checkout','order','orders','payment','payments','transaction','transactions','cart','confirm','thankyou','account','transfer','pay','success','view','bank','qr','qr-code','order-detail') else '*'
-                        for href in re.findall(r'<a\b[^>]*\bhref="([^"]+)"',html,re.I)
-                        for p in urlsplit(href).path.split('/') if p][:32],
-            payKeys=sorted(set(re.findall(r'''(?:\s|["'.])([a-zA-Z_-]{0,24}(?:payment|qr|transfer|bank|gateway|thankyou)[a-zA-Z_-]{0,24})\s*["':(=]''',html,re.I)))[:55],
-            labels=[s for s in ['quét','vui lòng chuyển','mã qr','quý khách','chi tiết đơn','kiểm tra email','ngân hàng','chuyển tiền','chuyển khoản','thanh toán trực tuyến','thanh toán ngay','thanh toán lại','số tài khoản','nội dung thanh toán','hết hạn','mã đơn hàng','đơn hàng đã','đã được','nhấn vào','đang chờ','tải xuống','tạo mã'] if s in html.lower()],
-            flags=[s for s in ('data:image/png','data:image/jpeg','data:image/svg','data:image/webp','<canvas','<iframe','00020101','<svg','QRCode','qrCode','qr_code','qrImage') if s in html])
-
 def private_ticket(engine,cid,data):
     """A single owner-initiated, non-public payment intent. Never start on deploy."""
     from scm_desk import ready
@@ -93,10 +73,16 @@ class PaymentForm(HTMLParser):
         self.csrf=None
         self.hidden={}
         self.number_hint=''
+        self.qr_wrappers=[]
     def handle_endtag(self,tag):
         if tag=='select':self.region_select=False
+        if tag in ('div','section','figure','picture','span','td') and self.qr_wrappers:
+            self.qr_wrappers.pop()
     def handle_starttag(self,tag,attrs):
         a=dict(attrs)
+        if tag in ('div','section','figure','picture','span','td'):
+            marker=' '.join(a.get(k) or '' for k in ('id','class')).lower()
+            self.qr_wrappers.append(bool(re.search(r'qr[-_ ]?(?:code|image)|(?:payment|transfer)[-_ ]?qr',marker)))
         if tag=='form':
             self.forms.append((a.get('method','get').lower(),a.get('action','')))
         name=a.get('name') or ''
@@ -105,6 +91,7 @@ class PaymentForm(HTMLParser):
         if tag=='img':
             link=a.get('src') or a.get('data-src') or ''
             label=' '.join(str(a.get(k) or '') for k in ('id','class','alt','title'))
+            if any(self.qr_wrappers):label+=' qr-code'
             if 'qr' in (label+link[:64]).lower() or link.startswith('data:image/png;base64,'):
                 self.images.append((label,link))
         if tag=='input' and name=='orderNumber':self.number_hint=a.get('placeholder') or ''
@@ -331,10 +318,11 @@ def payment_image(page):
     parser.feed(page.text)
     candidates=set()
     for label,src in parser.images:
-        if 'qr' not in label.lower() and 'qr' not in src[:60].lower():continue
+        if 'qr' not in label.lower() or re.search('logo|icon|badge',label,re.I):continue
         if re.fullmatch(r'data:image/png;base64,[A-Za-z0-9+/=]{100,260000}',src):
-            raw=base64.b64decode(src.split(',',1)[1],validate=True)
-            if raw.startswith(b'\x89PNG\r\n\x1a\n') and raw[16:20]==raw[20:24] and 100<=int.from_bytes(raw[16:20],'big')<=1300:
+            try:raw=base64.b64decode(src.split(',',1)[1],validate=True)
+            except ValueError:continue
+            if raw.startswith(b'\x89PNG\r\n\x1a\n\0\0\0\rIHDR') and raw[16:20]==raw[20:24] and 100<=int.from_bytes(raw[16:20],'big')<=1300:
                 candidates.add(src)
     return next(iter(candidates)) if len(candidates)==1 else None
 
@@ -344,14 +332,9 @@ def confirm_receipt(client,page,form,order,report):
     method,path=form.forms[0]
     link=urljoin(str(page.url),path)
     target=urlsplit(link)
-    paths=[p for p in target.path.split('/') if p]
     email=order.get('email') or (order.get('customer') or {}).get('email')
     number=str(order.get('order_number') or order.get('name') or '').lstrip('#')
-    summary=report['store_receipt_lookup']=dict(
-        same=link.startswith(HOST+'/'),path=[p if re.fullmatch('[a-zA-Z_-]{1,28}',p) else '*' for p in paths],
-        fields=[k for k in form.controls if re.fullmatch('[a-zA-Z_-]{1,35}',k)],
-        billing=bool(email),numeric=number.isdecimal(),prefix='#' in form.number_hint,
-        hidden=len(form.hidden),method=method if method in ('post','get') else 'unknown')
+    summary=report['store_receipt_lookup']=dict(prefix='#' in form.number_hint)
     if not (method=='post' and link.startswith(HOST+'/') and
             re.fullmatch('/checkout/authenticate/[A-Za-z0-9_-]{8,128}',target.path)
             and not any(s in page.text.lower() for s in ('captcha','one-time-code','g-recaptcha'))
@@ -398,28 +381,8 @@ def receipt_result(q,order,report,client=None,*,preview=False):
                 form.feed(page.text)
             number=str(order.get('order_number') or order.get('name') or '').lstrip('#')
             image=payment_image(page)
-            report['store_receipt_markup']=markup_summary(page)
             report['store_receipt']=dict(number=bool(number and number in page.text),qr=bool(image),
-                scriptFiles=[u.split('/')[-1].split('?')[0] for u in re.findall(r'<script\b[^>]*\bsrc="([^"]+)"',page.text,re.I)
-                 if re.fullmatch('[a-zA-Z_.-]{1,48}[.]js',u.split('/')[-1].split('?')[0])][:15],
-                paymentKeys=sorted(set(re.findall(r'[\x22\x27. ]([a-zA-Z_-]{0,24}(?:payment|qr|transfer|bank|viet|receipt|gateway|thankyou)[a-zA-Z_-]{0,24})\s*[\x22\x27:(=]',page.text,re.I)))[:45],
-                paymentLabels=[x for x in ('<img','chuyển khoản','giao dịch','thanh toán','chưa thanh toán','trạng thái','xem chi tiết','thông tin đơn hàng','quét','sapo money','qr tự động','ngân hàng','mbbank','hướng dẫn','thanh toán lại','thanh toán ngay','xác nhận đơn hàng','cảm ơn','đặt hàng thành công','đã hết','thử lại','vui lòng','đang xử lý','tiếp tục') if x in page.text.lower()],
-                elements={tag:len(re.findall(r'<'+tag+r'\b',page.text,re.I)) for tag in ('iframe','canvas','img','svg','object','embed')},
-                qrNames=sorted(set(re.findall(r'(?:id|class)="([a-zA-Z_-]{0,24}[qQ][rR][a-zA-Z_-]{0,24})"',page.text)))[:10],
-                frameHosts=[urlsplit(src).hostname for src in re.findall(r'<iframe\b[^>]*\bsrc="(https://[^"]+)"',page.text,re.I)][:5],
-                sources=[{'data':src.startswith('data:'),'local':src.startswith('/'),'qrlabel':'qr' in label.casefold(),
-                    'viet':'vietqr' in src.lower(),'host':urlsplit(src).hostname if src.startswith('https://') else None}
-                    for label,src in form.images[:5]],
-                hints=[x for x in ('qrCode','qrImage','qr_code','qrcode','QRCode','QRCodeImage','paymentQr',
-                    'base64,','img.vietqr.io','qr-payment','bankTransfer','paymentMethod','MBBank','<canvas','<svg','data-qr') if x in page.text],
-                tags=[x for x in ('email','orderId','phone','token','orderToken','orderNumber',
-                'billingPhone','orderEmail','password','_method','contact','customerPhone','orderPhone',
-                'verificationCode','code','customerEmail') if x in form.controls],
-                forms=[(method if method in ('get','post') else 'other',
-                    urljoin(link,action)==link) for method,action in form.forms],
-                marks=[v for v in ('xác thực','mã xác nhận','số điện thoại','địa chỉ email','bảo mật',
-                      'tài khoản','nội dung chuyển khoản','thanh toán thành công','hết hạn','quét mã','mã qr',
-                      'qr-code','vietqr','tải mã','đăng nhập','captcha','xem đơn hàng') if v in page.text.lower()])
+                verify='orderNumber' in form.controls,qr_images=len(form.images))
             if image and number and number in page.text:
                 result.pop('receiptPage')
                 result['image']=image
@@ -498,7 +461,8 @@ def transaction(engine,cid,code,choice=None):
             else:tx.do("INSERT INTO scma_inline VALUES(?,'starting')",code)
     if resume:
         # An existing submission, even one that timed out, must never POST again.
-        return finalize(engine,q,None)
+        with httpx.Client(base_url=HOST,follow_redirects=False,trust_env=False,timeout=8) as client:
+            return finalize(engine,q,None,client)
     stage='starting'
     rejected_form=False
     def mark(value):
@@ -533,7 +497,10 @@ def transaction(engine,cid,code,choice=None):
             report['store_qr_format']=reply.headers.get('content-type','').split(';')[0][:40]
             report['store_qr_redirect']=bool(reply.headers.get('location') or reply.headers.get('X-Next-Redirect'))
             page=official_page(c,reply)
-            report['store_post_markup']=markup_summary(page)
+            report['store_post_qr']=dict(
+                png='data:image/png' in page.text,iframe='<iframe' in page.text,
+                qr='vietqr' in page.text.lower(),inline=bool(payment_image(page)),
+                canvas='<canvas' in page.text,svg='<svg' in page.text)
             if ('name="paymentMethod"' in page.text and 'thankyou' not in page.url.path.lower()
                 and not validation_errors(page.text) and page.url.path.startswith('/checkout/')
                 and 'captcha' not in page.text.lower() and not payment_image(page)):
@@ -574,7 +541,7 @@ def transaction(engine,cid,code,choice=None):
             # customer's one active intent. Never repeat POST after a timeout.
             with db.tx() as tx:
                 tx.do("INSERT INTO scma_qr_view VALUES(?,?,0)",code,json.dumps(result))
-            return finalize(engine,q,result)
+            return finalize(engine,q,result,c)
     except Exception as exc:
         err=exc.reason if isinstance(exc,Stop) else 'pending' if stage in ('submitting','verifying') else 'provider_form'
         if stage=='submitting' and err=='provider_form' and not rejected_form:err='pending'
