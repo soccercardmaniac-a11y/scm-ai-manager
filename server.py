@@ -290,16 +290,21 @@ def test_product_action() -> dict:
 async def health(request):
     return JSONResponse({'status':'ok'})
 
-import scm_identity,scm_portal,logging
+import scm_identity,scm_portal,scm_ledger,scm_hold,logging
 logging.getLogger("httpx").setLevel(logging.WARNING)
-auction_status=theme_info['auction_release']={'tag':'member2','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
-scm_identity.install(mcp, KEY, SECRET, auction_status, None)
+auction_status=theme_info['auction_release']={'tag':'wallet3','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+auction_engine=scm_ledger.Engine(KEY,SECRET,auction_status)
+scm_identity.install(mcp, KEY, SECRET, auction_status, auction_engine)
 def check_auction_support():
     scm_portal.start(KEY,SECRET,api,get_asset,auction_status)
+    if auction_status['state']=='live_verified':
+        with httpx.Client(auth=(KEY,SECRET),timeout=22,follow_redirects=False,trust_env=False) as c:
+            scm_hold.run(c,api,listing,auction_status)
 
 if __name__=='__main__':
     Thread(target=startup, daemon=True).start()
     Thread(target=run_payment_probe, daemon=True).start()
     Thread(target=check_auction_support, daemon=True).start()
+    Thread(target=auction_engine.run, daemon=True).start()
     mcp.run(transport='streamable-http')
 

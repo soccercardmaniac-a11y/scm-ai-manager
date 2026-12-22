@@ -25,6 +25,7 @@ def publish(client,api,asset,secret,report):
     cfg=ROOT/'portal_release.json'
     if not cfg.exists():return
     job=json.loads(cfg.read_text())
+    if not job:return
     if not 0<int(job['expires'])-time.time()<3600:return
     sk=identity_key(secret)
     def read():return asset(client,THEME,ALT)
