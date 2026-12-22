@@ -1,6 +1,6 @@
 """Single-store auction ledger. Money in VND integers. No funding or settlement from client assertions."""
 from contextlib import contextmanager
-import re,time,secrets,hashlib,json,os,uuid,sqlite3,threading
+import re,time,secrets,hashlib,json,os,uuid,sqlite3
 from scm_identity import require,Stop,load_member
 from scm_evidence import HOLD,canonical_id,verdict,Sapo
 SCHEMA="""
@@ -112,7 +112,6 @@ class Ledger:
         return code
 
     def _apply(self,tx,cid,op,c,t):
-        key=c['key']
         if op=='withdraw':
             a=c.get('amount')
             require(type(a) is int and 0<a<=10**10,'invalid')

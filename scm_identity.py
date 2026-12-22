@@ -1,6 +1,5 @@
 """SCM-native customer attestations and customer-owned wallet registration."""
-import hashlib,hmac,re,time,os,threading,collections,json
-from urllib.parse import urlsplit
+import hmac,re,time,threading,collections,json
 import httpx
 from starlette.responses import JSONResponse,Response
 from starlette.concurrency import run_in_threadpool

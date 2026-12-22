@@ -27,7 +27,7 @@ def verdict(q,order,rows,gateway,t):
     oid=canonical_id(order.get('id'))
     if not oid or (q['oid'] and oid!=q['oid']):return 'review'
     if order.get('source_name')!='web' or order.get('test') not in (False,None):return 'review'
-    if order.get('cancelled_on',True)!=None or order.get('closed_on',True)!=None:return 'review'
+    if order.get('cancelled_on',True) is not None or order.get('closed_on',True) is not None:return 'review'
     if order.get('currency')!='VND' or order.get('note')!=q['code']:return 'review'
     customer=order.get('customer')
     ids=[v for v in (order.get('customer_id'),customer.get('id') if isinstance(customer,dict) else None) if v is not None]
