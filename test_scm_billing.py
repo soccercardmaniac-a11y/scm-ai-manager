@@ -35,12 +35,14 @@ class Billing(unittest.TestCase):
     def route(self,r):
         if r.url.path=='/checkout':
             if r.method=='GET':
-                return httpx.Response(200,text="""<form method="post"><input type="hidden" name="_method" value="patch">
+                return httpx.Response(200,text="""<meta name="csrf-token" content="mock"><form method="post"><input type="hidden" name="_method" value="patch">
                   <input name="email"><input name="billingName"><input name="note">
                   <select name="billingProvince"></select><input name="billingAddress">
                   <input name="paymentMethod" value="7665769"></form>""")
             self.posts.append(parse_qs(r.content.decode()))
-            return httpx.Response(302,headers={'Location':'/checkout/thankyou/sample'})
+            self.assertEqual(r.headers.get('X-CSRF-Token'),'mock')
+            self.assertEqual(r.headers.get('X-Requested-With'),'XMLHttpRequest')
+            return httpx.Response(200,headers={'X-Next-Redirect':'/checkout/thankyou/sample'})
         if r.url.path.endswith('/sample'):return httpx.Response(200,text='<div>Payment</div>')
         return httpx.Response(200,json=dict(item_count=1,note=self.code,total_price=20000,
             items=[dict(variant_id=pay.VARIANT,quantity=1,requires_shipping=False)]))
@@ -52,7 +54,7 @@ class Billing(unittest.TestCase):
         self.assertTrue(first['receiptPage'].endswith('/sample'))
         self.assertEqual(self.posts[0]['billingProvince'],['1'])
         self.assertNotIn('_method',self.posts[0])
-        self.assertNotIn('billingAddress',self.posts[0])
+        self.assertFalse(self.posts[0].get('billingAddress'))
         self.assertNotIn('shippingMethod',self.posts[0])
         self.assertEqual(self.posts[0]['note'],[self.code])
         pay.cache.clear()

@@ -295,15 +295,13 @@ async def health(request):
 
 import scm_identity,scm_portal,scm_ledger,scm_hold,scm_desk,logging
 logging.getLogger("httpx").setLevel(logging.WARNING)
-auction_status=theme_info['auction_release']={'tag':'scm-bid-13','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+auction_status=theme_info['auction_release']={'tag':'scm-bid-14','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
 auction_engine=scm_ledger.Engine(KEY,SECRET,auction_status)
 scm_identity.install(mcp, KEY, SECRET, auction_status, auction_engine)
 scm_desk.install(mcp,SECRET,auction_engine,auction_status)
 def check_auction_support():
     scm_portal.start(KEY,SECRET,api,get_asset,auction_status)
     if auction_status['state']=='live_verified':
-        from scm_checkout import inspect_checkout
-        Thread(target=inspect_checkout,args=(auction_engine,),daemon=True).start()
         with httpx.Client(auth=(KEY,SECRET),timeout=22,follow_redirects=False,trust_env=False) as c:
             scm_hold.run(c,api,listing,auction_status)
             from scm_store_actions import run

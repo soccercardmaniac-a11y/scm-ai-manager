@@ -21,20 +21,6 @@ VIEW_SCHEMA="""CREATE TABLE IF NOT EXISTS scma_qr_view(
 cache={}
 cache_lock=threading.Lock()
 
-def inspect_checkout(engine):
-    """Inspect public storefront checkout contract. No cart or order requests."""
-    if time.time()>1797946300:return
-    flags=engine.info['store_form_diagnostic']={}
-    try:
-        js=httpx.get(HOST+'/dist/js/checkout.min.js',trust_env=False,timeout=8).raise_for_status().text
-        for name in ('sendCheckoutForm','startPollingCheckoutStatus','submitForm'):
-            pts=list(re.finditer(name+r'\s*[:=]\s*function',js))
-            flags[name]=[re.findall(r'[a-zA-Z_$][a-zA-Z0-9_$./-]{1,38}',js[p.start():p.start()+2100])[:192] for p in pts[:1]]
-        flags['types']=sorted(set(re.findall(r'["\x27]([a-zA-Z0-9/_-]{1,40})["\x27]',js)) & {
-            'application/json','multipart/form-data','application/x-www-form-urlencoded','X-Requested-With',
-            'XMLHttpRequest','X-Redirect','X-Location','X-Sapo-Redirect','Location','GET','POST'})
-    except Exception as e:flags['error']=type(e).__name__
-
 def private_ticket(engine,cid,data):
     """A single owner-initiated, non-public payment intent. Never start on deploy."""
     from scm_desk import ready
@@ -84,6 +70,7 @@ class PaymentForm(HTMLParser):
         self.has_override=False
         self.billing_ids=set()
         self.invalid=[]
+        self.csrf=None
     def handle_endtag(self,tag):
         if tag=='select':self.region_select=False
     def handle_starttag(self,tag,attrs):
@@ -91,6 +78,8 @@ class PaymentForm(HTMLParser):
         if tag=='form':
             self.forms.append((a.get('method','get').lower(),a.get('action','')))
         name=a.get('name') or ''
+        if tag=='meta' and name.lower() in ('csrf-token','csrf_token','_csrf'):
+            self.csrf=a.get('content')
         if tag=='img':
             link=a.get('src') or a.get('data-src') or ''
             label=' '.join(str(a.get(k) or '') for k in ('id','class','alt','title'))
@@ -203,6 +192,8 @@ def form_fields(c,customer,code,report):
         value=saved.get(key)
         require(value and (key=='address1' or canonical_id(value)),'profile')
         fields[name]=str(value)
+    for field in ('billingAddress','billingDistrict','billingWard'):
+        if field in form.controls:fields.setdefault(field,'')
     fields.update(paymentMethod=METHOD,note=code)
     report['store_qr_billing']=dict(province='billingProvince' in fields,
                                     phone='billingPhone' in fields,shipping=False)
@@ -210,22 +201,49 @@ def form_fields(c,customer,code,report):
     # _method=patch only recalculates the checkout, even on a perfect form.
     require(not form.has_override or form.override.lower()=='patch','provider_form')
     report['store_method']='POST'
-    return target,fields,str(page.url)
+    return target,fields,str(page.url),form.csrf
+
+def submit_checkout(c,target,fields,referer,csrf=None):
+    headers={'Origin':HOST,'Referer':referer,'X-XHR-Referer':referer,
+             'X-Requested-With':'XMLHttpRequest','Accept':'text/html, application/xhtml+xml, application/xml',
+             'Content-Type':'application/x-www-form-urlencoded; charset=UTF-8'}
+    if csrf:headers['X-CSRF-Token']=csrf
+    return c.post(target,data=fields,headers=headers)
+
+def follow_checkout(c,link,base):
+    for _ in range(6):
+        target=urljoin(base,link)
+        require(target.startswith(HOST+'/checkout/'),'provider_form')
+        page=load_page(c,target)
+        if page.headers.get('X-Next-Redirect'):
+            link=page.headers['X-Next-Redirect']
+            base=str(page.url)
+            continue
+        if 'thankyou' in page.url.path.lower():return page
+        if 'processing' not in page.url.path.lower() and 'startPollingCheckoutStatus(' not in page.text:return page
+        # Sapo can queue the order. Only read its status, never resubmit.
+        time.sleep(1)
+        poll=re.search(r"""startPollingCheckoutStatus\(\s*["']([^"']+)["']""",page.text)
+        status=urljoin(str(page.url),poll.group(1)) if poll else str(page.url)
+        require(status.startswith(HOST+'/checkout/'),'provider_form')
+        rsp=c.get(status,headers={'X-Requested-With':'FetchApiRequest'})
+        link=rsp.headers.get('X-Next-Redirect') or rsp.headers.get('location') or str(page.url)
+        base=status
+    return page
 
 def official_page(c,r):
-    if r.is_redirect:return load_page(c,urljoin(str(r.url),r.headers['location']))
+    if r.is_redirect:return follow_checkout(c,r.headers['location'],str(r.url))
     r.raise_for_status()
-    for name in ('location','x-redirect','x-location'):
+    for name in ('x-next-redirect','location','x-redirect','x-location'):
         link=r.headers.get(name)
-        if link and urljoin(HOST,link).startswith(HOST+'/checkout/'):
-            return load_page(c,link)
+        if link:return follow_checkout(c,link,str(r.url))
     if 'json' in r.headers.get('content-type',''):
         obj=r.json()
         require(isinstance(obj,dict),'provider_form')
         loc=next((obj.get(k) for k in ('redirectUrl','redirect_url','url','redirect','returnUrl')
                   if isinstance(obj.get(k),str)),None)
         require(loc and urljoin(HOST,loc).startswith(HOST+'/checkout/'),'provider_form')
-        return load_page(c,loc)
+        return follow_checkout(c,loc,str(r.url))
     return r
 
 def verified_order(provider,q,db,report=None):
@@ -259,7 +277,15 @@ def verified_order(provider,q,db,report=None):
                     gateway=norm(o.get('gateway'))==norm(GATEWAY),
                     method=not o.get('payment_method_id') or str(o['payment_method_id'])==METHOD,
                     verified=verdict(q,o,rows,provider.gateway,db.now())=='waiting')
-        if report is not None:report['store_qr_checks']=checks
+        if report is not None:
+            report['store_qr_checks']=checks
+            report['store_qr_order']=dict(
+                buyer=canonical_id(o.get('customer_id') or (o.get('customer') or {}).get('id'))==q['cid'],
+                currency=o.get('currency')=='VND',total=vnd(o.get('total_price'))==HOLD,
+                note=order_note(o)==q['code'],web=o.get('source_name')=='web',
+                line=len(o.get('line_items') or [])==1,open=not (o.get('closed_on') or o.get('cancelled_on')),
+                pending_tx=bool(rows and all(r.get('status')=='pending' for r in rows)),
+                order_gateway=bool(o.get('gateway')),tx_gateway=any(norm(r.get('gateway'))==norm(GATEWAY) for r in rows))
         require(all(checks.values()),'review')
         return oid
 
@@ -312,6 +338,7 @@ def transaction(engine,cid,code,choice=None):
             return dict(verified=True,code=code,amount=HOLD,expires=q['expires'],provinces=PROVINCES)
         if saved:
             result=json.loads(saved['payload'])
+            if result.get('intermediate'):raise Stop('qr_image')
             if saved['verified'] and q['oid']:return result
             require(old and old['stage']!='review','review')
         else:
@@ -346,16 +373,16 @@ def transaction(engine,cid,code,choice=None):
         checkout(engine,cid,code,direct=True)
         mark('cart')
         with httpx.Client(base_url=HOST,follow_redirects=False,trust_env=False,timeout=8) as c:
-            target,fields,referer=form_fields(c,owner,code,report)
+            request=form_fields(c,owner,code,report)
             with db.tx() as tx:
                 from scm_public import eligible
                 require(eligible(db,tx,cid,code) and db.now()<q['expires']-8,'expired')
             # Durable at-most-once marker before the sole order-creating POST.
             mark('submitting')
-            reply=c.post(target,data=fields,headers={'Origin':HOST,'Referer':referer})
+            reply=submit_checkout(c,*request)
             report['store_qr_response']=reply.status_code
             report['store_qr_format']=reply.headers.get('content-type','').split(';')[0][:40]
-            report['store_qr_redirect']=bool(reply.headers.get('location'))
+            report['store_qr_redirect']=bool(reply.headers.get('location') or reply.headers.get('X-Next-Redirect'))
             page=official_page(c,reply)
             report['store_qr_result']=dict(
                 segments=len(page.url.path.split('/'))-1,
@@ -383,7 +410,11 @@ def transaction(engine,cid,code,choice=None):
             if image:result['image']=image
             elif is_receipt and str(page.url).startswith(HOST+'/checkout/') and not page.url.fragment:
                 result['receiptPage']=str(page.url)
-            else:raise Stop('qr_image')
+            else:
+                if str(page.url).startswith(HOST+'/checkout/') and not page.url.query:
+                    with db.tx() as tx:
+                        tx.do("INSERT INTO scma_qr_view VALUES(?,?,0)",code,json.dumps({'intermediate':str(page.url)}))
+                raise Stop('qr_image')
             # Persist only the official checkout response, scoped to this
             # customer's one active intent. Never repeat POST after a timeout.
             with db.tx() as tx:
