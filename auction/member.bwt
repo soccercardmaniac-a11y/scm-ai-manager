@@ -1,9 +1,12 @@
 {% comment %}SCM customer portal. The store renders the short-lived proof. Keep it out of URLs and browser storage.{% endcomment %}
 <section id="scm-live" data-version="__PORTAL_VERSION__" aria-labelledby="sl-title">
 <style>/*SCM_PORTAL_CSS*/</style>
+{% capture scm_clock %}{% if customer %}now{% else %}now{% endif %}{% endcapture %}{% assign scm_time = scm_clock | date: '%s' %}
 {% if customer %}
-{% assign scm_time = 'now' | date: '%s' %}{% capture scm_payload %}scm-wallet-v1.{{ customer.id }}.{{ scm_time }}{% endcapture %}
+{% capture scm_payload %}scm-wallet-v1.{{ customer.id }}.{{ scm_time }}{% endcapture %}
 <template id="sl-proof">{{ customer.id }}.{{ scm_time }}.{{ scm_payload | hmac_sha256: '__SERVER_ONLY__' }}</template>
+{% else %}
+<time hidden id="sl-time" data-page="{{ current_page | plus: 0 }}" data-query="{% if canonical_url contains 'scmview=' %}1{% else %}0{% endif %}">{{ scm_time }}</time>
 {% endif %}
 <div class="sl-wrap">
 <div class="sl-top"><div><div class="sl-kicker">SCM HOBBY STORE</div><h1 id="sl-title">Đấu giá thẻ</h1></div>

@@ -36,14 +36,15 @@ def is_manager(secret,cid):
     return bool(re.fullmatch('[a-f0-9]{24}',owner) and
                 hmac.compare_digest(owner,account_ref(secret,cid)))
 
-def verify(proof,secret,now):
+def verify(proof,secret,now,report=None):
     require(type(proof) is str and len(proof)<124,'session',401)
     match=re.fullmatch(r'([1-9][0-9]{0,18})\.([0-9]{10})\.([a-fA-F0-9]{64})',proof)
     require(match,'session',401)
     cid,stamp,signature=match.groups()
-    require(-15<=now-int(stamp)<=90,'session',401)
     expected=hmac.digest(identity_key(secret).encode(),(AUDIENCE+cid+'.'+stamp).encode(),'sha256').hex()
     require(hmac.compare_digest(signature.lower(),expected),'session',401)
+    if report is not None:report['sapo_age_seconds']=int(now)-int(stamp)
+    require(-15<=now-int(stamp)<=90,'session',401)
     return cid
 
 def throttle(bucket,limit):
@@ -104,7 +105,7 @@ def install(mcp,key,secret,info,engine):
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
             return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))
-        cid=verify(data.get('proof'),secret,time.time())
+        cid=verify(data.get('proof'),secret,time.time(),info)
         throttle('member:'+cid,50)
         if action not in ('view','open'):throttle('change:'+cid,15)
         info['signed_member_verified']=True

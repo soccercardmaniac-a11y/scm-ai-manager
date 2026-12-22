@@ -342,7 +342,7 @@ def mutate(engine,cid,data):
 
 def handle(secret,engine,info,data):
     require(type(data) is dict,'invalid',400)
-    cid=verify(data.get('proof'),secret,time.time())
+    cid=verify(data.get('proof'),secret,time.time(),info)
     require(is_manager(secret,cid),'forbidden',403)
     require(engine.ready() and getattr(engine.db,'desk',False),'storage',503)
     throttle('desk:'+cid,160)
