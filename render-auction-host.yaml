@@ -1,0 +1,14 @@
+# First apply the hosting portion of the disk configuration when starting on Free.
+# Single SCM server. This configuration requires a paid service and a durable volume.
+# Keep the Sapo API keys and payment controls in the Render dashboard.
+services:
+  - type: web
+    name: scm-ai-manager
+    runtime: python
+    region: singapore
+    plan: 0.5c-512mb
+    repo: https://github.com/soccercardmaniac-a11y/scm-ai-manager
+    branch: main
+    autoDeployTrigger: commit
+    buildCommand: pip install "mcp>=1.12,<2"
+    startCommand: python server.py
