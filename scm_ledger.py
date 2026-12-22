@@ -286,8 +286,10 @@ class Ledger:
                 data.update(end=l['stop'],deposit=HOLD,next=l['price']+l['step'] if l['bids'] else l['opening'],qrReady=self.live)
                 demo=scm_exercise.find(self,tx,lot)
                 if demo:
+                    allowed=scm_exercise.allowed(demo,cid)
                     data.update(practice=True,deposit=demo['deposit'],next=l['price']+l['step'],
-                                qrReady=bool(self.live and demo['deposit']))
+                                throughDay=bool(demo['through_day']),readOnly=not allowed,
+                                qrReady=bool(allowed and self.live and demo['deposit']))
                     if cid:data['leading']=demo['leader']==cid
                 if l['start']>t:data['status']='upcoming'
                 if member:
@@ -411,6 +413,7 @@ class Engine:
                            data['lot'],self.db.now(),self.db.now()+15)
                 require(lot and lot['id'] not in (PILOT,PRIVATE),'closed')
                 exercise=scm_exercise.find(self.db,tx,lot['id'])
+                if exercise:require(scm_exercise.allowed(exercise,cid),'forbidden',403)
                 require((op=='practiceBid' and exercise and exercise['deposit']==HOLD) or
                         (op=='bid' and not exercise),'invalid')
                 member=tx.one('SELECT cid FROM scma_member WHERE cid=?',cid)

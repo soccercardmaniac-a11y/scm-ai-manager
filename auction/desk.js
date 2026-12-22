@@ -5,6 +5,7 @@ const css=__SCM_CSS__;
 const esc=s=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const cash=n=>Number(n).toLocaleString('vi-VN')+'₫';
 const date=t=>t?new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'medium'}):'Chưa đặt';
+const closing=i=>date(i.throughDay?i.stop-1:i.stop);
 const vn=t=>t?new Date((t+25200)*1000).toISOString().slice(0,16):'';
 const stamp=s=>s?Date.parse(s+':00+07:00')/1000:null;
 const jpeg='data:image/jpeg;base64,';
@@ -200,7 +201,7 @@ export async function mount(host,ticket,showPrivateQR){
    $('#results').innerHTML=filter||search?noItems('Không có phiên phù hợp','',btn('reset','Bỏ bộ lọc')):noItems('Tạo phiên đấu giá đầu tiên','Thêm ảnh thẻ, đặt giá khởi điểm và bước giá. Bạn có thể chọn giờ mở sau.',btn('add','Thêm thẻ đấu giá','primary','','add'));
    return
   }
-  $('#results').innerHTML=results.map((i,k)=>`<button type="button" class="row" data-act="detail" data-id="${esc(i.id)}"><span class="thumb" id="thumb${k}">${icon('card')}</span><span class="name"><b>${esc(i.title)}</b><small>${esc(i.id)}</small></span>${badge(i.pilot?(i.status==='open'?'testing':i.status==='empty'?'finished':i.status):i.status)}<span><small>${i.pilot?'Cọc mỗi người':i.bids?'Giá cao nhất':'Khởi điểm'}</small><b>${cash(i.pilot?data.hold:i.price)}</b></span><span><small>${i.status==='upcoming'?'Giờ mở':'Giờ chốt'}</small>${date(i.status==='upcoming'?i.start:i.stop)}</span>${icon('next')}</button>`).join('');
+  $('#results').innerHTML=results.map((i,k)=>`<button type="button" class="row" data-act="detail" data-id="${esc(i.id)}"><span class="thumb" id="thumb${k}">${icon('card')}</span><span class="name"><b>${esc(i.title)}</b><small>${esc(i.id)}</small></span>${badge(i.pilot?(i.status==='open'?'testing':i.status==='empty'?'finished':i.status):i.status)}<span><small>${i.pilot?'Cọc mỗi người':i.bids?'Giá cao nhất':'Khởi điểm'}</small><b>${cash(i.pilot?data.hold:i.price)}</b></span><span><small>${i.status==='upcoming'?'Giờ mở':'Giờ chốt'}</small>${i.status==='upcoming'?date(i.start):closing(i)}</span>${icon('next')}</button>`).join('');
   (async()=>{
    for(const [k,item] of results.slice(0,24).entries()){
     if(here!==seq||expired)return;
@@ -307,7 +308,9 @@ export async function mount(host,ticket,showPrivateQR){
   const can=!!(data.live&&i.photos.length&&i.start&&i.stop&&i.opening>=data.minimum&&i.start>current.now);
   switch(i.phase){
    case 'archived':return action('restore','primary');
-   case 'draft':return btn('edit','Chỉnh sửa')+action('preview','primary',!i.photos.length||i.stop&&i.stop<=current.now)+action('publish','',!can)+action('archive','link')+(i.photos.length&&data.live?btn('rehearse','Thử 2 phút · Không thu tiền','',i.id)+btn('practiceQR','Thử 2 phút · Cọc thật 20.000₫','',i.id):'');
+   case 'draft':return btn('edit','Chỉnh sửa')+action('preview','primary',!i.photos.length||i.stop&&i.stop<=current.now)+action('publish','',!can)+action('archive','link')+(i.photos.length&&data.live?
+     btn('rehearse','Thử 2 phút · Không thu tiền','',i.id)+btn('practiceQR','Thử 2 phút · Cọc thật 20.000₫','',i.id)+
+     btn('dayOwner','Thử đến hết hôm nay · Chỉ quản trị','',i.id)+btn('dayPublic','Thử đến hết hôm nay · Công khai','',i.id):'');
    case 'preview':return action('hide')+action('publish','primary',!can);
    case 'listed':return ['upcoming','open'].includes(i.status)?action('cancel','danger'):''
   }
@@ -334,7 +337,7 @@ export async function mount(host,ticket,showPrivateQR){
   <div class="stack summary"><div class="bar">${badge(i.pilot?(i.status==='open'?'testing':i.status==='empty'?'finished':i.status):i.status)}<small>${esc(i.id)}</small></div>
   <h2>${esc(i.title)}</h2>${i.description?`<p class="lines">${esc(i.description)}</p>`:''}
   <div class="stats">${i.pilot?'':stat('Giá khởi điểm',cash(i.opening))+stat('Bước giá',cash(i.step))}${stat('Cọc mỗi người',cash(i.deposit??data.hold))}</div>
-  <div class="stats">${stat('Bắt đầu · giờ VN',date(i.start))}${stat('Kết thúc · giờ VN',date(i.stop))}</div>
+  <div class="stats">${stat('Bắt đầu · giờ VN',date(i.start))}${stat('Kết thúc · giờ VN',closing(i))}</div>
   ${i.phase==='listed'?`<div class="stats">${i.pilot?'':stat('Giá cao nhất',i.bids?cash(i.price):'Chưa có')+stat('Lượt trả giá',i.bids)}${stat('Người tham gia',i.participants)}</div>`:''}
   ${note?`<p class="note">${esc(note)}</p>`:''}
   <div class="bar">${actions(i)}${publicNow?'<a href="/dau-gia" target="_blank" rel="noopener" class="back">'+icon('eye')+'Xem trang khách</a>':''}</div>
@@ -495,6 +498,15 @@ export async function mount(host,ticket,showPrivateQR){
     const q=await change('privateQR',{amount:20000});
     data.privateQR=q;
     return showPrivateQR(q)
+   }
+   case 'dayOwner':case 'dayPublic':{
+    const i=current.item,owner=action==='dayOwner';
+    if(i.id!==id||i.phase!=='draft')throw Error('changed');
+    const stop=(Math.floor((current.now+25200)/86400)+1)*86400-25200;
+    const who=owner?'Mọi người đều xem được. Chỉ tài khoản quản trị này được thử cọc và trả giá.':'Mọi tài khoản đăng nhập đều được thử cọc và trả giá.';
+    if(!await ask('Mở phiên thử đến hết hôm nay?',i.title+'\nMở ngay đến '+date(stop-1)+' (giờ Việt Nam). Khởi điểm 0₫, bước 10.000₫. Không bán sản phẩm.\n'+who+'\nCọc thật 20.000₫ một lần qua ví hoặc QR Sapo. Khi chốt, hoàn toàn bộ cọc đã xác nhận vào ví SCM, kể cả người dẫn đầu.',owner?'Mở thử cho quản trị đến hết ngày':'Mở thử công khai đến hết ngày'))return;
+    const saved=await change('exercise',{id,rev:i.rev,opening:0,step:10000,duration:'today',stop,audience:owner?'owner':'public',amount:20000});
+    await refresh();return details(saved.id)
    }
    case 'rehearse':case 'practiceQR':{
     const i=current.item,amount=action==='practiceQR'?20000:0;

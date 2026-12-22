@@ -39,6 +39,7 @@ DB_SCHEMA = (
     "CREATE INDEX IF NOT EXISTS scma_item_by_phase ON scma_item(phase,updated)",
     scm_exercise.SCHEMA,
     scm_exercise.FREE_BIDS,
+    scm_exercise.DAY_SCHEMA,
     scm_checkout.SCHEMA,
 )
 
@@ -216,9 +217,10 @@ def lots(tx,now):
             item.update(pilot=True,description='Thử cọc thật trong 30 phút. Không bán thẻ. Hoàn toàn bộ tiền cọc về ví SCM khi kết thúc.')
         if item['phase']=='listed':
             item['participants']=scm_exercise.people(tx,item['id'])
-            demo=tx.one("SELECT deposit FROM scma_exercise WHERE lot=?",item['id'])
+            demo=tx.one("""SELECT e.deposit,d.lot AS through_day FROM scma_exercise e
+                           LEFT JOIN scma_exercise_day d ON d.lot=e.lot WHERE e.lot=?""",item['id'])
             if demo:
-                item.update(practice=True,opening=0,deposit=demo['deposit'])
+                item.update(practice=True,opening=0,deposit=demo['deposit'],throughDay=bool(demo['through_day']))
                 if item['status']=='empty':item['status']='finished'
             if item['status']=='open' and item['start']>now:item['status']='upcoming'
     return items
@@ -338,12 +340,12 @@ def check_product(engine,op,data):
     return (inspect_item(engine.provider,data.get('product'),sku,l['due']),sku)
 
 
-def write(engine,tx,data,t,op,checked):
+def write(engine,tx,data,t,op,checked,cid):
     db=engine.db
     if op=='save':
         return save(db,tx,data,t)
     if op=='exercise':
-        return scm_exercise.start(engine,tx,data,t)
+        return scm_exercise.start(engine,tx,data,t,cid)
     if op=='openPilot':
         require(ready(engine) and engine.info.get('qr_checkout')=='ready','offline')
         return launch(db,tx,data,t)
@@ -417,7 +419,7 @@ def mutate(engine,cid,data):
         if old:return old
         t=db.now()
         db.advance(tx,t)
-        subject=write(engine,tx,data,t,op,checked)
+        subject=write(engine,tx,data,t,op,checked,cid)
         tx.do('INSERT INTO scma_staff_log VALUES(?,?,?,?,?,?)',key,cid,digest,t,op,subject)
         return {'id':subject,'saved':True}
 

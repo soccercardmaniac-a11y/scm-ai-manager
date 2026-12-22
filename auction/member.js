@@ -119,7 +119,9 @@ function testPanel(i){
 function tickTest(){
  for(const label of lots.querySelectorAll('[data-closes]')){
   const rest=Math.max(0,+label.dataset.closes-clock());
-  label.textContent=rest?'Còn '+Math.floor(rest/60)+':'+String(rest%60).padStart(2,'0'):'Đã hết giờ';
+  const mins=Math.floor(rest/60)%60;
+  const duration=(rest>=3600?Math.floor(rest/3600)+':'+String(mins).padStart(2,'0'):mins)+':'+String(rest%60).padStart(2,'0');
+  label.textContent=rest?'Còn '+duration:'Đã hết giờ';
   if(!rest&&label.dataset.active==='yes'){
    label.dataset.active='no';
    for(const b of label.closest('article').querySelectorAll('.sl-btn'))b.disabled=true;
@@ -155,10 +157,10 @@ function renderLots(){
   if(item.practice){
    const bar=make('div',undefined,'sl-timing'),timer=make('strong',item.status==='finished'?'Đã kết thúc':'');
    if(item.status==='open'){timer.dataset.closes=item.end;timer.dataset.active='yes'}
-   bar.append(make('span','THỬ 2 PHÚT · KHÔNG BÁN'),timer);
+   bar.append(make('span',item.throughDay?'THỬ ĐẾN HẾT NGÀY · KHÔNG BÁN':'THỬ 2 PHÚT · KHÔNG BÁN'),timer);
    details.append(bar)
   }
-  details.append(make('h3',item.practice?item.title.replace(/^\[Thử 2 phút\] /,''):item.title));
+  details.append(make('h3',item.practice?item.title.replace(/^\[Thử (?:2 phút|đến hết ngày)\] /,''):item.title));
   if(item.description){const desc=p(item.description);desc.style.cssText='white-space:pre-line;overflow-wrap:anywhere';details.append(desc)}
   if(item.status==='preview'){
    details.append(p('Giới thiệu thẻ · Chưa nhận giá hoặc cọc'),pair('Giá khởi điểm dự kiến',vnd(item.price)),pair('Bước giá',vnd(item.step)));
@@ -166,7 +168,7 @@ function renderLots(){
    lots.append(section);continue
   }
   if(item.practice){
-   details.append(pair(item.bids?'Giá cao nhất':'Khởi điểm',vnd(item.price)),p(item.bids+' lượt trả giá · '+(item.status==='finished'?'Đã chốt ':'Chốt lúc ')+when(item.end)));
+   details.append(pair(item.bids?'Giá cao nhất':'Khởi điểm',vnd(item.price)),p(item.bids+' lượt trả giá · '+(item.status==='finished'?'Đã chốt ':'Chốt lúc ')+when(item.end-(item.throughDay?1:0))));
    if(item.status==='finished'){
     details.append(p((item.highest?'Bạn dẫn đầu lượt thử. ':'')+'Không phát sinh nghĩa vụ mua hàng.'+(item.deposit?' Cọc đã xác nhận được hoàn vào ví SCM.':'')));lots.append(section);continue
    }
@@ -176,7 +178,8 @@ function renderLots(){
    if(item.winner)details.append(p(item.paid?'Đã thanh toán':'Còn phải trả '+vnd(item.due)));
    if(item.winner&&!item.paid&&item.paymentReady)details.append(button('Thanh toán phần còn lại',()=>pay(item)))
   }else if(item.status==='open'){
-   if(!logged){const a=make('a','Đăng nhập để trả giá','sl-btn');a.href='/account/login?returnUrl=/dau-gia';details.append(a)}
+   if(item.readOnly)details.append(p('Bạn đang xem phiên thử nội bộ.'));
+   else if(!logged){const a=make('a','Đăng nhập để trả giá','sl-btn');a.href='/account/login?returnUrl=/dau-gia';details.append(a)}
    else if(state.manager&&!item.practice)details.append(p('Tài khoản quản trị không tham gia trả giá.'))
    else if(item.leading)details.append(p('Bạn đang dẫn đầu.'))
    else if(item.intent)details.append(button('Xem yêu cầu thanh toán',()=>instructions(item.intent)));
@@ -370,7 +373,7 @@ async function management(){
    if(data.accountRef)area.append(p('Mã tài khoản SCM · '+data.accountRef));
    return
   }
-  const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/desk.js?v=4');
+  const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/desk.js?v=5');
   const host=make('div');
   root.querySelector('.sl-wrap').replaceChildren(host);
   offset=data.now*1000-Date.now();

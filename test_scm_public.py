@@ -89,6 +89,67 @@ class Public(unittest.TestCase):
         self.assertEqual([d['opening'],d['step'],d['stop']-d['start'],d['deposit']],[0,10000,120,amount])
         return lot
 
+    def day_request(self,audience):
+        from scm_exercise import cutoff
+        from test_scm_desk import PHOTO
+        old=mutate(self.engine,OWNER,cmd('save',photos=[PHOTO],title='[Thử QR] DAKA',opening=1000000,step=10000))['id']
+        return cmd('exercise',id=old,rev=1,opening=0,step=10000,duration='today',
+                   stop=cutoff(self.t),amount=HOLD,audience=audience)
+
+    def test_day_rehearsal_owner_cutoff_and_no_sale(self):
+        from scm_exercise import cutoff
+        req=self.day_request('owner')
+        end=req['stop']
+        self.assertEqual((end+7*3600)%86400,0)
+        self.assertTrue(self.t<end<=self.t+86400)
+        self.assertEqual((cutoff(end-1),cutoff(end)),(end,end+86400))
+        for bad in [dict(stop=end+86400),dict(audience=None),dict(amount=0),dict(stop=end-1)]:
+            self.assertRaises(Stop,mutate,self.engine,OWNER,dict(req,**bad))
+        lot=mutate(self.engine,OWNER,req)['id']
+        self.assertEqual(lot,mutate(self.engine,OWNER,req)['id'])
+        self.assertRaises(Stop,mutate,self.engine,OWNER,dict(req,key=str(uuid.uuid4())))
+        self.assertEqual(detail(self.db,dict(id=req['id']))['item']['phase'],'draft')
+        self.reopen()
+        row=self.engine.public()['lots'][0]
+        self.assertTrue(row['throughDay'] and row['readOnly'])
+        self.assertFalse(row['qrReady'])
+        self.assertNotIn('only_cid',row)
+        self.assertEqual((row['end'],row['price'],row['next']),(end,0,10000))
+        ticket=cmd('practiceBid',lot=lot,price=10000,version=0,method='qr')
+        for method in ('wallet','qr','held'):
+            self.assertRaises(Stop,self.engine.handle,'22',dict(ticket,method=method))
+        self.assertRaises(Stop,self.engine.handle,'901',dict(ticket,activate=True))
+        self.assertFalse(detail(self.db,dict(id=lot))['orders'])
+        self.assertTrue(self.db.snapshot(OWNER)['lots'][0]['qrReady'])
+        q=self.engine.handle(OWNER,ticket)['ticket']
+        self.assertEqual((q['amount'],q['expires']),(HOLD,min(end,self.t+300)))
+        proof=self.make_order(q['code'])
+        self.t+=5
+        self.db.reconcile(*proof)
+        self.t=end-1
+        s=self.engine.handle(OWNER,cmd('practiceBid',lot=lot,version=0,price=10000,method='held'))
+        self.assertTrue(s['lots'][0]['leading'])
+        self.assertEqual(s['wallet']['held'],HOLD)
+        self.t=end
+        self.db.tick()
+        self.db.tick()
+        s=self.db.snapshot(OWNER)
+        self.assertEqual((s['wallet']['free'],s['wallet']['held']),(HOLD,0))
+        self.assertEqual(s['lots'][0]['status'],'finished')
+        self.assertIsNone(detail(self.db,dict(id=lot))['item']['due'])
+        self.assertRaises(Stop,self.engine.handle,OWNER,cmd('pay',lot=lot))
+        self.assertRaises(Stop,mutate,self.engine,OWNER,dict(req,key=str(uuid.uuid4())))
+
+    def test_day_rehearsal_explicit_public_scope(self):
+        req=self.day_request('public')
+        lot=mutate(self.engine,OWNER,req)['id']
+        self.assertFalse(self.db.snapshot('22')['lots'][0]['readOnly'])
+        self.assertEqual(self.engine.handle('22',cmd('practiceBid',lot=lot,version=0,
+                         price=10000,method='qr'))['ticket']['amount'],HOLD)
+        self.t=req['stop']
+        self.db.tick()
+        self.assertEqual(self.db.snapshot('22')['wallet']['held'],0)
+
     def test_fast_bids_are_not_sales(self):
         lot=self.rehearsal(0)
         first=self.engine.public()['lots'][0]
