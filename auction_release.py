@@ -75,7 +75,7 @@ def check_page(phase):
 
 def publish(client,api,asset,digest,out):
     cfg=ROOT/'auction_request.json'
-    out.update(state='idle',mode='practice_only',money=False)
+    out.update(state='idle',mode='practice_only',money=False,tag='menu1')
     if not cfg.is_file():return
     job=json.loads(cfg.read_text(encoding='utf-8'))
     require(job.keys()=={'release','valid_until'} and job['release']=='scm-auction-practice-v1','invalid_job')
@@ -91,7 +91,7 @@ def publish(client,api,asset,digest,out):
         return {x['key'] for x in get('themes/%d/assets.json'%THEME)['assets']}
     def read(key):return asset(client,THEME,key)
     def put(key,content):
-        require(key in (NAV,ALT,PAGE),'key_forbidden')
+        require(key==NAV,'key_forbidden')
         r=client.put(BASE+'themes/%d/assets.json'%THEME,json={'asset':{'key':key,'value':content}})
         out['last_http']=r.status_code
         require(200<=r.status_code<300,'write_asset')
@@ -103,7 +103,7 @@ def publish(client,api,asset,digest,out):
         require(len(found)<=1,'ambiguous_alias')
         if not found:return None
         p=found[0]
-        require(p.get('title')==TITLE and (MARKER in (p.get('content') or '') or p.get('template_layout')=='scmauction' and 'Phòng đấu giá thử của SCM Hobby Store.' in (p.get('content') or '')),'page_conflict')
+        require(p.get('title')==TITLE and (MARKER in (p.get('content') or '') or p.get('template_layout') in ('scmauction','page.scmauction') and 'Phòng đấu giá thử của SCM Hobby Store.' in (p.get('content') or '')),'page_conflict')
         return p
     active()
     original=read(NAV)
@@ -112,26 +112,11 @@ def publish(client,api,asset,digest,out):
     require(verified_nav(NAV,proposed,HEAD_HASH,digest),'nav_not_reversible')
     template=bundle()
     existing=page()
-    if not existing:
-        status=check_page('before')[0]
-        out['before']=status
-        require(status==404,'url_in_use')
-    out['state']='template'
-    if ALT in assets():
-        require(digest(read(ALT))==digest(template),'template_conflict')
-    else:put(ALT,template)
+    require(existing and existing.get('template_layout')=='page.scmauction','expected_existing_page')
+    require(ALT in assets() and digest(read(ALT))==digest(template),'template_conflict')
     out['template_verified']=True
-    out['state']='page'
-    if existing is None and page() is None:
-        active()
-        r=client.post(BASE+'pages.json',json={'page':{'title':TITLE,'alias':SLUG,'content':COPY,'template_layout':'scmauction','published':True}})
-        out['page_http']=r.status_code
-        require(200<=r.status_code<300,'page_create')
-        require(r.json().get('page',{}).get('alias')==SLUG,'alias_mismatch')
-    actual=page()
-    require(actual is not None,'page_readback')
-    out['layout_bound']=actual.get('template_layout')=='scmauction'
-    out['page_published']=bool(actual.get('published_on'))
+    out['layout_bound']=True
+    out['page_published']=bool(existing.get('published_on'))
     def see():
         for i in range(3):
             code,rendered,guest,nav,fallback=check_page(str(int(time.time()))+str(i))
@@ -140,18 +125,7 @@ def publish(client,api,asset,digest,out):
             time.sleep(2)
         return False
     out['state']='confirm_public'
-    if not see():
-        # Some API versions ignore template_layout. Use a bounded alias-only wrapper.
-        require(out['public_http']==200 and out['fallback'] and not out['rendered'] and not out['layout_bound'],'public_unverified')
-        active()
-        base=read(PAGE)
-        require(digest(base)==PAGE_HASH and read(PAGE)==base,'base_changed')
-        wrapper="{% if page.alias == 'dau-gia' %}\n"+template+"\n{% else %}\n"+base+"\n{% endif %}"
-        put(PAGE,wrapper)
-        if not see():
-            if digest(read(PAGE))==digest(wrapper):put(PAGE,base)
-            raise Stop('wrapper_unverified')
-        out['wrapped']=True
+    require(see(),'public_unverified')
     out['state']='navigation'
     if original!=proposed:
         active()

@@ -14,7 +14,8 @@ def mock_head():
 class Shop:
     def __init__(self):
         self.assets={ar.NAV:mock_head(),ar.PAGE:'<article>{{ page.content }}</article>'}
-        self.pages=[]
+        self.pages=[dict(alias=ar.SLUG,title=ar.TITLE,content=ar.COPY,template_layout='page.scmauction',published_on='now')]
+        self.assets[ar.ALT]=ar.bundle()
         self.writes=[]
         self.mode='normal'
     def api(self,client,method,path,params):
@@ -54,7 +55,7 @@ def run():
         request(-5)
         assert Shop().run()['state']=='expired'
         request(1200)
-        for mode in ['normal','wrap','fail']:
+        for mode in ['normal','fail']:
             s=Shop()
             s.mode=mode
             out=s.run()
@@ -65,6 +66,7 @@ def run():
             assert ar.reverse_nav(s.assets[ar.NAV])==mock_head()
             writes=s.writes[:]
             assert s.run()['state']=='live_verified' and s.writes==writes
+            assert writes==[ar.NAV]
         s=Shop()
         s.pages=[dict(alias='dau-gia',title='different')]
         assert s.run()['reason']=='page_conflict' and not s.writes

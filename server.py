@@ -291,7 +291,7 @@ async def health(request):
     return JSONResponse({'status':'ok'})
 
 def check_auction_support():
-    """One bounded, metadata-only check. No visitor-triggered calls."""
+    """Read-only evidence plus an expiring repository-approved release. No visitor-triggered calls."""
     if not KEY or not SECRET:
         return
     from auction_support import probe
