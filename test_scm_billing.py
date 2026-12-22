@@ -145,6 +145,23 @@ class Billing(unittest.TestCase):
         self.assertEqual(self.posts,[])
         self.assertEqual(self.s.api.writes,[])
 
+    def test_receipt_lookup_scope(self):
+        sent=[]
+        def route(r):
+            sent.append((str(r.url),parse_qs(r.content.decode())))
+            return httpx.Response(200,text='Order 3001')
+        report={}
+        order=dict(email='client@example.org',order_number=3001)
+        with type(self.shop)(base_url=pay.HOST,transport=httpx.MockTransport(route)) as client:
+            for path in ['https://example.org/checkout/verify','/checkout','/cart','/checkout/verify']:
+                page=httpx.Response(200,request=httpx.Request('GET',pay.HOST+'/checkout/thankyou/abc'),
+                  text=f'<form method="post" action="{path}"><input name="email"><input name="orderNumber"></form>')
+                form=pay.PaymentForm()
+                form.feed(page.text)
+                pay.confirm_receipt(client,page,form,order,report)
+        self.assertEqual(sent,[(pay.HOST+'/checkout/verify',{'email':[order['email']],'orderNumber':['3001']})])
+        self.assertNotIn(order['email'],str(report))
+
     def test_rejected_post_only_released_after_complete_no_order_check(self):
         from scm_order_recovery import release_empty_requests
         from test_scm_ledger import iso

@@ -71,6 +71,9 @@ class PaymentForm(HTMLParser):
         self.billing_ids=set()
         self.invalid=[]
         self.csrf=None
+        self.hidden={}
+        self.number_hint=''
+        self.qr_sources=[]
     def handle_endtag(self,tag):
         if tag=='select':self.region_select=False
     def handle_starttag(self,tag,attrs):
@@ -85,6 +88,9 @@ class PaymentForm(HTMLParser):
             label=' '.join(str(a.get(k) or '') for k in ('id','class','alt','title'))
             if 'qr' in (label+link[:64]).lower() or link.startswith('data:image/png;base64,'):
                 self.images.append((label,link))
+        if tag=='input' and name=='orderNumber':self.number_hint=a.get('placeholder') or ''
+        if tag=='input' and name and a.get('type')=='hidden':
+            self.hidden[name]=a.get('value') or ''
         if name=='_method':self.has_override=True
         if name=='_method' and (a.get('value') or '').upper() in ('PUT','POST','PATCH'):
             self.override=a['value']
@@ -313,6 +319,43 @@ def payment_image(page):
                 candidates.add(src)
     return next(iter(candidates)) if len(candidates)==1 else None
 
+def confirm_receipt(client,page,form,order,report):
+    """Use Sapo's order lookup form for this verified customer's own order only."""
+    if len(form.forms)!=1 or not {'email','orderNumber'}<=form.controls.keys():return page
+    method,path=form.forms[0]
+    link=urljoin(str(page.url),path)
+    target=urlsplit(link)
+    paths=[p for p in target.path.split('/') if p]
+    email=order.get('email') or (order.get('customer') or {}).get('email')
+    number=str(order.get('order_number') or order.get('name') or '').lstrip('#')
+    summary=report['store_receipt_lookup']=dict(
+        same=link.startswith(HOST+'/'),path=[p if re.fullmatch('[a-zA-Z_-]{1,28}',p) else '*' for p in paths],
+        fields=[k for k in form.controls if re.fullmatch('[a-zA-Z_-]{1,35}',k)],
+        billing=bool(email),numeric=number.isdecimal(),prefix='#' in form.number_hint,
+        hidden=len(form.hidden),method=method if method in ('post','get') else 'unknown')
+    if not (method=='post' and link.startswith(HOST+'/') and target.path.startswith('/checkout/')
+            and re.search('verify|validat|confirm|authenticate|thankyou|checkorder|lookup|identify',target.path,re.I)
+            and not any(s in page.text.lower() for s in ('captcha','one-time-code','g-recaptcha'))
+            and not {'paymentMethod','billingName','password','_method'}&form.controls.keys()
+            and all(k in ('email','orderNumber') or kind in ('hidden','submit','button') for k,kind in form.controls.items())
+            and number.isdecimal() and isinstance(email,str) and re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',email)):
+        return page
+    headers={'Origin':HOST,'Referer':str(page.url)}
+    if form.csrf:headers['X-CSRF-Token']=form.csrf
+    values=dict(form.hidden,email=email,orderNumber=('#' if summary['prefix'] else '')+number)
+    reply=client.post(link,data=values,headers=headers)
+    summary['response']=reply.status_code
+    summary['json']='json' in reply.headers.get('content-type','')
+    if reply.is_redirect or reply.headers.get('X-Next-Redirect'):
+        redirect=urljoin(link,reply.headers.get('X-Next-Redirect') or reply.headers['location'])
+        if not redirect.startswith(HOST+'/checkout/'):return page
+        reply=load_page(client,redirect)
+    if reply.status_code!=200:return page
+    summary.update(number=number in reply.text,confirmation='name="orderNumber"' in reply.text,
+                   qr='qr' in reply.text.lower(),same=reply.url.path==page.url.path,
+                   failed=bool(validation_errors(reply.text)))
+    return reply
+
 def receipt_result(q,order,report,client=None,*,preview=False):
     # The order token, not the cart's checkout token, identifies the Sapo
     # thank-you page. It must come from the independently matched order.
@@ -327,9 +370,18 @@ def receipt_result(q,order,report,client=None,*,preview=False):
             if str(page.url).split('?')[0]!=link:return result
             form=PaymentForm()
             form.feed(page.text)
+            if 'orderNumber' in form.controls:
+                page=confirm_receipt(client,page,form,order,report)
+                form=PaymentForm()
+                form.feed(page.text)
             number=str(order.get('order_number') or order.get('name') or '').lstrip('#')
             image=payment_image(page)
             report['store_receipt']=dict(number=bool(number and number in page.text),qr=bool(image),
+                sources=[{'data':src.startswith('data:'),'local':src.startswith('/'),'qrlabel':'qr' in label.casefold(),
+                    'viet':'vietqr' in src.lower(),'host':urlsplit(src).hostname if src.startswith('https://') else None}
+                    for label,src in form.images[:5]],
+                hints=[x for x in ('qrCode','qrImage','qr_code','qrcode','QRCode','QRCodeImage','paymentQr',
+                    'base64,','img.vietqr.io','qr-payment','bankTransfer','paymentMethod','MBBank','<canvas','<svg','data-qr') if x in page.text],
                 tags=[x for x in ('email','orderId','phone','token','orderToken','orderNumber',
                 'billingPhone','orderEmail','password','_method','contact','customerPhone','orderPhone',
                 'verificationCode','code','customerEmail') if x in form.controls],
