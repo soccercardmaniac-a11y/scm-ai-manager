@@ -73,7 +73,6 @@ class PaymentForm(HTMLParser):
         self.csrf=None
         self.hidden={}
         self.number_hint=''
-        self.qr_sources=[]
     def handle_endtag(self,tag):
         if tag=='select':self.region_select=False
     def handle_starttag(self,tag,attrs):
@@ -333,8 +332,8 @@ def confirm_receipt(client,page,form,order,report):
         fields=[k for k in form.controls if re.fullmatch('[a-zA-Z_-]{1,35}',k)],
         billing=bool(email),numeric=number.isdecimal(),prefix='#' in form.number_hint,
         hidden=len(form.hidden),method=method if method in ('post','get') else 'unknown')
-    if not (method=='post' and link.startswith(HOST+'/') and target.path.startswith('/checkout/')
-            and re.search('verify|validat|confirm|authenticate|thankyou|checkorder|lookup|identify',target.path,re.I)
+    if not (method=='post' and link.startswith(HOST+'/') and
+            re.fullmatch('/checkout/authenticate/[A-Za-z0-9_-]{8,128}',target.path)
             and not any(s in page.text.lower() for s in ('captcha','one-time-code','g-recaptcha'))
             and not {'paymentMethod','billingName','password','_method'}&form.controls.keys()
             and all(k in ('email','orderNumber') or kind in ('hidden','submit','button') for k,kind in form.controls.items())
@@ -363,6 +362,8 @@ def receipt_result(q,order,report,client=None,*,preview=False):
     require(isinstance(token,str) and re.fullmatch('[a-zA-Z0-9_-]{8,128}',token),'qr_image')
     link=HOST+'/checkout/thankyou/'+token
     result=dict(verified=True,code=q['code'],amount=HOLD,expires=q['expires'],receiptPage=link)
+    number=str(order.get('order_number') or order.get('name') or '').lstrip('#')
+    if re.fullmatch('[0-9]{1,18}',number):result['orderNumber']=number
     if preview:result['preview']=True
     if client is not None:
         try:
@@ -377,6 +378,9 @@ def receipt_result(q,order,report,client=None,*,preview=False):
             number=str(order.get('order_number') or order.get('name') or '').lstrip('#')
             image=payment_image(page)
             report['store_receipt']=dict(number=bool(number and number in page.text),qr=bool(image),
+                elements={tag:len(re.findall(r'<'+tag+r'\b',page.text,re.I)) for tag in ('iframe','canvas','img','svg','object','embed')},
+                qrNames=sorted(set(re.findall(r'(?:id|class)="([a-zA-Z_-]{0,24}[qQ][rR][a-zA-Z_-]{0,24})"',page.text)))[:10],
+                frameHosts=[urlsplit(src).hostname for src in re.findall(r'<iframe\b[^>]*\bsrc="(https://[^"]+)"',page.text,re.I)][:5],
                 sources=[{'data':src.startswith('data:'),'local':src.startswith('/'),'qrlabel':'qr' in label.casefold(),
                     'viet':'vietqr' in src.lower(),'host':urlsplit(src).hostname if src.startswith('https://') else None}
                     for label,src in form.images[:5]],
@@ -418,7 +422,7 @@ def finalize(engine,q,result,client=None):
     db=engine.db
     code=q['code']
     oid,order=verified_order(engine.provider,q,db,engine.info)
-    if not result or result.get('intermediate'):
+    if not result or result.get('intermediate') or (result.get('receiptPage') and order.get('token')):
         result=receipt_result(q,order,engine.info,client)
     with db.tx() as tx:
         require(db.now()<q['expires'] and tx.do("""UPDATE scma_intent SET oid=?,status='waiting'

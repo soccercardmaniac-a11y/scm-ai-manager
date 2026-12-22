@@ -3,6 +3,7 @@
 <style>/*SCM_PORTAL_CSS*/</style>
 {% assign scm_page = current_page | plus: 0 %}
 {% if customer %}
+<template id="sl-contact">{{ customer.email | escape }}</template>
 {% capture scm_payload %}scm-wallet-member-v2.{{ customer.id }}.{{ scm_page }}{% endcapture %}
 <template id="sl-proof">{{ customer.id }}.{{ scm_page }}.{{ scm_payload | hmac_sha256: '__SERVER_ONLY__' }}</template>
 {% else %}

@@ -2,6 +2,8 @@
 'use strict';
 const root=document.getElementById('scm-live');
 const pick=id=>document.getElementById('sl-'+id);
+const buyer=pick('contact')?.content.textContent.trim()||'';
+pick('contact')?.remove();
 const wallet=pick('wallet'),lots=pick('lots'),modal=pick('modal'),body=pick('body'),notice=pick('notice');
 const api='https://scm-ai-manager.onrender.com/scm/auction/v1';
 const vnd=n=>Number(n).toLocaleString('vi-VN')+'₫';
@@ -339,14 +341,32 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
    link.href=r.receiptPage;link.target='_blank';link.rel='noreferrer noopener';
    frame.title='Mã thanh toán Sapo';frame.referrerPolicy='no-referrer';
    frame.style.position='absolute';frame.style.visibility='hidden';frame.style.pointerEvents='none';
-   frame.setAttribute('sandbox','allow-scripts allow-same-origin');
+   frame.setAttribute('sandbox','allow-scripts allow-same-origin allow-forms');
+   let confirmed=false;
    frame.src=r.receiptPage;
    frame.onload=()=>{
     if(!frame.isConnected)return;
     try{
      const doc=frame.contentDocument;
+     const form=doc?.querySelector('form[action^="/checkout/authenticate/"],form[action*="/checkout/authenticate/"]');
+     if(!confirmed&&form&&form.method==='post'&&/^[0-9]{1,18}$/.test(r.orderNumber||'')&&buyer.includes('@')
+        &&new URL(form.action).origin===location.origin&&/^\/checkout\/authenticate\/[a-zA-Z0-9_-]{8,128}$/.test(new URL(form.action).pathname)
+        &&doc.location.pathname===new URL(r.receiptPage).pathname
+        &&form.elements.namedItem('email')&&form.elements.namedItem('orderNumber')
+        &&!doc.querySelector('input[type=password],[name=paymentMethod],[autocomplete=one-time-code],[class*=captcha]')){
+      const fields=new URLSearchParams(new FormData(form));
+      if([...fields.keys()].every(k=>['FormType','orderNumber','email'].includes(k))){
+       confirmed=true;
+       fields.set('orderNumber',r.orderNumber);fields.set('email',buyer);
+       const action=form.action;
+       fetch(action,{method:'POST',body:fields,mode:'same-origin',credentials:'same-origin',referrerPolicy:'same-origin',cache:'no-store'}).then(res=>{
+        if(frame.isConnected&&res.ok&&(preview||clock()<i.expires))frame.src=r.receiptPage
+       }).catch(()=>{});
+       return
+      }
+     }
      const scan=()=>{
-      if(!frame.isConnected||!doc)return;
+      if(!frame.isConnected||!doc||(!preview&&clock()>=i.expires))return;
       const matches=[...doc.querySelectorAll('img[alt*="qr" i],img[id*="qr" i],img[class*="qr" i],img[src*="vietqr" i],[class*="qr" i] img,[id*="qr" i] img,[id*="qr" i] canvas,[class*="qr" i] canvas,canvas[id*="qr" i],canvas[class*="qr" i]')].filter(el=>{
        const w=el.naturalWidth||el.width,h=el.naturalHeight||el.height;
        return w>=100&&w===h
@@ -376,7 +396,7 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
     }
     frame.removeAttribute('style');
     display.replaceChildren(frame,link)
-   },preview?10500:5200)
+   },preview?12000:9000)
   }else throw Error('qr_image')
  }catch(e){
   if(!timer.isConnected||!modal.open)return;

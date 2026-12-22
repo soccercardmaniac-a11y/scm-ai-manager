@@ -153,13 +153,13 @@ class Billing(unittest.TestCase):
         report={}
         order=dict(email='client@example.org',order_number=3001)
         with type(self.shop)(base_url=pay.HOST,transport=httpx.MockTransport(route)) as client:
-            for path in ['https://example.org/checkout/verify','/checkout','/cart','/checkout/verify']:
+            for path in ['https://example.org/checkout/authenticate/abcdefgh','/checkout','/cart','/checkout/authenticate/abcdefgh']:
                 page=httpx.Response(200,request=httpx.Request('GET',pay.HOST+'/checkout/thankyou/abc'),
                   text=f'<form method="post" action="{path}"><input name="email"><input name="orderNumber"></form>')
                 form=pay.PaymentForm()
                 form.feed(page.text)
                 pay.confirm_receipt(client,page,form,order,report)
-        self.assertEqual(sent,[(pay.HOST+'/checkout/verify',{'email':[order['email']],'orderNumber':['3001']})])
+        self.assertEqual(sent,[(pay.HOST+'/checkout/authenticate/abcdefgh',{'email':[order['email']],'orderNumber':['3001']})])
         self.assertNotIn(order['email'],str(report))
 
     def test_rejected_post_only_released_after_complete_no_order_check(self):
