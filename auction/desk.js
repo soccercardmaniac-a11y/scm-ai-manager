@@ -14,6 +14,7 @@ const paths={add:'M5 12h14M12 5v14',back:'m10 5-7 7 7 7M3 12h18',search:'M17 10a
 const icon=k=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
 const btn=(op,text,cls='',id='',ico='',disabled=false)=>`<button type="button" data-act="${esc(op)}" data-id="${esc(id)}" class="${cls}" ${disabled?'disabled':''}>${ico?icon(ico):''}${esc(text)}</button>`;
 const badge=s=>`<span class="badge ${esc(s)}">${esc(states[s]||s)}</span>`;
+const paymentBadge=s=>s==='expired'?'<span class="badge expired">Hết hạn</span>':badge(s);
 const who=cid=>btn('customer','Khách #'+cid,'link',cid);
 const stat=(name,val)=>`<div><small>${esc(name)}</small><b>${esc(val)}</b></div>`;
 const grid=(titles,rows)=>rows.length?`<div class="scroll"><table><thead><tr>${titles.map(t=>'<th>'+esc(t)+'</th>').join('')}</tr></thead><tbody>${rows.map(cols=>'<tr>'+cols.map(val=>'<td>'+val+'</td>').join('')+'</tr>').join('')}</tbody></table></div>`:'<p class="muted pad">Chưa có dữ liệu.</p>';
@@ -342,7 +343,7 @@ export async function mount(host,ticket,showPrivateQR){
   ${i.status==='won'?paySummary(i):''}
   ${i.phase==='listed'?box('Lịch sử trả giá',grid(['Lượt','Khách hàng','Giá trả','Thời gian'],d.bids.map(b=>[b.n,who(b.cid),cash(b.price),date(b.at)])))+
    box('Cọc theo người tham gia',grid(['Khách hàng','Nguồn','Tiền cọc','Trạng thái'],d.holds.map(h=>[who(h.cid),h.source==='wallet'?'Ví SCM':'QR Sapo',cash(data.hold),badge(h.status)])))+
-   box('Giao dịch Sapo',grid(['Đơn','Khách hàng','Nội dung','Số tiền','Trạng thái'],d.orders.map(o=>[esc(o.oid||'—'),who(o.cid),o.kind==='deposit'?'Cọc':'Giá còn lại',cash(o.amount),badge(o.status)]))):''}
+   box('Giao dịch Sapo',grid(['Đơn','Khách hàng','Nội dung','Số tiền','Trạng thái'],d.orders.map(o=>[esc(o.oid||'Chưa liên kết'),who(o.cid),o.kind==='deposit'?'Cọc':'Giá còn lại',cash(o.amount),paymentBadge(o.status)]))):''}
   ${d.history.length?`<details class="panel"><summary>Nhật ký quản lý</summary>${grid(['Thao tác','Thời gian'],d.history.map(h=>[esc(opLabel[h.action]||h.action),date(h.at)]))}</details>`:''}
   </div>`)
  }
@@ -363,7 +364,7 @@ export async function mount(host,ticket,showPrivateQR){
    const active=privateStatus&&privateStatus.expires>data.now&&['created','waiting'].includes(privateStatus.status);
    const check=!showPrivateQR?'':!privateStatus||active?
     '<div class="bar">'+btn('privateQR',active?'Xem lại QR riêng':'Kiểm tra QR riêng 20.000₫')+'</div>':
-    '<p>Đơn kiểm tra riêng · '+esc(states[privateStatus.status]||privateStatus.status)+'</p>';
+    '<p>Đơn kiểm tra riêng · '+paymentBadge(privateStatus.status)+'</p>';
    return '<h2>Cọc qua QR Sapo</h2><p>Đã bật nhận cọc. Mỗi người cọc 20.000₫ một lần cho mỗi phiên.</p>'+
     check+
     (test?`<p>${test.status==='open'?'Phiên thử kết thúc lúc '+date(test.stop)+' (giờ Việt Nam).':'Phiên thử đã kết thúc.'} Toàn bộ cọc được hoàn về ví SCM khi chốt phiên.</p><div class="bar">${btn('detail','Chi tiết phiên thử','',test.id)}${back}</div>`:

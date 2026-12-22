@@ -53,6 +53,8 @@ def eligible(db,tx,cid,code):
 def leases(tx,t):
     rows=tx.rows("""SELECT a.code FROM scma_checkout a JOIN scma_intent i ON i.code=a.code
              JOIN scma_lot l ON l.id=i.lot WHERE i.status='created' AND i.expires>?
+             AND NOT EXISTS(SELECT 1 FROM scma_inline x WHERE x.code=a.code
+                 AND x.stage IN ('profile','provider_form','amount','note','qr_image'))
              AND l.status='open' AND l.stop>?""",t,t)
     return {r['code'] for r in rows}
 

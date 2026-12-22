@@ -4,8 +4,6 @@ import threading
 import base64
 import re
 from html.parser import HTMLParser
-from pathlib import Path
-import json
 from urllib.parse import urljoin,urlsplit
 import httpx
 from scm_identity import HOST,require,Stop
@@ -172,17 +170,19 @@ def form_fields(c,customer,code,report):
     target=urljoin(str(page.url),form.forms[0][1])
     require(target.startswith(HOST+'/checkout') and re.match(r'^/checkout(?:/|$)',urlsplit(target).path),'provider_form')
     fields={k:v for k,v in customer.items() if k in ('email','billingName','billingPhone') and k in form.controls}
-    if 'billingPhone' in fields and form.region:fields['billingPhoneRegion']=form.region
+    if 'billingPhone' in fields and 'billingPhoneRegion' in form.controls:
+        fields['billingPhoneRegion']=form.region or 'VN'
     saved=customer.get('savedBilling') or {}
     # No delivery selection or shipping address. If the shop mandates
     # billing data, use only that customer's existing Sapo billing profile.
+    report['store_qr_form']=form_summary(form,page)
     for name,key in (('billingAddress','address1'),('billingProvince','province_id'),('billingDistrict','district_id'),('billingWard','ward_id')):
         if name not in form.required:continue
         value=saved.get(key)
         require(value and (key=='address1' or canonical_id(value)),'profile')
         fields[name]=str(value)
-    report['store_qr_form']=form_summary(form,page)
     fields.update(paymentMethod=METHOD,note=code)
+    require(not form.has_override or form.override,'provider_form')
     if form.override:fields['_method']=form.override
     report['store_method']=form.override or 'POST'
     return target,fields,str(page.url)
@@ -294,32 +294,3 @@ def transaction(engine,cid,code):
         report['store_qr_error_at']=stage
         mark(err)
         raise Stop(err) from None
-
-def check_cart(provider,report):
-    """One integration check, no customer cookies, shipping details, orders or payments."""
-    cfg=json.loads(Path(__file__).with_name('portal_release.json').read_text())
-    if not 0<cfg.get('cart_check_until',0)-time.time()<1800:return
-    try:
-        with provider.client() as c:
-            rows=provider.read(c,'products.json',limit=100)['products']
-            v=next(v for p in rows if p.get('alias')=='scm-toploader-35pt-25-cai' and p.get('published_on')
-                   for v in p['variants'] if v.get('inventory_quantity',0)>0 and vnd(v['price'])==35000)
-        with httpx.Client(base_url=HOST,timeout=10,trust_env=False,follow_redirects=False) as shop:
-            boot_cart(shop,str(v['id']))
-            try:
-                r=load_page(shop,'/checkout')
-                form=PaymentForm()
-                form.feed(r.text)
-                # Report only field types and known capabilities. Never output any values,
-                # order identifiers, tokens, HTML, tracking parameters or URLs.
-                report['store_payment_form']=dict(
-                    requirements=form_summary(form,r),
-                    checkout=r.url.path.startswith('/checkout'),
-                    forms=[m if m in ('post','get') else 'other' for m,_ in form.forms],
-                    fields={k:v for k,v in form.controls.items() if re.fullmatch('[a-zA-Z]+',v)},
-                    qr=form.auto,method=METHOD in r.text)
-            finally:
-                cart=shop.post('/cart/change.js',data={'line':'1','quantity':'0'}).raise_for_status().json()
-                report['store_cart_remove']='passed' if cart.get('item_count')==0 else 'review'
-    except Exception as exc:
-        report['store_checkout_check']=exc.reason if isinstance(exc,Stop) else type(exc).__name__

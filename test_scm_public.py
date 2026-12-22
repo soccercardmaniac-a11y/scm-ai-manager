@@ -160,7 +160,7 @@ class Public(unittest.TestCase):
         def stub(r):
             if r.url.path=='/checkout':
                 if r.method=='GET':
-                    return httpx.Response(200,text='<form method="post" action="/checkout"><input name="email"><input name="billingName"><input name="note"><input name="paymentMethod" value="7665769"></form>')
+                    return httpx.Response(200,text='<form method="post" action="/checkout"><input type="hidden" name="_method" value="patch"><input name="email"><input name="billingName"><input name="note"><input name="paymentMethod" value="7665769"></form>')
                 seen.append(r.content)
                 return httpx.Response(302,headers={'Location':'/checkout/thankyou/sample'})
             return httpx.Response(200,json=cart)
@@ -173,6 +173,7 @@ class Public(unittest.TestCase):
             self.assertTrue(result['receiptPage'].endswith('/thankyou/sample'))
             self.assertEqual(len(seen),1)
             self.assertNotIn(b'billingAddress',seen[0])
+            self.assertIn(b'_method=patch',seen[0])
             self.assertIn(b'paymentMethod=7665769',seen[0])
             self.assertIn(code.encode(),seen[0])
         self.assertRaises(Stop,self.engine.handle,'22',req)
@@ -185,6 +186,29 @@ class Public(unittest.TestCase):
         self.t+=LENGTH
         self.assertRaises(Stop,self.engine.handle,OWNER,req)
         scm_checkout.cache.pop(code,None)
+
+    def test_form_rejection_never_creates_another_order_or_holds_stock(self):
+        import httpx,scm_checkout
+        self.launch()
+        code=self.reserve()['ticket']['code']
+        req=dict(op='directQR',code=code)
+        seen=[]
+        def reject(r):
+            seen.append(r.method)
+            return httpx.Response(200,text='<form><input name="paymentMethod"><span class="field__message--error">Vui lòng nhập địa chỉ</span></form>')
+        shop=httpx.Client(base_url='https://scmhobbystore.com',transport=httpx.MockTransport(reject))
+        with patch.object(scm_checkout,'contact',return_value={}),\
+                patch.object(scm_checkout.httpx,'Client',return_value=shop),\
+                patch.object(scm_checkout,'form_fields',return_value=('/checkout',{},'https://scmhobbystore.com/checkout')):
+            for _ in range(2):
+                with self.assertRaises(Stop) as exc:self.engine.handle(OWNER,req)
+                self.assertEqual(exc.exception.reason,'provider_form')
+            self.assertEqual(seen,['POST'])
+            self.assertEqual(self.engine.info['store_qr_validation'],['address'])
+        sweep(self.engine)
+        self.assertFalse(self.api.deposit['published_on'])
+        self.assertEqual(self.api.v['inventory_quantity'],0)
+        self.assertEqual(self.db.snapshot(OWNER)['wallet']['held'],0)
 
     def test_private_qr_restricted_and_never_becomes_a_sale(self):
         from scm_public import PRIVATE
