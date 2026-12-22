@@ -292,7 +292,7 @@ async def health(request):
 
 import scm_identity,scm_portal,scm_ledger,scm_hold,scm_desk,logging
 logging.getLogger("httpx").setLevel(logging.WARNING)
-auction_status=theme_info['auction_release']={'tag':'desk3','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+auction_status=theme_info['auction_release']={'tag':'qr-check1','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
 auction_engine=scm_ledger.Engine(KEY,SECRET,auction_status)
 scm_identity.install(mcp, KEY, SECRET, auction_status, auction_engine)
 scm_desk.install(mcp,SECRET,auction_engine,auction_status)
@@ -308,6 +308,11 @@ def check_auction_support():
             auction_status['qr_metadata']='http_'+str(err.response.status_code)
         except Exception as err:
             auction_status['qr_metadata']='unavailable_'+type(err).__name__
+        try:
+            from scm_qr import profile
+            auction_status['qr_capabilities']=profile(auction_engine.provider)
+        except Exception as err:
+            auction_status['qr_capabilities']='unavailable_'+type(err).__name__
 
 if __name__=='__main__':
     Thread(target=startup, daemon=True).start()
