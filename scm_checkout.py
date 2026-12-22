@@ -22,43 +22,57 @@ cache={}
 cache_lock=threading.Lock()
 
 def inspect_checkout(engine):
-    """Collect the public client contract only, never customer or checkout data."""
+    """Read-only check on the shop owner's unlinked trial. Never generate an order or display its details."""
     if time.time()>1797948000:return
     diag=engine.info['store_form_diagnostic']={}
     try:
-        js=httpx.get(HOST+'/dist/js/checkout.min.js',trust_env=False,timeout=8).raise_for_status().text
-        for name in ('handleCheckoutSubmit','sendCheckoutForm','startPollingCheckoutStatus','submitForm','serializeForm'):
-            match=re.search(name+r'\s*[:=]\s*function',js)
-            if match:
-                parts=js[match.start():match.start()+1800]
-                diag[name]=re.findall(r'[\w$./-]{1,48}|[!?:=]+',parts)[:290]
-    except Exception as e:diag['error']=type(e).__name__
-    try:
+        from scm_qr import inspect_order,matches_number
         for _ in range(24):
             if engine.db and engine.db.desk:break
             time.sleep(1)
         with engine.db.tx() as tx:
-            prev=tx.one("SELECT oid,cid FROM scma_qr_test WHERE status='verified' AND oid IS NOT NULL LIMIT 1")
-        if not prev or not canonical_id(prev['oid']):return
+            q=tx.one("""SELECT i.* FROM scma_intent i JOIN scma_qr_test a ON a.cid=i.cid
+                JOIN scma_exercise e ON e.lot=i.lot JOIN scma_inline x ON i.code=x.code
+                WHERE a.status='verified' AND i.kind='deposit' AND i.amount=20000 AND x.stage='pending'
+                ORDER BY i.created DESC LIMIT 1""")
+        if not q:return
         with engine.provider.client() as c:
-            obj=engine.provider.read(c,'orders/'+str(prev['oid'])+'.json')['order']
-        if (canonical_id(obj.get('customer_id') or (obj.get('customer') or {}).get('id'))!=prev['cid']
-            or canonical_id(obj.get('id'))!=str(prev['oid'])):return
-        diag['confirmedFields']=[k for k in ('billing_address','shipping_address','checkout_url',
-            'checkout_id','checkout_token','order_status_url','payment_url','thank_you_url',
-            'confirmation_url','payment_method_id','gateway','gateway_name','reference') if obj.get(k)]
-        diag['billingFields']=[k for k in ('address1','district','district_id','ward','ward_id',
-            'province','province_id','city','phone','zip','country_id') if (obj.get('billing_address') or {}).get(k)]
-        diag['coverage']=True
-        with engine.db.tx() as tx:
-            attempt=tx.one("""SELECT i.created,i.code,i.oid FROM scma_intent i JOIN scma_inline s ON i.code=s.code
-                WHERE i.cid=? AND i.kind='deposit' ORDER BY i.created DESC LIMIT 1""",prev['cid'])
-        if attempt:
-            from scm_order_recovery import no_matching_order
-            with engine.provider.client() as c:
-                orders=engine.provider.read(c,'orders.json',limit=100,page=1)['orders']
-            diag['no_order']=not attempt['oid'] and no_matching_order(orders,attempt)
-    except Exception as e:diag['preflight']=type(e).__name__
+            orders=engine.provider.read(c,'orders.json',limit=80,page=1)['orders']
+            matching=[o for o in orders if matches_number(o,'1025') and vnd(o.get('total_price'))==HOLD]
+            diag['count']=len(matching)
+            if len(matching)!=1:return
+            meta=matching[0]
+            oid=canonical_id(meta.get('id'))
+            o,rows=inspect_order(engine.provider,c,oid)
+        if not matches_number(o,'1025') or canonical_id(o['id'])!=oid:return
+        token=str(o.get('checkout_token') or '')
+        signed=order_note(o)==q['code']
+        owned=canonical_id(o.get('customer_id') or (o.get('customer') or {}).get('id'))==q['cid']
+        diag.update(detail=signed,buyer=owned,summary=order_note(meta)==q['code'],linked=q['oid']==oid,
+            contains=q['code'] in order_note(o),gateway=norm(o.get('gateway'))==norm(GATEWAY),
+            exact=verdict(q,o,rows,engine.provider.gateway,q['expires']-1)=='waiting',
+            ordered=q['created']<=instant(o.get('created_on'))<q['expires'],line=len(o.get('line_items') or [])==1,
+            pending=o.get('financial_status')=='pending',token=bool(re.fullmatch('[a-zA-Z0-9_-]{8,128}',token)),
+            closed=bool(o.get('closed_on') or o.get('cancelled_on')),transactions=len(rows),
+            tx_pending=all(r.get('status')=='pending' for r in rows),
+            tx_gateway=any(norm(r.get('gateway'))==norm(GATEWAY) for r in rows),
+            tx_method=any(str(r.get('payment_method_id'))==METHOD for r in rows),
+            order_method=str(o.get('payment_method_id'))==METHOD,
+            tokenFields=[k for k in ('checkout_token','checkout_id','checkout_url','payment_url','order_status_url','thank_you_url','token') if o.get(k)])
+        if not (owned and signed and diag['token'] and diag['ordered'] and diag['pending']):return
+        with httpx.Client(base_url=HOST,follow_redirects=False,trust_env=False,timeout=8) as c:
+            page=load_page(c,'/checkout/'+token)
+            diag.update(segments=len(page.url.path.split('/'))-1,receipt='thankyou' in page.url.path.lower(),
+                checkout='/checkout/' in page.url.path,contains_token=token in page.url.path,
+                inline=bool(payment_image(page)),order_number='1025' in page.text,qr='qr' in page.text.lower(),
+                form='name="paymentMethod"' in page.text,signs=checkout_signals(page,{}))
+            brief=PaymentForm()
+            brief.feed(page.text)
+            diag['qrSources']=[dict(png=src.startswith('data:image/png'),absolute=src.startswith('https://'),
+                local=src.startswith('/'),viet='vietqr' in src.lower(),qrlabel='qr' in label.lower()) for label,src in brief.images[:4]]
+            diag['qrTags']=[x for x in ('qrCode','qr-code','qr_code','QRCode','qrcode','qrImage','vietqr','MBBank','bankTransfer','thanh toán','QR động','Chuyển khoản QR tự động') if x in page.text]
+    except httpx.HTTPStatusError as e:diag['http']=e.response.status_code
+    except Exception as e:diag['error']=type(e).__name__
 
 def checkout_signals(page,fields):
     # Fixed categories only. Neither customer values nor checkout IDs go to diagnostics.
