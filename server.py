@@ -291,16 +291,13 @@ async def health(request):
     return JSONResponse({'status':'ok'})
 
 def check_auction_support():
-    """Guest readback only. No order access or writes by the auction module."""
-    from auction_release import check_page
-    report=theme_info.setdefault('auction_release',{'state':'checking','mode':'practice_only','money':False,'tag':'audit1'})
+    from wallet_preflight import check
+    report=theme_info.setdefault('auction_release',{})
     try:
-        code,rendered,guest,navigation,_=check_page('verify')
-        ok=code==200 and rendered and guest and navigation
-        report.update(state='live_verified' if ok else 'review',public_http=code,
-                      rendered=rendered,guest_verified=guest,nav_visible=navigation)
-    except Exception:
-        report.update(state='unavailable')
+        with httpx.Client(auth=(KEY,SECRET), timeout=15, follow_redirects=False,trust_env=False) as c:
+            check(c,api,get_asset,digest,report)
+    except Exception as e:
+        report.update(state='stopped',error=type(e).__name__)
 
 if __name__=='__main__':
     Thread(target=startup, daemon=True).start()
