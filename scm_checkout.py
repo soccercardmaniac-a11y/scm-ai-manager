@@ -373,7 +373,34 @@ def confirm_receipt(client,page,form,order,report):
                    failed=bool(validation_errors(reply.text)))
     return reply
 
-def native_payment(client,order,number,report):
+def preview_shape(page,order,number):
+    """Describe the structure of an owner's preview with fixed labels only."""
+    raw=page.text.casefold()
+    out=response_shape(page)
+    paths='qr pay paid order paymentstatus polling paymentsuccess paymentprocessing payon cancellation failure checkout cart billing completed processingstatus mbbankqr mbbankvietqr qrpayment qrcode authenticate shipping auth login orderconfirmation paymentconfirm confirmation step finish external banktransfer banktransferqr transferqr transaction paynow paymentresult validate result thanks paymentrequest loading paymentretry retry pending mbbankpayment paymentgateway notification gateway waiting process processingpayment thankyou redirecttopayment paymentredirect paymentverification expired wait checking qrtransfer paymentinfo'.split()
+    out['segments']=[p if p in paths else '*' for p in page.url.path.casefold().split('/') if p]
+    out['query']=bool(page.url.query)
+    out['matches']=[k for k,v in (('order',number),('oid',order.get('id')),('checkout',order.get('checkout_token')),('token',order.get('token')),('note',order_note(order))) if v and str(v) in page.text]
+    out['same']=[k for k in ('token','checkout_token') if order.get(k) and order[k] in page.url.path]
+    out['nodes']={tag:len(re.findall('<'+tag+r'\b',raw)) for tag in ('a','div','svg','use','path','canvas','rect','image','object','table','textarea','noscript')}
+    keys='qr getqr refreshqr qrcode qr_code qr-code mbbank mb-bank vietqr payon callback paymenturl transfer 000201 sapopay sapo-payment vaaccount amount viet_qr bankcode paymentinfo orderid transactionid paymentorder order_id paymentid paymentdata payment_data payment-link transfercontent retry redirecturi redirecturl polling status fetch( axios xhr xmlhttprequest setinterval settimeout reload() hosted payment_status payment_status_url data-status data-token countdown pending failure checkout.min.js checkout.vendor.min.js createpayment nexturl checkpayment confirmorder waiting bankname startpolling paymentgateway mbpay checkstatus message generateqr payqr returnurl sapoqr error invalid timedout javascript:void paymenterror'.split()
+    out['key']=[k for k in keys if k in raw]
+    phrases='quét|thanh toán|mã đơn|chuyển tiền|giao dịch|chuyển khoản|nội dung|phương thức|ngân hàng|đang chờ|đang xử lý|vui lòng|đăng nhập|tiếp tục|đang chuyển|trở lại|xác nhận|cảm ơn|thành công|lỗi|chưa thanh toán|kiểm tra|hiện tại|không thể|cổng thanh toán|được tạo|thất bại|không tìm thấy|bấm vào|thử lại|chọn lại|mã qr|hỗ trợ|đang tạo|chưa hoàn thành|đặt hàng|tạo đơn|chờ xử lý|vận chuyển|sản phẩm|xác minh|địa chỉ|giỏ hàng|chuyển hướng|giây|bị hủy|xin lỗi|không khả dụng|thông báo|cọc đấu giá|còn lại|tải lại|đã hoàn tất|tự động|đã được|quá trình|hết thời gian|theo dõi|trang chủ|lưu ý|thao tác|trình duyệt|hết hàng|hỗ trợ thanh toán|khởi tạo|hoàn tất|quay lại|đã nhận|ghi nhận|chuyển trang|mở ứng dụng|nhập thông tin'.split('|')
+    out['display']=[]
+    class Reader(HTMLParser):
+        hide=False
+        def handle_starttag(self,tag,a):
+            if tag in ('script','style'):self.hide=True
+        def handle_endtag(self,tag):
+            if tag in ('script','style'):self.hide=False
+        def handle_data(self,text):
+            if self.hide:return
+            matching=[k for k in phrases if k in text]
+            if matching and len(out['display'])<22:out['display'].append(matching[:6])
+    Reader().feed(raw)
+    return out
+
+def native_payment(client,order,number,report,*,preview=False):
     """Read the original pending Sapo checkout, never resubmit or expose its form.
 
     Only accept a labelled QR from a payment page bound to the independently
@@ -407,6 +434,9 @@ def native_payment(client,order,number,report):
         form=PaymentForm()
         form.feed(page.text)
         summary=report['store_native']
+        if preview:
+            try:summary['layout']=preview_shape(page,order,number)
+            except Exception:pass
         summary.update(lookup='orderNumber' in form.controls,checkout='paymentMethod' in form.controls,
                        candidates=len(form.images),inline=bool(payment_image(page)))
         if {'paymentMethod','billingName','password','orderNumber'}&form.controls.keys():return
@@ -448,7 +478,7 @@ def receipt_result(q,order,report,client=None,*,preview=False):
         except (ValueError,Stop,httpx.HTTPError):pass
         if not result.get('image') and (preview or time.time()<q['expires']-2):
             try:
-                image=native_payment(client,order,number,report)
+                image=native_payment(client,order,number,report,preview=preview)
                 if image:
                     result.pop('receiptPage',None)
                     result['image']=image
