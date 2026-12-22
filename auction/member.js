@@ -348,20 +348,19 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
     if(!frame.isConnected)return;
     try{
      const doc=frame.contentDocument;
-     const form=doc?.querySelector('form[action^="/checkout/authenticate/"],form[action*="/checkout/authenticate/"]');
+     const form=doc?.querySelector('form[action*="authenticate/"]');
      if(!confirmed&&form&&form.method==='post'&&/^[0-9]{1,18}$/.test(r.orderNumber||'')&&buyer.includes('@')
         &&new URL(form.action).origin===location.origin&&/^\/checkout\/authenticate\/[a-zA-Z0-9_-]{8,128}$/.test(new URL(form.action).pathname)
-        &&doc.location.pathname===new URL(r.receiptPage).pathname
+        &&doc.location.origin===location.origin&&doc.location.pathname.startsWith('/checkout/')
         &&form.elements.namedItem('email')&&form.elements.namedItem('orderNumber')
         &&!doc.querySelector('input[type=password],[name=paymentMethod],[autocomplete=one-time-code],[class*=captcha]')){
       const fields=new URLSearchParams(new FormData(form));
       if([...fields.keys()].every(k=>['FormType','orderNumber','email'].includes(k))){
        confirmed=true;
-       fields.set('orderNumber',r.orderNumber);fields.set('email',buyer);
-       const action=form.action;
-       fetch(action,{method:'POST',body:fields,mode:'same-origin',credentials:'same-origin',referrerPolicy:'same-origin',cache:'no-store'}).then(res=>{
-        if(frame.isConnected&&res.ok&&(preview||clock()<i.expires))frame.src=r.receiptPage
-       }).catch(()=>{});
+       form.elements.namedItem('orderNumber').value=r.orderNumber;
+       form.elements.namedItem('email').value=buyer;
+       form.target='_self';
+       if(frame.isConnected&&(preview||clock()<i.expires))form.submit();
        return
       }
      }
@@ -388,9 +387,9 @@ async function depositQR(i,owner=false,province,attempt=0,preview=false){
      try{
       const doc=frame.contentDocument,txt=doc?.body?.innerText||'';
       if(!doc)reason='Trình duyệt chưa đọc được biên nhận Sapo.';
-      else if(doc.querySelector('input[type="email"],input[name="email"]'))reason='Sapo cần xác nhận thông tin để xem biên nhận.';
+      else if(doc.querySelector('input[type="email"],input[name="email"]'))reason='Sapo cần xác nhận thông tin để xem biên nhận. '+(confirmed?'Đã gửi thông tin xác nhận.':!buyer.includes('@')?'Tài khoản thiếu email.':!r.orderNumber?'Chưa đọc được số đơn.':!doc.querySelector('form[action*="authenticate/"]')?'Biểu mẫu đã thay đổi.':'Chưa gửi thông tin.');
       else if(/hết hạn|quá hạn/i.test(txt))reason='Sapo đã đóng mã QR của đơn.';
-      else if(/QR|chuyển khoản/i.test(txt))reason='Biên nhận chuyển khoản chưa hiển thị ảnh QR.';
+      else if(/QR|chuyển khoản/i.test(txt))reason='Biên nhận chuyển khoản chưa hiển thị ảnh QR. '+(doc.querySelector('iframe')?'Đang dùng khung thanh toán riêng.':doc.querySelector('canvas')?'Có bản vẽ trên biên nhận.':doc.images.length+' ảnh trên biên nhận.');
      }catch{}
      display.replaceChildren(p(reason));return
     }

@@ -348,6 +348,7 @@ def confirm_receipt(client,page,form,order,report):
     if reply.is_redirect or reply.headers.get('X-Next-Redirect'):
         redirect=urljoin(link,reply.headers.get('X-Next-Redirect') or reply.headers['location'])
         if not redirect.startswith(HOST+'/checkout/'):return page
+        summary['query']=bool(urlsplit(redirect).query)
         reply=load_page(client,redirect)
     if reply.status_code!=200:return page
     summary.update(number=number in reply.text,confirmation='name="orderNumber"' in reply.text,
@@ -378,6 +379,10 @@ def receipt_result(q,order,report,client=None,*,preview=False):
             number=str(order.get('order_number') or order.get('name') or '').lstrip('#')
             image=payment_image(page)
             report['store_receipt']=dict(number=bool(number and number in page.text),qr=bool(image),
+                scriptFiles=[u.split('/')[-1].split('?')[0] for u in re.findall(r'<script\b[^>]*\bsrc="([^"]+)"',page.text,re.I)
+                 if re.fullmatch('[a-zA-Z_.-]{1,48}[.]js',u.split('/')[-1].split('?')[0])][:15],
+                paymentKeys=sorted(set(re.findall(r'[\x22\x27. ]([a-zA-Z_-]{0,24}(?:payment|qr|transfer|bank|viet|receipt|gateway|thankyou)[a-zA-Z_-]{0,24})\s*[\x22\x27:(=]',page.text,re.I)))[:45],
+                paymentLabels=[x for x in ('<img','chuyển khoản','giao dịch','thanh toán','chưa thanh toán','trạng thái','xem chi tiết','thông tin đơn hàng','quét','sapo money','qr tự động','ngân hàng','mbbank','hướng dẫn','thanh toán lại','thanh toán ngay','xác nhận đơn hàng','cảm ơn','đặt hàng thành công','đã hết','thử lại','vui lòng','đang xử lý','tiếp tục') if x in page.text.lower()],
                 elements={tag:len(re.findall(r'<'+tag+r'\b',page.text,re.I)) for tag in ('iframe','canvas','img','svg','object','embed')},
                 qrNames=sorted(set(re.findall(r'(?:id|class)="([a-zA-Z_-]{0,24}[qQ][rR][a-zA-Z_-]{0,24})"',page.text)))[:10],
                 frameHosts=[urlsplit(src).hostname for src in re.findall(r'<iframe\b[^>]*\bsrc="(https://[^"]+)"',page.text,re.I)][:5],
