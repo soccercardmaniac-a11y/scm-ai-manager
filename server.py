@@ -295,7 +295,7 @@ async def health(request):
 
 import scm_identity,scm_portal,scm_ledger,scm_hold,scm_desk,logging
 logging.getLogger("httpx").setLevel(logging.WARNING)
-auction_status=theme_info['auction_release']={'tag':'scm-bid-16','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+auction_status=theme_info['auction_release']={'tag':'scm-bid-17','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
 auction_engine=scm_ledger.Engine(KEY,SECRET,auction_status)
 scm_identity.install(mcp, KEY, SECRET, auction_status, auction_engine)
 scm_desk.install(mcp,SECRET,auction_engine,auction_status)

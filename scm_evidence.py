@@ -159,6 +159,16 @@ class Sapo:
                     if note in refs and canonical_id(o.get('id')):found[note].add(str(o['id']))
                 if len(orders)<100:break
             if checks is not None:checks['list_match']=any(found.values())
+            # A projected listing can omit the note or exclude unpaid orders.
+            # Discover them in the ordinary web order list, then validate the
+            # detail and transactions independently just like paid receipts.
+            if any(not found[k] and not q['oid'] for k,q in refs.items()):
+                recent=self.read(c,'orders.json',limit=80,page=1)['orders']
+                for item in recent:
+                    if not isinstance(item,dict):continue
+                    note=order_note(item)
+                    oid=canonical_id(item.get('id'))
+                    if oid and note in refs and item.get('financial_status')=='pending':found[note].add(oid)
             # The unfiltered web listing may not return a note for every order.
             # A paid-web query is an independent discovery path, never proof.
             if any(not found[k] and not q['oid'] for k,q in refs.items()):

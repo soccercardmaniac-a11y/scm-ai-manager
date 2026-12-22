@@ -60,17 +60,32 @@ def inspect_checkout(engine):
             order_method=str(o.get('payment_method_id'))==METHOD,
             tokenFields=[k for k in ('checkout_token','checkout_id','checkout_url','payment_url','order_status_url','thank_you_url','token') if o.get(k)])
         if not (owned and signed and diag['token'] and diag['ordered'] and diag['pending']):return
+        if not diag['exact'] or diag['closed']:return
         with httpx.Client(base_url=HOST,follow_redirects=False,trust_env=False,timeout=8) as c:
-            page=load_page(c,'/checkout/'+token)
-            diag.update(segments=len(page.url.path.split('/'))-1,receipt='thankyou' in page.url.path.lower(),
-                checkout='/checkout/' in page.url.path,contains_token=token in page.url.path,
-                inline=bool(payment_image(page)),order_number='1025' in page.text,qr='qr' in page.text.lower(),
-                form='name="paymentMethod"' in page.text,signs=checkout_signals(page,{}))
-            brief=PaymentForm()
-            brief.feed(page.text)
-            diag['qrSources']=[dict(png=src.startswith('data:image/png'),absolute=src.startswith('https://'),
-                local=src.startswith('/'),viet='vietqr' in src.lower(),qrlabel='qr' in label.lower()) for label,src in brief.images[:4]]
-            diag['qrTags']=[x for x in ('qrCode','qr-code','qr_code','QRCode','qrcode','qrImage','vietqr','MBBank','bankTransfer','thanh toán','QR động','Chuyển khoản QR tự động') if x in page.text]
+            for field in ('checkout_token','token'):
+                key=o.get(field)
+                if not key or not re.fullmatch('[a-zA-Z0-9_-]{8,128}',key):continue
+                url='/checkout/thankyou/'+key
+                response=c.get(url)
+                result=diag[field]={}
+                result.update(http=response.status_code,redirect=response.is_redirect)
+                if response.is_redirect:
+                    dest=urljoin(str(response.url),response.headers['location'])
+                    result.update(thanks='thankyou' in dest,checkout_token=token in dest,order_token=str(o.get('token')) in dest)
+                    if not dest.startswith(HOST+'/checkout/'):continue
+                    page=load_page(c,dest)
+                elif response.is_success:page=response
+                else:continue
+                result.update(segments=len(page.url.path.split('/'))-1,receipt='thankyou' in page.url.path.lower(),
+                    checkout='/checkout/' in page.url.path,contains_token=key in page.url.path,
+                    inline=bool(payment_image(page)),order_number='1025' in page.text,qr='qr' in page.text.lower(),
+                    form='name="paymentMethod"' in page.text,signs=checkout_signals(page,{}))
+                brief=PaymentForm()
+                brief.feed(page.text)
+                result['qrSources']=[dict(png=src.startswith('data:image/png'),absolute=src.startswith('https://'),
+                    local=src.startswith('/'),viet='vietqr' in src.lower(),qrlabel='qr' in label.lower()) for label,src in brief.images[:4]]
+                result['qrTags']=[x for x in ('qrCode','qr-code','qr_code','QRCode','qrcode','qrImage','vietqr','MBBank','bankTransfer','thanh toán','QR động','Chuyển khoản QR tự động','Đặt hàng thành công','Mã đơn hàng','transferContent','bankAccount','qrPayment','paymentQr') if x in page.text]
+                if result['order_number'] and result['receipt']:break
     except httpx.HTTPStatusError as e:diag['http']=e.response.status_code
     except Exception as e:diag['error']=type(e).__name__
 
