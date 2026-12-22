@@ -111,15 +111,39 @@ class Billing(unittest.TestCase):
                 text="""<script>startPollingCheckoutStatus('https://example.org/checkout/one')</script>"""))
         self.assertEqual(len(calls),2)
 
-    def test_diagnostics_do_not_include_contact_or_session(self):
-        r=httpx.Response(200,text="""<input name="billingPhone" value="0912345678">
-            <div class="alert alert--danger"><span>Vui lòng nhập phường xã</span></div>
-            <input name="email" value="not-logged@example.org"><p>session-123</p>""")
-        result=pay.checkout_signals(r,{'billingPhone':'0912345678'})
-        self.assertEqual(result['reflected'],['billingPhone'])
-        self.assertIn('phuong',result['alerts'][0])
-        for secret in ('0912345678','example.org','session-123'):
-            self.assertNotIn(secret,str(result))
+    def test_http_200_form_can_have_real_pending_order(self):
+        self.order.update(token='test-receipt-123',checkout_token='not-the-receipt')
+        def route(r):
+            if r.method=='POST' and r.url.path=='/checkout':
+                self.posts.append(1)
+                return httpx.Response(200,text='<form><input name="paymentMethod"></form>')
+            if r.url.path.startswith('/checkout/thankyou/'):
+                return httpx.Response(200,text='Mã đơn hàng')
+            return self.route(r)
+        self.shop._transport=httpx.MockTransport(route)
+        with patch.object(self.s.api,'_find_orders',return_value=[]):
+            self.s.api.observe(self.s.db.reconcile_list(),lambda *a:self.assertEqual(a[0],self.code))
+        r=self.s.engine.handle(OWNER,self.request)
+        self.assertTrue(r['receiptPage'].endswith('/thankyou/test-receipt-123'))
+        self.assertEqual(self.s.engine.handle(OWNER,self.request),r)
+        self.assertEqual(self.posts,[1])
+        self.s.t+=310
+        self.s.db.tick()
+        self.assertRaises(Stop,self.s.engine.handle,OWNER,self.request)
+        self.assertRaises(Stop,pay.inspect_expired,self.s.engine,'22',self.code)
+        with patch.object(pay.httpx,'Client',return_value=type(self.shop)(base_url=pay.HOST,transport=httpx.MockTransport(route))):
+            result=pay.inspect_expired(self.s.engine,OWNER,self.code)
+            self.assertTrue(result['preview'])
+            self.assertEqual(result['expires'],r['expires'])
+        self.assertFalse(self.s.db.snapshot(OWNER)['lots'][0]['held'])
+        self.assertEqual(self.posts,[1])
+
+    def test_read_only_recovery_of_timeout(self):
+        self.order.update(token='receipt-abc')
+        with self.s.db.tx() as tx:tx.do("INSERT INTO scma_inline VALUES(?,'pending')",self.code)
+        self.assertTrue(self.s.engine.handle(OWNER,self.request)['receiptPage'].endswith('/thankyou/receipt-abc'))
+        self.assertEqual(self.posts,[])
+        self.assertEqual(self.s.api.writes,[])
 
     def test_rejected_post_only_released_after_complete_no_order_check(self):
         from scm_order_recovery import release_empty_requests

@@ -156,6 +156,10 @@ def install(mcp,key,secret,info,engine):
         manager=is_manager(secret,cid)
         require(not manager or action!='bid','owner_bid',403)
         if engine and engine.ready():
+            if action=='directQR' and data.get('preview') is True:
+                require(manager,'forbidden',403)
+                from scm_checkout import inspect_expired
+                return inspect_expired(engine,cid,data.get('code'))
             if manager and action in ('join','maxBid'):
                 from scm_exercise import find
                 require(type(data.get('lot')) is str,'invalid',400)

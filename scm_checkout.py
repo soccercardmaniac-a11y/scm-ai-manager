@@ -21,96 +21,6 @@ VIEW_SCHEMA="""CREATE TABLE IF NOT EXISTS scma_qr_view(
 cache={}
 cache_lock=threading.Lock()
 
-def inspect_checkout(engine):
-    """Read-only check on the shop owner's unlinked trial. Never generate an order or display its details."""
-    if time.time()>1797948000:return
-    diag=engine.info['store_form_diagnostic']={}
-    try:
-        from scm_qr import inspect_order,matches_number
-        for _ in range(24):
-            if engine.db and engine.db.desk:break
-            time.sleep(1)
-        with engine.db.tx() as tx:
-            q=tx.one("""SELECT i.* FROM scma_intent i JOIN scma_qr_test a ON a.cid=i.cid
-                JOIN scma_exercise e ON e.lot=i.lot JOIN scma_inline x ON i.code=x.code
-                WHERE a.status='verified' AND i.kind='deposit' AND i.amount=20000 AND x.stage='pending'
-                ORDER BY i.created DESC LIMIT 1""")
-        if not q:return
-        with engine.provider.client() as c:
-            orders=engine.provider.read(c,'orders.json',limit=80,page=1)['orders']
-            matching=[o for o in orders if matches_number(o,'1025') and vnd(o.get('total_price'))==HOLD]
-            diag['count']=len(matching)
-            if len(matching)!=1:return
-            meta=matching[0]
-            oid=canonical_id(meta.get('id'))
-            o,rows=inspect_order(engine.provider,c,oid)
-        if not matches_number(o,'1025') or canonical_id(o['id'])!=oid:return
-        token=str(o.get('checkout_token') or '')
-        signed=order_note(o)==q['code']
-        owned=canonical_id(o.get('customer_id') or (o.get('customer') or {}).get('id'))==q['cid']
-        diag.update(detail=signed,buyer=owned,summary=order_note(meta)==q['code'],linked=q['oid']==oid,
-            contains=q['code'] in order_note(o),gateway=norm(o.get('gateway'))==norm(GATEWAY),
-            exact=verdict(q,o,rows,engine.provider.gateway,q['expires']-1)=='waiting',
-            ordered=q['created']<=instant(o.get('created_on'))<q['expires'],line=len(o.get('line_items') or [])==1,
-            pending=o.get('financial_status')=='pending',token=bool(re.fullmatch('[a-zA-Z0-9_-]{8,128}',token)),
-            closed=bool(o.get('closed_on') or o.get('cancelled_on')),transactions=len(rows),
-            tx_pending=all(r.get('status')=='pending' for r in rows),
-            tx_gateway=any(norm(r.get('gateway'))==norm(GATEWAY) for r in rows),
-            tx_method=any(str(r.get('payment_method_id'))==METHOD for r in rows),
-            order_method=str(o.get('payment_method_id'))==METHOD,
-            tokenFields=[k for k in ('checkout_token','checkout_id','checkout_url','payment_url','order_status_url','thank_you_url','token') if o.get(k)])
-        if not (owned and signed and diag['token'] and diag['ordered'] and diag['pending']):return
-        if not diag['exact'] or diag['closed']:return
-        with httpx.Client(base_url=HOST,follow_redirects=False,trust_env=False,timeout=8) as c:
-            for field in ('checkout_token','token'):
-                key=o.get(field)
-                if not key or not re.fullmatch('[a-zA-Z0-9_-]{8,128}',key):continue
-                url='/checkout/thankyou/'+key
-                response=c.get(url)
-                result=diag[field]={}
-                result.update(http=response.status_code,redirect=response.is_redirect)
-                if response.is_redirect:
-                    dest=urljoin(str(response.url),response.headers['location'])
-                    result.update(thanks='thankyou' in dest,checkout_token=token in dest,order_token=str(o.get('token')) in dest)
-                    if not dest.startswith(HOST+'/checkout/'):continue
-                    page=load_page(c,dest)
-                elif response.is_success:page=response
-                else:continue
-                result.update(segments=len(page.url.path.split('/'))-1,receipt='thankyou' in page.url.path.lower(),
-                    checkout='/checkout/' in page.url.path,contains_token=key in page.url.path,
-                    inline=bool(payment_image(page)),order_number='1025' in page.text,qr='qr' in page.text.lower(),
-                    form='name="paymentMethod"' in page.text,signs=checkout_signals(page,{}))
-                brief=PaymentForm()
-                brief.feed(page.text)
-                result['qrSources']=[dict(png=src.startswith('data:image/png'),absolute=src.startswith('https://'),
-                    local=src.startswith('/'),viet='vietqr' in src.lower(),qrlabel='qr' in label.lower()) for label,src in brief.images[:4]]
-                result['qrTags']=[x for x in ('qrCode','qr-code','qr_code','QRCode','qrcode','qrImage','vietqr','MBBank','bankTransfer','thanh toán','QR động','Chuyển khoản QR tự động','Đặt hàng thành công','Mã đơn hàng','transferContent','bankAccount','qrPayment','paymentQr') if x in page.text]
-                if result['order_number'] and result['receipt']:break
-    except httpx.HTTPStatusError as e:diag['http']=e.response.status_code
-    except Exception as e:diag['error']=type(e).__name__
-
-def checkout_signals(page,fields):
-    # Fixed categories only. Neither customer values nor checkout IDs go to diagnostics.
-    from html import unescape
-    from scm_billing import key
-    s=unescape(page.text)
-    parsed=PaymentForm()
-    parsed.feed(s)
-    alerts=[]
-    for m in re.finditer(r'<(?:p|div|span|li)\b[^>]*class=["\x27][^"\x27]*(?:error|alert|notice|warning|invalid|danger)[^"\x27]*["\x27][^>]*>(.{1,350}?)</(?:p|div|span|li)>',s,re.I|re.S):
-        phrase=key(re.sub('<[^>]*>',' ',m[1]))
-        if phrase:
-            alerts.append([word for word in ('vuilong','nhap','chonthanh','sodienthoai','email','diachi','phuong','xa','tinh','quan','thanhpho','hoten','van chuyen','hinhthuc','thanhtoan','hople','chuaco','sanpham','soluong','khongthe','giohang','tonkho','ton tai','hethan','donhang','kiemtra','dathang','khongdu','thongtin','loi','hethong','thulai','thu lai','giamgia','quanhieu','nhieulan','dangnhap','xacminh','captcha','xacthuc') if word.replace(' ','') in phrase])
-    known=('billingAddress','billingProvince','billingDistrict','billingWard','billingCountry','billingPhone',
-           'billingPhoneRegion','billingName','email','note','paymentMethod','shippingMethod','billingCity',
-           'acceptsMarketing','_method','reductionCode','billingAddressId','submit','billingZip','country')
-    return dict(controls=[x for x in known if x in parsed.controls],unknown=len(set(parsed.controls)-set(known)),
-                reflected=[k for k in known if fields.get(k) and ('value="'+fields[k]+'"') in s],
-                alerts=alerts[:8],csrf=bool(parsed.csrf),images=len(parsed.images),
-                scripts=[tag for tag in ('thankyou','startPollingCheckoutStatus(','processing','orderId',
-                         'captcha','X-Next-Redirect','window.location','location.href','redirectUrl','validation-summary-errors',
-                         'field--error','alert--danger','notice--error','isProcessing','invalid-feedback','data-valmsg-for') if tag in s])
-
 def private_ticket(engine,cid,data):
     """A single owner-initiated, non-public payment intent. Never start on deploy."""
     from scm_desk import ready
@@ -347,7 +257,7 @@ def official_page(c,r):
         return follow_checkout(c,str(r.url),str(r.url),initial=r)
     return r
 
-def verified_order(provider,q,db,report=None):
+def verified_order(provider,q,db,report=None,*,historical=False):
     # Verify independently before displaying a QR. Receiving a code, visiting
     # a success URL or submitting a form never credits the wallet.
     with provider.client() as c:
@@ -374,10 +284,11 @@ def verified_order(provider,q,db,report=None):
         oid=next(iter(ids))
         o=provider.read(c,'orders/'+oid+'.json')['order']
         rows=provider.read(c,'orders/'+oid+'/transactions.json')['transactions']
-        checks=dict(order=canonical_id(o.get('id'))==oid,pending=o.get('financial_status')=='pending',
+        checks=dict(order=canonical_id(o.get('id'))==oid,pending=o.get('financial_status')=='pending' and
+                    not o.get('paid_on') and all(r.get('status')=='pending' for r in rows),
                     gateway=norm(o.get('gateway'))==norm(GATEWAY),
                     method=not o.get('payment_method_id') or str(o['payment_method_id'])==METHOD,
-                    verified=verdict(q,o,rows,provider.gateway,db.now())=='waiting')
+                    verified=verdict(q,o,rows,provider.gateway,q['expires']-1 if historical else db.now())=='waiting')
         if report is not None:
             report['store_qr_checks']=checks
             report['store_qr_order']=dict(
@@ -388,7 +299,7 @@ def verified_order(provider,q,db,report=None):
                 pending_tx=bool(rows and all(r.get('status')=='pending' for r in rows)),
                 order_gateway=bool(o.get('gateway')),tx_gateway=any(norm(r.get('gateway'))==norm(GATEWAY) for r in rows))
         require(all(checks.values()),'review')
-        return oid
+        return oid,o
 
 def payment_image(page):
     parser=PaymentForm()
@@ -402,16 +313,68 @@ def payment_image(page):
                 candidates.add(src)
     return next(iter(candidates)) if len(candidates)==1 else None
 
-def finalize(engine,q,result):
+def receipt_result(q,order,report,client=None,*,preview=False):
+    # The order token, not the cart's checkout token, identifies the Sapo
+    # thank-you page. It must come from the independently matched order.
+    token=order.get('token')
+    require(isinstance(token,str) and re.fullmatch('[a-zA-Z0-9_-]{8,128}',token),'qr_image')
+    link=HOST+'/checkout/thankyou/'+token
+    result=dict(verified=True,code=q['code'],amount=HOLD,expires=q['expires'],receiptPage=link)
+    if preview:result['preview']=True
+    if client is not None:
+        try:
+            page=load_page(client,link)
+            if str(page.url).split('?')[0]!=link:return result
+            form=PaymentForm()
+            form.feed(page.text)
+            number=str(order.get('order_number') or order.get('name') or '').lstrip('#')
+            image=payment_image(page)
+            report['store_receipt']=dict(number=bool(number and number in page.text),qr=bool(image),
+                tags=[x for x in ('email','orderId','phone','token','orderToken','orderNumber',
+                'billingPhone','orderEmail','password','_method','contact','customerPhone','orderPhone',
+                'verificationCode','code','customerEmail') if x in form.controls],
+                forms=[(method if method in ('get','post') else 'other',
+                    urljoin(link,action)==link) for method,action in form.forms],
+                marks=[v for v in ('xác thực','mã xác nhận','số điện thoại','địa chỉ email','bảo mật',
+                      'tài khoản','nội dung chuyển khoản','thanh toán thành công','hết hạn','quét mã','mã qr',
+                      'qr-code','vietqr','tải mã','đăng nhập','captcha','xem đơn hàng') if v in page.text.lower()])
+            if image and number and number in page.text:
+                result.pop('receiptPage')
+                result['image']=image
+        except (ValueError,Stop,httpx.HTTPError):pass
+    return result
+
+def inspect_expired(engine,cid,code):
+    """Owner-only inspection of the owner's own no-sale trial. No new payment window."""
+    from scm_desk import ready
+    db=engine.db
+    require(ready(engine) and db.desk and isinstance(code,str) and re.fullmatch('SCMA[A-F0-9]{24}',code),'invalid')
+    with db.tx() as tx:
+        q=tx.one("""SELECT i.* FROM scma_intent i JOIN scma_lot l ON l.id=i.lot
+            JOIN scma_exercise e ON e.lot=l.id JOIN scma_inline x ON x.code=i.code
+            WHERE i.cid=? AND i.code=? AND i.kind='deposit' AND i.amount=? AND i.variant=?
+            AND i.status IN ('expired','review') AND i.expires<=? AND i.oid IS NOT NULL AND i.receipt IS NULL
+            AND l.status='open' AND l.stop>? AND e.deposit=?
+            AND NOT EXISTS (SELECT 1 FROM scma_hold h WHERE h.lot=l.id AND h.cid=i.cid)""",
+            cid,code,HOLD,VARIANT,db.now(),db.now(),HOLD)
+    require(q,'expired')
+    _,order=verified_order(engine.provider,q,db,engine.info,historical=True)
+    with httpx.Client(base_url=HOST,follow_redirects=False,trust_env=False,timeout=8) as c:
+        return receipt_result(q,order,engine.info,c,preview=True)
+
+def finalize(engine,q,result,client=None):
     db=engine.db
     code=q['code']
-    oid=verified_order(engine.provider,q,db,engine.info)
+    oid,order=verified_order(engine.provider,q,db,engine.info)
+    if not result or result.get('intermediate'):
+        result=receipt_result(q,order,engine.info,client)
     with db.tx() as tx:
         require(db.now()<q['expires'] and tx.do("""UPDATE scma_intent SET oid=?,status='waiting'
              WHERE code=? AND status IN ('created','waiting') AND (oid IS NULL OR oid=?)
              AND lot IN (SELECT id FROM scma_lot WHERE status='open' AND stop>?)""",
              oid,code,oid,db.now()).rowcount==1,'expired')
-        tx.do("UPDATE scma_qr_view SET verified=1 WHERE code=?",code)
+        tx.do("""INSERT INTO scma_qr_view VALUES(?,?,1) ON CONFLICT(code)
+                 DO UPDATE SET payload=excluded.payload,verified=1""",code,json.dumps(result))
         stage='image' if 'image' in result else 'receipt'
         tx.do("UPDATE scma_inline SET stage=? WHERE code=?",stage,code)
     engine.info['store_qr_stage']=stage
@@ -437,12 +400,12 @@ def transaction(engine,cid,code,choice=None):
         saved=tx.one("SELECT * FROM scma_qr_view WHERE code=?",code)
         def select_area():
             return dict(verified=True,code=code,amount=HOLD,expires=q['expires'],provinces=PROVINCES)
+        resume=old and old['stage'] in ('pending','qr_image','verifying','submitting') and not saved
         if saved:
             result=json.loads(saved['payload'])
-            if result.get('intermediate'):raise Stop('qr_image')
             if saved['verified'] and q['oid']:return result
             require(old and old['stage']!='review','review')
-        else:
+        elif not resume:
             if old and old['stage']=='province' and choice is None:return select_area()
             if old and old['stage']!='province':
                 raise Stop(old['stage'] if old['stage'] in ('profile','provider_form','review','qr_image') else 'pending')
@@ -451,6 +414,9 @@ def transaction(engine,cid,code,choice=None):
             if old:
                 tx.do("UPDATE scma_inline SET stage='starting' WHERE code=?",code)
             else:tx.do("INSERT INTO scma_inline VALUES(?,'starting')",code)
+    if resume:
+        # An existing submission, even one that timed out, must never POST again.
+        return finalize(engine,q,None)
     stage='starting'
     rejected_form=False
     def mark(value):
@@ -484,8 +450,6 @@ def transaction(engine,cid,code,choice=None):
             report['store_qr_response']=reply.status_code
             report['store_qr_format']=reply.headers.get('content-type','').split(';')[0][:40]
             report['store_qr_redirect']=bool(reply.headers.get('location') or reply.headers.get('X-Next-Redirect'))
-            if not report['store_qr_redirect'] and reply.status_code==200:
-                report['store_qr_signals']=checkout_signals(reply,request[1])
             page=official_page(c,reply)
             if ('name="paymentMethod"' in page.text and 'thankyou' not in page.url.path.lower()
                 and not validation_errors(page.text) and page.url.path.startswith('/checkout/')
@@ -506,8 +470,8 @@ def transaction(engine,cid,code,choice=None):
                 errors=validation_errors(page.text)
                 report['store_qr_validation']=errors
                 if not errors:
-                    verified_order(api,q,db,report)
-                    raise Stop('qr_image')
+                    mark('verifying')
+                    return finalize(engine,q,None,c)
                 rejected_form=bool(errors)
                 if errors==['province']:
                     mark('province')
@@ -522,10 +486,7 @@ def transaction(engine,cid,code,choice=None):
             elif is_receipt and str(page.url).startswith(HOST+'/checkout/') and not page.url.fragment:
                 result['receiptPage']=str(page.url)
             else:
-                if str(page.url).startswith(HOST+'/checkout/') and not page.url.query:
-                    with db.tx() as tx:
-                        tx.do("INSERT INTO scma_qr_view VALUES(?,?,0)",code,json.dumps({'intermediate':str(page.url)}))
-                raise Stop('qr_image')
+                return finalize(engine,q,None,c)
             # Persist only the official checkout response, scoped to this
             # customer's one active intent. Never repeat POST after a timeout.
             with db.tx() as tx:

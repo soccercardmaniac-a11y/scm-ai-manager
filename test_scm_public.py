@@ -228,7 +228,7 @@ class Public(unittest.TestCase):
         shop=httpx.Client(base_url='https://scmhobbystore.com',transport=httpx.MockTransport(stub))
         with patch.object(scm_checkout,'contact',return_value={'billingName':'Test','email':'example@example.org'}),\
                 patch.object(scm_checkout.httpx,'Client',return_value=shop),\
-                patch.object(scm_checkout,'verified_order',return_value='501'):
+                patch.object(scm_checkout,'verified_order',return_value=('501',{})):
             result=self.engine.handle(OWNER,req)
             self.assertEqual(result,self.engine.handle(OWNER,req))
             self.assertTrue(result['receiptPage'].endswith('/thankyou/sample'))

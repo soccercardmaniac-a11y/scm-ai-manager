@@ -177,6 +177,9 @@ function entry(item,box){
  if(state.manager&&!item.practice){box.append(p('Tài khoản quản trị không tham gia trả giá.'));return}
  if(item.intent&&!held){
   const review=item.intent.status==='review';
+  if(review&&item.practice&&state.manager&&item.intent.expires<=clock()){
+   box.append(p('Yêu cầu cọc đã hết hạn. Không chuyển tiền theo mã cũ.'),button('Kiểm tra hiển thị QR đã hết hạn',()=>depositQR(item.intent,true,undefined,0,true),'sl-link'));return
+  }
   if(!review&&item.intent.canUseWallet&&canWallet&&state.live&&clock()<item.end-15)box.append(button('Cọc '+vnd(amount)+' bằng ví SCM',useWallet));
   box.append(button(review?'Xem giao dịch cần đối soát':'Xem yêu cầu cọc '+vnd(amount),()=>instructions(item.intent)),p('Chỉ chuyển tiền một lần. Nếu đã chuyển, hãy chờ SCM xác nhận.'));return
  }
@@ -294,16 +297,20 @@ function bid(lot,previous=0){
  rows.push(p('SCM giữ kín mức tối đa và tự trả vừa đủ để dẫn đầu. Khi hai mức bằng nhau, người đặt trước được ưu tiên. Bạn chỉ có thể tăng mức đã đặt.'),form);
  show(lot.leading?'Nâng giá tối đa':'Đặt giá tối đa',...rows)
 }
-async function depositQR(i,owner=false,province,attempt=0){
+async function depositQR(i,owner=false,province,attempt=0,preview=false){
  const timer=pair('Thời gian còn lại',''),display=make('div',undefined,'sl-qr');
  timer.dataset.until=String(i.expires);timer.dataset.payment=i.code;
  display.setAttribute('role','status');display.append(p('Đang lấy mã QR từ Sapo…'));
  const check=owner?button('Cập nhật kết quả',()=>location.reload(),'sl-link'):button('Kiểm tra thanh toán',refreshReceipt,'sl-link');
- show('Cọc qua QR Sapo',pair('Tiền cọc',vnd(i.amount)),timer,display,p(owner?'Kiểm tra riêng của quản trị viên. Không cần chuyển tiền để kiểm tra hiển thị QR.':'Mỗi phiên chỉ chuyển một lần. SCM tự cập nhật khi ngân hàng xác nhận.'),check);
+ if(preview){
+  delete timer.dataset.until;delete timer.dataset.payment;timer.hidden=true;
+  show('Kiểm tra QR đã hết hạn',pair('Tiền cọc',vnd(i.amount)),timer,display,p('Chỉ xem lại hiển thị. Không chuyển tiền. Thao tác này không tạo đơn mới.'))
+ }else show('Cọc qua QR Sapo',pair('Tiền cọc',vnd(i.amount)),timer,display,p(owner?'Kiểm tra riêng của quản trị viên. Không cần chuyển tiền để kiểm tra hiển thị QR.':'Mỗi phiên chỉ chuyển một lần. SCM tự cập nhật khi ngân hàng xác nhận.'),check);
  tickPayment();
  try{
-  const r=await ask('directQR',{code:i.code,province});
-  if(!modal.open||!timer.isConnected||clock()>=i.expires)return;
+  const r=await ask('directQR',{code:i.code,province,preview});
+  if(!modal.open||!timer.isConnected||!preview&&clock()>=i.expires)return;
+  if(!!r.preview!==preview)throw Error('review');
   if(r.code!==i.code||r.amount!==20000||r.expires!==i.expires)throw Error('review');
   if(r.provinces){
    const select=make('select'),label=make('label','Tỉnh/thành thanh toán');
@@ -318,8 +325,15 @@ async function depositQR(i,owner=false,province,attempt=0){
    display.replaceChildren(label,select,p('Sapo cần tỉnh/thành để cấp mã. Không cần địa chỉ giao hàng.'),go);
    check.hidden=true;return
   }
+  const paint=img=>{
+   if(!preview){display.replaceChildren(img);return}
+   img.alt='Bản xem lại QR đã hết hạn';img.style.filter='blur(8px)';img.draggable=false;
+   const cover=make('strong','Đã hết hạn · Không quét mã');
+   cover.style.cssText='position:absolute;left:0;right:0;top:33%;padding:24px 4px;color:white;background:#8c1531';
+   display.replaceChildren(img,cover)
+  };
   if(r.image?.startsWith('data:image/png;base64,')){
-   const img=make('img');img.src=r.image;img.alt='Mã QR Sapo cọc 20.000₫';display.replaceChildren(img)
+   const img=make('img');img.src=r.image;img.alt='Mã QR Sapo cọc 20.000₫';paint(img)
   }else if(r.receiptPage?.startsWith(location.origin+'/checkout/')&&/^\/checkout\/(?:[^/]+\/)?thankyou(?:\/[^/]*)?\/?$/i.test(new URL(r.receiptPage).pathname)){
    const frame=make('iframe'),link=make('a','Mở mã trên biên nhận Sapo','sl-link');
    link.href=r.receiptPage;link.target='_blank';link.rel='noreferrer noopener';
@@ -340,22 +354,34 @@ async function depositQR(i,owner=false,province,attempt=0){
       if(!matches.length||new Set(matches.map(x=>x.currentSrc||x.src||x)).size>1)return;
       const code=matches[0];
       const img=make('img');img.alt='Mã QR Sapo cọc 20.000₫';
-      img.onload=()=>{if(img.naturalWidth>=100&&img.naturalHeight===img.naturalWidth&&frame.isConnected)display.replaceChildren(img)};
+      img.onload=()=>{if(img.naturalWidth>=100&&img.naturalHeight===img.naturalWidth&&frame.isConnected)paint(img)};
       img.src=code.tagName==='CANVAS'?code.toDataURL():code.currentSrc||code.src
      };
      for(const delay of [0,350,950,1800,3300,6200,9500])setTimeout(()=>{try{scan()}catch{}},delay)
     }catch(e){/* The official receipt remains available inside the dialog. */}
    };
-   display.replaceChildren(p('Đã tạo đơn cọc. Đang tải mã QR…'),frame);
+   display.replaceChildren(p(preview?'Đang kiểm tra biên nhận Sapo…':'Đã tạo đơn cọc. Đang tải mã QR…'),frame);
    setTimeout(()=>{
     if(!frame.isConnected)return;
+    if(preview){
+     let reason='Chưa tìm thấy hình QR trên biên nhận này.';
+     try{
+      const doc=frame.contentDocument,txt=doc?.body?.innerText||'';
+      if(!doc)reason='Trình duyệt chưa đọc được biên nhận Sapo.';
+      else if(doc.querySelector('input[type="email"],input[name="email"]'))reason='Sapo cần xác nhận thông tin để xem biên nhận.';
+      else if(/hết hạn|quá hạn/i.test(txt))reason='Sapo đã đóng mã QR của đơn.';
+      else if(/QR|chuyển khoản/i.test(txt))reason='Biên nhận chuyển khoản chưa hiển thị ảnh QR.';
+     }catch{}
+     display.replaceChildren(p(reason));return
+    }
     frame.removeAttribute('style');
     display.replaceChildren(frame,link)
-   },5200)
+   },preview?10500:5200)
   }else throw Error('qr_image')
  }catch(e){
   if(!timer.isConnected||!modal.open)return;
   const why={profile:'Hãy kiểm tra họ tên và email trong tài khoản SCM.',provider_form:'Sapo không nhận được đủ thông tin đơn cọc. Bạn có thể dùng số dư ví nếu có.',qr_image:'Đang kiểm tra mã trên đơn vừa tạo.',pending:'SCM đang đối chiếu đơn cọc với Sapo.'};
+  if(preview){display.replaceChildren(p('Không có biên nhận cọc chờ thanh toán phù hợp.'));return}
   const retry=['pending','service','qr_image'].includes(e.message)||e.name==='AbortError';
   display.replaceChildren(p(why[e.message]||msg[e.message]||'Chưa tải được mã từ Sapo.'),p('Nếu đã chuyển khoản, đừng chuyển lại.'));
   if(retry){
