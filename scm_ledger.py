@@ -3,6 +3,7 @@ from contextlib import contextmanager
 import re,time,secrets,hashlib,json,os,uuid,sqlite3
 from scm_identity import require,Stop,load_member
 from scm_evidence import HOLD,canonical_id,verdict,Sapo
+from scm_bank import GATEWAY,norm,bank_id
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS scma_member(cid TEXT PRIMARY KEY,created BIGINT NOT NULL,free BIGINT DEFAULT 0 NOT NULL CHECK(free>=0),held BIGINT DEFAULT 0 NOT NULL CHECK(held>=0),wait BIGINT DEFAULT 0 NOT NULL CHECK(wait>=0));
 CREATE TABLE IF NOT EXISTS scma_lot(id TEXT PRIMARY KEY,title TEXT NOT NULL,image TEXT NOT NULL,start BIGINT NOT NULL,stop BIGINT NOT NULL,opening BIGINT NOT NULL CHECK(opening>=1000000),step BIGINT NOT NULL CHECK(step>0),status TEXT NOT NULL,leader TEXT,price BIGINT NOT NULL,bids BIGINT NOT NULL DEFAULT 0,due BIGINT,paid INTEGER NOT NULL DEFAULT 0,variant TEXT,sku TEXT);
@@ -14,6 +15,7 @@ CREATE TABLE IF NOT EXISTS scma_intent(code TEXT PRIMARY KEY,cid TEXT REFERENCES
 CREATE UNIQUE INDEX IF NOT EXISTS scma_pending ON scma_intent(cid,lot,kind) WHERE status IN ('created','waiting','review');
 CREATE TABLE IF NOT EXISTS scma_withdrawal(id TEXT PRIMARY KEY,cid TEXT REFERENCES scma_member(cid),amount BIGINT NOT NULL CHECK(amount>0),at BIGINT NOT NULL,status TEXT NOT NULL,payout TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS scma_command(cid TEXT NOT NULL,opid TEXT NOT NULL,digest TEXT NOT NULL,code TEXT,PRIMARY KEY(cid,opid));
+CREATE TABLE IF NOT EXISTS scma_bank(reference_hash TEXT PRIMARY KEY,code TEXT NOT NULL UNIQUE REFERENCES scma_intent(code));
 """
 class Tx:
     def __init__(self,con,pg):
@@ -31,7 +33,7 @@ class Ledger:
         self.pg=path.startswith(('postgresql://','postgres://'))
         self.gateway=gateway
         self.variant=canonical_id(variant)
-        self.live=bool(accept and self.variant and gateway and 'qr' in gateway.casefold())
+        self.live=bool(accept and self.variant and norm(gateway)==norm(GATEWAY))
         self.now=lambda:int(clock())
         self.desk=not self.pg
         with self.tx() as tx:
@@ -213,6 +215,8 @@ class Ledger:
                 return
             if result=='review' or not canonical_id(result) or q['status']=='expired':return review()
             if tx.one('SELECT code FROM scma_intent WHERE receipt=?',result):return review()
+            ref=bank_id(order,rows)
+            if not ref or tx.one('SELECT code FROM scma_bank WHERE reference_hash=?',ref):return review()
             l=tx.one("SELECT * FROM scma_lot WHERE id=?",q['lot'])
             cid=q['cid']
             if q['kind']=='deposit':
@@ -224,6 +228,7 @@ class Ledger:
                 if l['status']!='won' or l['leader']!=cid or l['paid'] or l['due']!=q['amount'] or l['variant']!=q['variant'] or l['sku']!=q['sku']:return review()
                 tx.do("UPDATE scma_lot SET paid=1 WHERE id=?",l['id'])
                 self.move(tx,'paid:'+result,cid,t,'Đã trả phần còn lại',lot=l['id'])
+            tx.do("INSERT INTO scma_bank(reference_hash,code) VALUES(?,?)",ref,code)
             tx.do("UPDATE scma_intent SET status='paid',receipt=? WHERE code=?",result,code)
 
     def snapshot(self,cid=None,ticket=None):

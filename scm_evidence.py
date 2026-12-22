@@ -2,6 +2,7 @@
 from datetime import datetime
 import re,time,httpx
 from scm_identity import ADMIN
+from scm_bank import GATEWAY, norm, reference
 
 HOLD=20_000
 
@@ -23,7 +24,7 @@ def instant(value):
 
 def verdict(q,order,rows,gateway,t):
     """Return a receipt only for the one QR transaction on the bound web order."""
-    if not isinstance(order,dict) or not gateway or 'qr' not in gateway.casefold():return 'review'
+    if not isinstance(order,dict) or norm(gateway)!=norm(GATEWAY):return 'review'
     oid=canonical_id(order.get('id'))
     if not oid or (q['oid'] and oid!=q['oid']):return 'review'
     if order.get('source_name')!='web' or order.get('test') not in (False,None):return 'review'
@@ -52,13 +53,19 @@ def verdict(q,order,rows,gateway,t):
         if r['kind'] in ('sale','capture') and r['status'] in ('pending','success'):paid.append(r)
     if len(paid)>1:return 'review'
     if not paid or paid[0]['status']=='pending':
-        return 'waiting' if order.get('financial_status')=='pending' and t<q['expires'] else 'review'
+        if paid and norm(paid[0].get('gateway'))!=norm(gateway):return 'review'
+        if order.get('financial_status')=='paid' and rows and not paid:return 'review'
+        return 'waiting' if order.get('financial_status') in ('pending','paid') and t<q['expires'] and not any(
+            r.get('status') in ('failure','error') for r in rows) else 'review'
     r=paid[0]
-    if order.get('financial_status')!='paid' or r.get('gateway')!=gateway:return 'review'
+    if order.get('financial_status')!='paid' or norm(r.get('gateway'))!=norm(gateway):return 'review'
     if vnd(r.get('amount'))!=q['amount'] or r.get('currency')!='VND':return 'review'
     if r.get('payment_method_id') is not None and canonical_id(r['payment_method_id'])!='7665769':return 'review'
     at=instant(r.get('created_on'))
-    if not instant(order.get('created_on'))<=at<q['expires'] or at>t or t>=q['expires']:return 'review'
+    if not instant(order.get('created_on'))<=at<q['expires'] or at>=t+1 or t>=q['expires']:return 'review'
+    if not reference(order,r):return 'review'
+    paid_at=instant(order.get('paid_on'))
+    if not q['created']<=paid_at<min(q['expires'],t+1):return 'review'
     return canonical_id(r['id'])
 
 class Sapo:

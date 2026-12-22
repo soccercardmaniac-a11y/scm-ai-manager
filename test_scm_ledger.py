@@ -9,11 +9,13 @@ from concurrent.futures import ThreadPoolExecutor
 import unittest,uuid,time,copy,json
 def iso(n):return datetime.fromtimestamp(n,tz=timezone.utc).isoformat()
 T=1797912000
-GATE='MB QR TEST'
+from scm_bank import GATEWAY as GATE
 V='65797'
 def emit(code,customer='11',order='501',tx='701',t=T):
     o={'id':order,'customer':{'id':int(customer)},'source_name':'web','currency':'VND','financial_status':'paid','cancelled_on':None,'closed_on':None,'total_price':'20000.00','created_on':iso(t+1),'total_discounts':0,'note':code,'shipping_lines':[],'line_items':[{'price':20000,'quantity':1,'requires_shipping':False,'variant_id':int(V),'sku':SKU}]}
     r={'id':tx,'order_id':order,'currency':'VND','amount':20000.0,'gateway':GATE,'kind':'sale','status':'success','created_on':iso(t+2)}
+    o.update(gateway=GATE,paid_on=iso(t+2))
+    r.update(user_id=None,source_name='web',receipt={'order_id':order,'bank_code':'TEST','payment_type':'vietqr','reference':'test-'+tx})
     return [code,order,o,[r]]
 class TestLedger(unittest.TestCase):
     def setUp(self):
@@ -85,6 +87,32 @@ class TestLedger(unittest.TestCase):
         code2=self.post('22')
         self.db.reconcile(*emit(code2,'22','502','701',T-1))
         self.assertEqual(self.wallet('22')['held'],0)
+
+    def test_reused_bank_receipt(self):
+        self.deposit()
+        second=self.post('22')
+        event=emit(second,'22','502','702',self.t)
+        event[3][0]['receipt']['reference']='TEST-701'
+        self.t+=3
+        self.db.reconcile(*event)
+        self.assertEqual(self.wallet('22')['held'],0)
+        self.assertEqual(self.db.snapshot('22')['lots'][0]['intent']['status'],'review')
+        with self.db.tx() as tx:
+            self.assertEqual(len(tx.rows('SELECT code FROM scma_bank')),1)
+
+    def test_manual_and_mismatched_receipts(self):
+        code=self.post()
+        _,oid,o,rows=emit(code)
+        with self.db.tx() as tx:q=tx.one('SELECT * FROM scma_intent WHERE code=?',code)
+        sale=rows[0]
+        for change in (dict(receipt=None),dict(user_id=80),dict(source_name='admin'),dict(receipt={}),
+                       dict(receipt=dict(sale['receipt'],reference='')),
+                       dict(receipt=dict(sale['receipt'],payment_type='manual')),
+                       dict(receipt=dict(sale['receipt'],order_id='123'))):
+            self.assertEqual(verdict(q,o,[dict(sale,**change)],GATE,T+4),'review')
+        self.assertEqual(verdict(q,dict(o,paid_on=iso(T+301)),rows,GATE,T+4),'review')
+        self.assertEqual(verdict(q,o,[],GATE,T+4),'waiting')
+        self.assertEqual(verdict(q,o,[dict(sale,receipt=json.dumps(sale['receipt']))],GATE,T+4),'701')
 
     def test_bid_race(self):
         self.deposit()

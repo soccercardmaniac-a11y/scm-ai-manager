@@ -15,7 +15,8 @@ class TemporaryLedger(Ledger):
     """Reuse the production SQL on a single private transaction with no commit path."""
     def __init__(self, tx):
         self._check = tx
-        self.gateway = 'SCM LOCAL QR FIXTURE'
+        from scm_bank import GATEWAY
+        self.gateway = GATEWAY
         self.variant = '99801'
         self.live = True
         self.t = 1700000000
@@ -51,8 +52,10 @@ def _exercise(tx):
                      created_on=stamp, total_discounts=0, shipping_lines=[],
                      line_items=[dict(variant_id=ledger.variant, quantity=1, requires_shipping=False,
                                       sku='SCM-AUCTION-HOLD-20000', price=HOLD)])
+        order.update(gateway=ledger.gateway,paid_on=stamp)
         receipt = dict(id='99'+cid, order_id=oid, amount=HOLD, currency='VND', created_on=stamp,
-                       kind='sale', status='success', gateway=ledger.gateway)
+                       kind='sale', status='success', gateway=ledger.gateway,user_id=None,source_name='web',
+                       receipt=dict(order_id=oid,bank_code='TEST',payment_type='vietqr',reference='local-'+oid))
         for _ in range(2):
             ledger.reconcile(code, oid, order, [receipt])
     bid('101', 0, 'held')
@@ -86,7 +89,7 @@ def check(path):
         conn.execute("SET LOCAL statement_timeout TO '4s'")
         tx = Tx(conn, True)
         names = re.findall(r'CREATE TABLE IF NOT EXISTS (scma_\w+)\(', SCHEMA)
-        require(len(names) == 8, 'schema')
+        require(len(names) == 9, 'schema')
         for statement in SCHEMA.split(';'):
             if statement.strip():
                 tx.do(statement.replace('CREATE TABLE IF NOT EXISTS', 'CREATE TEMP TABLE'))

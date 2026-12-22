@@ -5,6 +5,7 @@ import re
 import json
 import httpx
 from scm_identity import require
+from scm_bank import match,reference
 from scm_evidence import canonical_id,instant,vnd
 
 METHOD='7665769'
@@ -134,6 +135,7 @@ def sample(sapo,number='',private=False):
             if not r or canonical_id(r.get('order_id'))!=oid or r.get('test'):continue
             if 'qr' not in str(r.get('gateway')).lower() and not any(canonical_id(d.get('payment_method_id'))==METHOD for d in (o,r)):continue
             sig=shape(o,r)
+            sig.update(bank=match(o,r),reference_verified=bool(reference(o,r)))
             sig.update(receipt_id=bool(canonical_id(r.get('id'))),vnd=r.get('currency')==o.get('currency')=='VND',
                        matches_time=instant(r.get('created_on'))>=instant(o.get('created_on'))>0)
             if sig not in report['signals']:report['signals'].append(sig)
