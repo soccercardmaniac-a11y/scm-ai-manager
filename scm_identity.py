@@ -145,7 +145,7 @@ def install(mcp,key,secret,info,engine):
     def handle(data):
         action=data.get('op')
         if action=='challenge':return challenge(time.time())
-        require(type(action) is str and action in ('view','open','bid','withdraw','revoke','pay','holdTest','checkout'),'invalid',400)
+        require(type(action) is str and action in ('view','open','bid','practiceBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
             return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))

@@ -18,6 +18,8 @@ from scm_identity import HOST, Stop, require, verify, is_manager, throttle
 from scm_evidence import HOLD, canonical_id
 from scm_qr_trial import SCHEMA as QR_TRIAL_SCHEMA, summary as qr_summary
 from scm_public import PILOT,SCHEMA as CHECKOUT_SCHEMA,launch,preflight
+import scm_exercise
+import scm_checkout
 
 ROOT = Path(__file__).resolve().parent
 SERVICE = 'https://scm-ai-manager.onrender.com/scm/auction'
@@ -35,6 +37,8 @@ DB_SCHEMA = (
        opid TEXT PRIMARY KEY, cid TEXT NOT NULL, digest TEXT NOT NULL, at BIGINT NOT NULL,
        action TEXT NOT NULL, subject TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS scma_item_by_phase ON scma_item(phase,updated)",
+    scm_exercise.SCHEMA,
+    scm_checkout.SCHEMA,
 )
 
 
@@ -169,7 +173,9 @@ def photo_bytes(db,lot,key,public):
                 require(not item['stop'] or item['stop']>db.now(),'missing',404)
             else:
                 require(item['phase']=='listed' and tx.one(
-                    "SELECT id FROM scma_lot WHERE id=? AND status IN ('open','won')",lot),'missing',404)
+                    """SELECT id FROM scma_lot WHERE id=? AND (status IN ('open','won') OR
+                        (status='empty' AND stop>? AND id IN (SELECT lot FROM scma_exercise)))""",
+                    lot,db.now()-300),'missing',404)
     path=folder(db)/(key+'.jpg')
     require(path.is_file() and not path.is_symlink(),'missing',404)
     return path.read_bytes()
@@ -207,7 +213,11 @@ def lots(tx,now):
         if item['id']==PILOT:
             item.update(pilot=True,description='Thử cọc thật trong 30 phút. Không bán thẻ. Hoàn toàn bộ tiền cọc về ví SCM khi kết thúc.')
         if item['phase']=='listed':
-            item['participants']=tx.one("SELECT COUNT(*) AS n FROM scma_hold WHERE lot=?",item['id'])['n']
+            item['participants']=scm_exercise.people(tx,item['id'])
+            demo=tx.one("SELECT deposit FROM scma_exercise WHERE lot=?",item['id'])
+            if demo:
+                item.update(practice=True,opening=0,deposit=demo['deposit'])
+                if item['status']=='empty':item['status']='finished'
             if item['status']=='open' and item['start']>now:item['status']='upcoming'
     return items
 
@@ -305,6 +315,11 @@ def check_product(engine,op,data):
     from scm_hold import SKU
     db=engine.db
     require(ready(engine),'offline')
+    if op=='exercise':
+        if data.get('amount')==HOLD:
+            require(engine.info.get('qr_checkout')=='ready','offline')
+            preflight(engine)
+        return None
     if op=='openPilot' or (op=='publish' and engine.info.get('qr_checkout')):
         preflight(engine)
         return None
@@ -323,6 +338,8 @@ def write(engine,tx,data,t,op,checked):
     db=engine.db
     if op=='save':
         return save(db,tx,data,t)
+    if op=='exercise':
+        return scm_exercise.start(engine,tx,data,t)
     if op=='openPilot':
         require(ready(engine) and engine.info.get('qr_checkout')=='ready','offline')
         return launch(db,tx,data,t)
@@ -339,7 +356,7 @@ def write(engine,tx,data,t,op,checked):
         db.resolve(tx,w,op,t,payout)
     elif op=='cancel':
         l=tx.one("SELECT * FROM scma_lot WHERE id=? AND status='open'",id_)
-        count=tx.one('SELECT COUNT(*) AS n FROM scma_hold WHERE lot=?',id_)['n']
+        count=scm_exercise.people(tx,id_)
         require(l and l['stop']>t and l['bids']==data.get('bids') and count==data.get('participants'),'changed')
         db.settle(tx,l,t,True)
     elif op=='invoice':
@@ -386,7 +403,7 @@ def mutate(engine,cid,data):
             require(old['cid']==cid and old['digest']==digest,'duplicate')
             return {'id':old['subject'],'saved':True}
     checked=None
-    if op in ('publish','invoice','openPilot'):
+    if op in ('publish','invoice','openPilot','exercise'):
         with db.tx() as tx:
             old=previous(tx)
             if old:return old
@@ -446,6 +463,11 @@ def install(mcp,secret,engine,info):
     js=(ROOT/'auction'/'desk.js').read_text(encoding='utf-8')
     css=(ROOT/'auction'/'desk.css').read_text(encoding='utf-8')
     bundle=js.replace('__SCM_CSS__',json.dumps(css,ensure_ascii=False))
+
+    @mcp.custom_route('/scm/auction/practice.js',methods=['GET'])
+    async def practice_script(request):
+        from scm_portal import sandbox_js
+        return Response(sandbox_js(),headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
 
     @mcp.custom_route('/scm/auction/desk.js',methods=['GET'])
     async def script(request):

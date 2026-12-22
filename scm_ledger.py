@@ -5,6 +5,7 @@ from scm_identity import require,Stop,load_member
 from scm_evidence import HOLD,canonical_id,verdict,Sapo
 from scm_bank import GATEWAY,norm,bank_id
 from scm_public import PILOT
+import scm_exercise
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS scma_member(cid TEXT PRIMARY KEY,created BIGINT NOT NULL,free BIGINT DEFAULT 0 NOT NULL CHECK(free>=0),held BIGINT DEFAULT 0 NOT NULL CHECK(held>=0),wait BIGINT DEFAULT 0 NOT NULL CHECK(wait>=0));
 CREATE TABLE IF NOT EXISTS scma_lot(id TEXT PRIMARY KEY,title TEXT NOT NULL,image TEXT NOT NULL,start BIGINT NOT NULL,stop BIGINT NOT NULL,opening BIGINT NOT NULL CHECK(opening>=1000000),step BIGINT NOT NULL CHECK(step>0),status TEXT NOT NULL,leader TEXT,price BIGINT NOT NULL,bids BIGINT NOT NULL DEFAULT 0,due BIGINT,paid INTEGER NOT NULL DEFAULT 0,variant TEXT,sku TEXT);
@@ -100,7 +101,8 @@ class Ledger:
 
     def settle(self,tx,record,t,abort=False):
         lot=record['id']
-        winner=None if abort or lot==PILOT else record['leader']
+        test=lot==PILOT or bool(scm_exercise.find(self,tx,lot))
+        winner=None if abort or test else record['leader']
         status='cancelled' if abort else 'won' if winner else 'empty'
         require(tx.do("UPDATE scma_lot SET status=?,due=? WHERE id=? AND status='open'",status,record['price']-HOLD if winner else None,lot).rowcount==1,'closed')
         for row in tx.rows("SELECT cid FROM scma_hold WHERE lot=? AND status='held'",lot):
@@ -109,7 +111,7 @@ class Ledger:
             self.move(tx,'settle:'+lot+':'+cid,cid,t,'Trừ cọc vào giá thắng' if won else 'Hoàn cọc',0 if won else HOLD,-HOLD,lot=lot)
             tx.do("UPDATE scma_hold SET status=? WHERE cid=? AND lot=?",'applied' if won else 'returned',cid,lot)
         tx.do("UPDATE scma_intent SET status=? WHERE lot=? AND status IN ('waiting','created')",
-              'expired' if lot==PILOT else 'review',lot)
+              'expired' if test else 'review',lot)
 
     def advance(self,tx,t):
         for lot in tx.rows("SELECT * FROM scma_lot WHERE status='open' AND stop<=?",t):self.settle(tx,lot,t)
@@ -147,6 +149,9 @@ class Ledger:
         l=tx.one('SELECT * FROM scma_lot WHERE id=?',c['lot'])
         require(l,'closed')
         lot=l['id']
+        demo=scm_exercise.find(self,tx,lot)
+        if demo:return scm_exercise.bid(self,tx,cid,c,t,l,demo)
+        require(op!='practiceBid','invalid')
         if lot==PILOT:
             require(op=='holdTest' and self.live and c.get('amount')==HOLD,'invalid')
             require(l['status']=='open' and l['start']<=t<l['stop']-15,'closed')
@@ -224,7 +229,7 @@ class Ledger:
             if not oid or not order or canonical_id(order.get('id'))!=oid or (q['oid'] and q['oid']!=oid):return review()
             if tx.one('SELECT code FROM scma_intent WHERE oid=? AND code<>?',oid,code):return review()
             tx.do('UPDATE scma_intent SET oid=? WHERE code=?',oid,code)
-            pilot=q['lot']==PILOT and q['kind']=='deposit'
+            pilot=q['kind']=='deposit' and (q['lot']==PILOT or bool(scm_exercise.find(self,tx,q['lot'])))
             result=verdict(q,order,rows,self.gateway,t,pilot_recheck=pilot)
             if result=='waiting' and q['status']!='expired':
                 tx.do("UPDATE scma_intent SET status='waiting' WHERE code=?",code)
@@ -245,8 +250,8 @@ class Ledger:
                 if closed:
                     # Sapo proved that the payment was in time. The test has
                     # already ended, so release it in this same transaction.
-                    self.move(tx,'settle:'+PILOT+':'+cid,cid,t,'Hoàn cọc',HOLD,-HOLD,lot=PILOT)
-                    tx.do("UPDATE scma_hold SET status='returned' WHERE lot=? AND cid=?",PILOT,cid)
+                    self.move(tx,'settle:'+l['id']+':'+cid,cid,t,'Hoàn cọc',HOLD,-HOLD,lot=l['id'])
+                    tx.do("UPDATE scma_hold SET status='returned' WHERE lot=? AND cid=?",l['id'],cid)
             else:
                 if l['status']!='won' or l['leader']!=cid or l['paid'] or l['due']!=q['amount'] or l['variant']!=q['variant'] or l['sku']!=q['sku']:return review()
                 tx.do("UPDATE scma_lot SET paid=1 WHERE id=?",l['id'])
@@ -275,10 +280,14 @@ class Ledger:
                 lot=l['id']
                 data={k:l[k] for k in ('id','title','image','price','start','step','bids','status')}
                 data.update(end=l['stop'],deposit=HOLD,next=l['price']+l['step'] if l['bids'] else l['opening'],qrReady=self.live)
+                demo=scm_exercise.find(self,tx,lot)
+                if demo:
+                    data.update(practice=True,deposit=demo['deposit'],next=l['price']+l['step'],
+                                qrReady=bool(self.live and demo['deposit']))
                 if l['start']>t:data['status']='upcoming'
                 if member:
                     data['held']=bool(tx.one("SELECT lot FROM scma_hold WHERE cid=? AND lot=? AND status='held'",cid,lot))
-                    data['leading']=l['leader']==cid and l['status']=='open'
+                    data['leading']=(demo or l)['leader']==cid and l['status']=='open'
                     if l['leader']==cid and l['status']=='won':
                         data.update(winner=True,due=l['due'],paid=bool(l['paid']),paymentReady=self.live and bool(l['variant']))
                     data['intent']=check(tx.one("SELECT * FROM scma_intent WHERE cid=? AND lot=? AND status IN ('created','waiting','review') ORDER BY created DESC LIMIT 1",cid,lot))
@@ -289,6 +298,7 @@ class Ledger:
                 else:out['lots'].append(data)
             if getattr(self,'desk',False):
                 from scm_desk import decorate
+                scm_exercise.attach(self,tx,out,cid)
                 decorate(tx,out)
             return out
 
@@ -383,6 +393,9 @@ class Engine:
     def handle(self,cid,data):
         op=data.get('op')
         require(not trial() or op in ('open','view'),'offline',503)
+        if op=='directQR':
+            from scm_checkout import transaction
+            return transaction(self,cid,data.get('code'))
         if op=='checkout':
             from scm_public import checkout
             return checkout(self,cid,data.get('code'))

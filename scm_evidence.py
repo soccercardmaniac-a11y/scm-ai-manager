@@ -72,7 +72,9 @@ def verdict(q,order,rows,gateway,t,*,trial_recheck=False,pilot_recheck=False):
     if t>=q['expires']:
         from scm_public import PILOT
         owner=trial_recheck and re.fullmatch(r'SCMT[0-9A-F]{24}',q['code'])
-        public=pilot_recheck and q.get('lot')==PILOT and re.fullmatch(r'SCMA[0-9A-F]{24}',q['code'])
+        # pilot_recheck is set only by the ledger after checking the reserved
+        # pilot or a stored no-sale rehearsal. The client cannot set it.
+        public=pilot_recheck and (q.get('lot')==PILOT or re.fullmatch(r'SCM-[0-9A-F]{12}',q.get('lot',''))) and re.fullmatch(r'SCMA[0-9A-F]{24}',q['code'])
         if q['kind']!='deposit' or not (owner or public):return 'review'
     if not reference(order,r):return 'review'
     paid_at=instant(order.get('paid_on'))

@@ -4,7 +4,7 @@ const endpoint='https://scm-ai-manager.onrender.com/scm/auction/desk';
 const css=__SCM_CSS__;
 const esc=s=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const cash=n=>Number(n).toLocaleString('vi-VN')+'₫';
-const date=t=>t?new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'short'}):'Chưa đặt';
+const date=t=>t?new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'medium'}):'Chưa đặt';
 const vn=t=>t?new Date((t+25200)*1000).toISOString().slice(0,16):'';
 const stamp=s=>s?Date.parse(s+':00+07:00')/1000:null;
 const jpeg='data:image/jpeg;base64,';
@@ -306,7 +306,7 @@ export async function mount(host,ticket){
   const can=!!(data.live&&i.photos.length&&i.start&&i.stop&&i.opening>=data.minimum&&i.start>current.now);
   switch(i.phase){
    case 'archived':return action('restore','primary');
-   case 'draft':return btn('edit','Chỉnh sửa')+action('preview','primary',!i.photos.length||i.stop&&i.stop<=current.now)+action('publish','',!can)+action('archive','link');
+   case 'draft':return btn('edit','Chỉnh sửa')+action('preview','primary',!i.photos.length||i.stop&&i.stop<=current.now)+action('publish','',!can)+action('archive','link')+(i.photos.length&&data.live?btn('rehearse','Thử 2 phút · Không thu tiền','',i.id)+btn('practiceQR','Thử 2 phút · Cọc thật 20.000₫','',i.id):'');
    case 'preview':return action('hide')+action('publish','primary',!can);
    case 'listed':return ['upcoming','open'].includes(i.status)?action('cancel','danger'):''
   }
@@ -332,7 +332,7 @@ export async function mount(host,ticket){
   <div class="gallery">${pics.length?`<img class="mainphoto" alt="${esc(i.title)}" src="${pics[0].src}"><div class="bar">${pics.length<2?'':pics.map((p,k)=>`<button type="button" data-act="zoom" data-id="${k}"><img src="${p.src}" alt="Xem ảnh ${k+1}"></button>`).join('')}</div>`:i.image?`<img class="mainphoto" alt="${esc(i.title)}" src="${esc(i.image)}">`:illustration}</div>
   <div class="stack summary"><div class="bar">${badge(i.pilot?(i.status==='open'?'testing':i.status==='empty'?'finished':i.status):i.status)}<small>${esc(i.id)}</small></div>
   <h2>${esc(i.title)}</h2>${i.description?`<p class="lines">${esc(i.description)}</p>`:''}
-  <div class="stats">${i.pilot?'':stat('Giá khởi điểm',cash(i.opening))+stat('Bước giá',cash(i.step))}${stat('Cọc mỗi người',cash(data.hold))}</div>
+  <div class="stats">${i.pilot?'':stat('Giá khởi điểm',cash(i.opening))+stat('Bước giá',cash(i.step))}${stat('Cọc mỗi người',cash(i.deposit??data.hold))}</div>
   <div class="stats">${stat('Bắt đầu · giờ VN',date(i.start))}${stat('Kết thúc · giờ VN',date(i.stop))}</div>
   ${i.phase==='listed'?`<div class="stats">${i.pilot?'':stat('Giá cao nhất',i.bids?cash(i.price):'Chưa có')+stat('Lượt trả giá',i.bids)}${stat('Người tham gia',i.participants)}</div>`:''}
   ${note?`<p class="note">${esc(note)}</p>`:''}
@@ -483,6 +483,13 @@ export async function mount(host,ticket){
  async function doAction(action,id){
   if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;
   switch(action){
+   case 'rehearse':case 'practiceQR':{
+    const i=current.item,amount=action==='practiceQR'?20000:0;
+    if(i.id!==id||i.phase!=='draft')throw Error('changed');
+    if(!await ask('Mở phiên thử công khai 2 phút?',i.title+'\nMở ngay từ 0₫, bước 10.000₫. Không chốt bán. Bản nháp gốc được giữ nguyên.\n'+(amount?'Mỗi người cọc thật 20.000₫ từ ví hoặc QR. Hết giờ hoàn toàn bộ về ví SCM.':'Không thu tiền và không tạo đơn hàng.'),amount?'Mở thử có cọc thật':'Mở thử miễn phí'))return;
+    const saved=await change('exercise',{id,rev:i.rev,opening:0,step:10000,duration:120,amount});
+    await refresh();return details(saved.id)
+   }
    case 'openPilot':{
     if(!await ask('Mở phiên thử công khai trong 30 phút?','Mọi tài khoản đã kích hoạt ví có thể cọc thật 20.000₫ bằng ví hoặc QR Sapo. Không bán thẻ và không nhận trả giá. Hoàn mọi khoản cọc đã xác nhận vào ví SCM khi hết giờ. Rút về ngân hàng cần gửi yêu cầu.','Mở phiên thử 30 phút'))return;
     const saved=await change('openPilot',{amount:20000,duration:1800});

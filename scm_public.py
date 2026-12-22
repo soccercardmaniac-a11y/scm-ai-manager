@@ -58,7 +58,7 @@ def leases(tx,t):
 def stock_to(c,n):
     put(c,dict(variants=[dict(id=int(VARIANT),inventory_quantity=n)]))
 
-def checkout(engine,cid,code):
+def checkout(engine,cid,code,*,direct=False):
     """Explicitly requested after cart validation. No Sapo order or payment is made here."""
     from scm_desk import ready
     db,api=engine.db,engine.provider
@@ -67,6 +67,7 @@ def checkout(engine,cid,code):
     with LOCK:
         with db.tx() as tx:
             require(verified(tx) and eligible(db,tx,cid,code),'expired')
+            if not direct:require(not tx.one("SELECT 1 FROM scma_inline WHERE code=?",code),'pending')
             old=tx.one('SELECT 1 FROM scma_checkout WHERE code=?',code)
             previous=tx.one('SELECT COUNT(*) AS n FROM scma_checkout')['n']
             tx.do('INSERT INTO scma_checkout(code,started) VALUES(?,?) ON CONFLICT DO NOTHING',code,db.now())

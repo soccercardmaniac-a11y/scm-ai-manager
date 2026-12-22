@@ -1,5 +1,7 @@
 """Isolated Sapo cart adapter. Never share a storefront client with the admin API."""
 import time
+import threading
+import base64
 import re
 from html.parser import HTMLParser
 from pathlib import Path
@@ -7,8 +9,15 @@ import json
 from urllib.parse import urljoin,urlsplit
 import httpx
 from scm_identity import HOST,require,Stop
-from scm_evidence import canonical_id,vnd
-from scm_bank import METHOD
+from scm_evidence import canonical_id,vnd,HOLD,verdict,order_note
+from scm_bank import GATEWAY,METHOD,norm
+from scm_public import checkout
+from scm_qr_trial import VARIANT
+
+SCHEMA="""CREATE TABLE IF NOT EXISTS scma_inline(
+  code TEXT PRIMARY KEY REFERENCES scma_intent(code), stage TEXT NOT NULL)"""
+cache={}
+cache_lock=threading.Lock()
 
 class PaymentForm(HTMLParser):
     def __init__(self):
@@ -16,11 +25,20 @@ class PaymentForm(HTMLParser):
         self.controls={}
         self.forms=[]
         self.auto=False
+        self.override=''
+        self.images=[]
     def handle_starttag(self,tag,attrs):
         a=dict(attrs)
         if tag=='form':
             self.forms.append((a.get('method','get').lower(),a.get('action','')))
         name=a.get('name') or ''
+        if tag=='img':
+            link=a.get('src') or a.get('data-src') or ''
+            label=' '.join(str(a.get(k) or '') for k in ('id','class','alt','title'))
+            if 'qr' in (label+link[:64]).lower() or link.startswith('data:image/png;base64,'):
+                self.images.append((label,link))
+        if name=='_method' and (a.get('value') or '').upper() in ('PUT','POST'):
+            self.override=a['value']
         if tag in ('input','textarea','select','button') and re.fullmatch(r'[\w.\[\]-]{1,50}',name):
             self.controls[name]=a.get('type') or tag
             if a.get('value')==METHOD:self.auto=True
@@ -44,6 +62,150 @@ def boot_cart(c,variant):
     require(cart.get('item_count')==1 and len(cart['items'])==1 and
             canonical_id(cart['items'][0]['variant_id'])==str(variant),'cart')
     return cart
+
+def contact(provider,cid):
+    with provider.client() as c:
+        obj=provider.read(c,'customers/'+cid+'.json')['customer']
+    require(canonical_id(obj.get('id'))==cid,'account')
+    addr=obj.get('default_address') or {}
+    phone=str(obj.get('phone') or addr.get('phone') or '').strip()
+    name=' '.join(str(obj.get(k) or '').strip() for k in ('last_name','first_name')).strip()
+    email=str(obj.get('email') or '').strip()
+    require(name and re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',email),'profile')
+    fields=dict(email=email,billingName=name)
+    if phone:fields.update(billingPhone=phone,billingPhoneRegion='VN')
+    return fields
+
+def form_fields(c,customer,code,report):
+    from scm_hold import SKU
+    def check_cart(cart):
+        items=cart.get('items') or []
+        require(len(items)==1 and items[0].get('quantity')==1 and
+                canonical_id(items[0].get('variant_id'))==VARIANT and items[0].get('sku')==SKU and
+                items[0].get('requires_shipping') is not True and vnd(cart.get('total_price'))==HOLD
+                and vnd(cart.get('total_discount',0))==0,'amount')
+    check_cart(boot_cart(c,VARIANT))
+    c.post('/cart/update.js',data={'note':code}).raise_for_status()
+    current=c.get('/cart.js').raise_for_status().json()
+    check_cart(current)
+    require(current.get('note')==code,'note')
+    page=load_page(c,'/checkout')
+    form=PaymentForm()
+    form.feed(page.text)
+    require(len(form.forms)==1 and form.forms[0][0]=='post' and form.auto and
+            {'email','paymentMethod','note','billingName'}<=form.controls.keys(),'provider_form')
+    target=urljoin(str(page.url),form.forms[0][1])
+    require(target.startswith(HOST+'/checkout') and re.match(r'^/checkout(?:/|$)',urlsplit(target).path),'provider_form')
+    fields={k:v for k,v in customer.items() if k in form.controls}
+    fields.update(paymentMethod=METHOD,note=code)
+    if form.override:fields['_method']=form.override
+    report['store_method']=form.override or 'POST'
+    return target,fields,str(page.url)
+
+def official_page(c,r):
+    if r.is_redirect:return load_page(c,urljoin(str(r.url),r.headers['location']))
+    r.raise_for_status()
+    if 'json' in r.headers.get('content-type',''):
+        obj=r.json()
+        require(isinstance(obj,dict),'provider_form')
+        loc=next((obj.get(k) for k in ('redirectUrl','redirect_url','url','redirect','returnUrl')
+                  if isinstance(obj.get(k),str)),None)
+        require(loc and urljoin(HOST,loc).startswith(HOST+'/checkout/'),'provider_form')
+        return load_page(c,loc)
+    return r
+
+def verified_order(provider,q,db):
+    # Verify independently before displaying a QR. Receiving a code, visiting
+    # a success URL or submitting a form never credits the wallet.
+    with provider.client() as c:
+        for wait in (0,1,2):
+            if wait:time.sleep(wait)
+            ids=[canonical_id(o.get('id')) for o in provider._find_orders(c,100,1,'id,note')
+                 if order_note(o)==q['code']]
+            if ids:break
+        require(len(ids)==1 and ids[0],'pending')
+        oid=ids[0]
+        o=provider.read(c,'orders/'+oid+'.json')['order']
+        rows=provider.read(c,'orders/'+oid+'/transactions.json')['transactions']
+        require(canonical_id(o.get('id'))==oid and o.get('financial_status')=='pending'
+                and norm(o.get('gateway'))==norm(GATEWAY) and
+                (not o.get('payment_method_id') or str(o['payment_method_id'])==METHOD)
+                and verdict(q,o,rows,provider.gateway,db.now())=='waiting','review')
+        return oid
+
+def payment_image(page):
+    parser=PaymentForm()
+    parser.feed(page.text)
+    candidates=set()
+    for label,src in parser.images:
+        if 'qr' not in label.lower() and 'qr' not in src[:60].lower():continue
+        if re.fullmatch(r'data:image/png;base64,[A-Za-z0-9+/=]{100,260000}',src):
+            raw=base64.b64decode(src.split(',',1)[1],validate=True)
+            if raw.startswith(b'\x89PNG\r\n\x1a\n') and raw[16:20]==raw[20:24] and 100<=int.from_bytes(raw[16:20],'big')<=1300:
+                candidates.add(src)
+    return next(iter(candidates)) if len(candidates)==1 else None
+
+def transaction(engine,cid,code):
+    from scm_desk import ready
+    db,api,report=engine.db,engine.provider,engine.info
+    require(ready(engine) and db.desk and type(code) is str and re.fullmatch('SCMA[A-F0-9]{24}',code),'invalid')
+    with db.tx() as tx:
+        q=tx.one("""SELECT i.* FROM scma_intent i JOIN scma_lot l ON i.lot=l.id
+            WHERE i.cid=? AND i.code=? AND i.kind='deposit' AND i.amount=? AND i.variant=?
+            AND i.status IN ('created','waiting') AND l.status='open' AND l.stop>? AND i.expires>?""",
+            cid,code,HOLD,VARIANT,db.now(),db.now())
+        require(q,'expired')
+        with cache_lock:
+            for old in list(cache):
+                if cache[old]['expires']<=db.now():cache.pop(old)
+            if code in cache:return cache[code]
+        old=tx.one('SELECT stage FROM scma_inline WHERE code=?',code)
+        if old:raise Stop(old['stage'] if old['stage'] in ('profile','provider_form','review','qr_image') else 'pending')
+        require(q['status']=='created' and not q['oid'] and q['expires']>db.now()+12 and
+                not tx.one('SELECT 1 FROM scma_checkout WHERE code=?',code),'pending')
+        tx.do("INSERT INTO scma_inline VALUES(?,'starting')",code)
+    stage='starting'
+    def mark(value):
+        nonlocal stage
+        stage=value
+        report['store_qr_stage']=value
+        with db.tx() as tx:tx.do("UPDATE scma_inline SET stage=? WHERE code=?",value,code)
+    try:
+        owner=contact(api,cid)
+        checkout(engine,cid,code,direct=True)
+        mark('cart')
+        with httpx.Client(base_url=HOST,follow_redirects=False,trust_env=False,timeout=8) as c:
+            target,fields,referer=form_fields(c,owner,code,report)
+            with db.tx() as tx:
+                from scm_public import eligible
+                require(eligible(db,tx,cid,code) and db.now()<q['expires']-8,'expired')
+            # Durable at-most-once marker before the sole order-creating POST.
+            mark('submitting')
+            reply=c.post(target,data=fields,headers={'Origin':HOST,'Referer':referer})
+            report['store_qr_response']=reply.status_code
+            page=official_page(c,reply)
+            report['store_qr_page']=('thanks' if 'thankyou' in page.url.path else
+                                     'form' if 'name="paymentMethod"' in page.text else 'payment')
+            mark('verifying')
+            oid=verified_order(api,q,db)
+            result=dict(verified=True,code=code,amount=HOLD,expires=q['expires'])
+            image=payment_image(page)
+            if image:result['image']=image
+            elif str(page.url).startswith(HOST+'/checkout/thankyou/') and not page.url.fragment:
+                result['receiptPage']=str(page.url)
+            else:raise Stop('qr_image')
+            with db.tx() as tx:
+                require(db.now()<q['expires'] and tx.do("""UPDATE scma_intent SET oid=?,status='waiting'
+                    WHERE code=? AND status IN ('created','waiting') AND (oid IS NULL OR oid=?)""",
+                    oid,code,oid).rowcount==1,'expired')
+            with cache_lock:cache[code]=result
+            mark('image' if image else 'receipt')
+            return result
+    except Exception as exc:
+        err=exc.reason if isinstance(exc,Stop) else 'pending' if stage in ('submitting','verifying') else 'provider_form'
+        report['store_qr_error_at']=stage
+        mark(err)
+        raise Stop(err) from None
 
 def check_cart(provider,report):
     """One integration check, no customer cookies, shipping details, orders or payments."""

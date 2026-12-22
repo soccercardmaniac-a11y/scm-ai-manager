@@ -1,0 +1,79 @@
+"""Two-minute live rehearsals. No sale, no winning balance, no inventory allocation."""
+import json
+import secrets
+from scm_identity import require
+from scm_evidence import HOLD
+
+SECONDS=120
+STEP=10000
+SCHEMA="""CREATE TABLE IF NOT EXISTS scma_exercise(
+    lot TEXT PRIMARY KEY REFERENCES scma_lot(id), source TEXT NOT NULL REFERENCES scma_item(id),
+    deposit INTEGER NOT NULL CHECK(deposit IN (0,20000)), leader TEXT REFERENCES scma_member(cid))"""
+
+def find(db,tx,lot):
+    if getattr(db,'desk',False):
+        return tx.one('SELECT * FROM scma_exercise WHERE lot=?',lot)
+
+def start(engine,tx,data,t):
+    from scm_desk import revision,photo_url,folder,ready
+    db=engine.db
+    require(ready(engine) and data.get('confirm')=='exercise','offline')
+    deposit=data.get('amount')
+    require(type(deposit) is int and deposit in (0,HOLD) and data.get('duration')==SECONDS
+            and data.get('opening')==0 and data.get('step')==STEP,'confirm')
+    item=revision(tx,data)
+    require(item['phase']=='draft','locked')
+    require(not tx.one("""SELECT 1 FROM scma_exercise e JOIN scma_lot l ON l.id=e.lot
+            WHERE l.status='open' OR (e.source=? AND l.stop>?)""",item['id'],t-5),'duplicate')
+    photos=json.loads(item['photos'])
+    require(photos and all((folder(db)/(p+'.jpg')).is_file() for p in photos),'photo_required')
+    title='[Thử 2 phút] '+item['title'].removeprefix('[Thử QR] ')[:140]
+    note='Trả giá thử từ 0₫, mỗi lượt tăng 10.000₫. Không bán sản phẩm. '
+    note+=('Cọc thật 20.000₫ một lần. Hết giờ, mọi người được hoàn đủ vào ví SCM, kể cả người dẫn đầu.'
+           if deposit else 'Không thu tiền cọc và không phát sinh đơn hàng.')
+    lot='SCM-'+secrets.token_hex(6).upper()
+    tx.do("""INSERT INTO scma_item VALUES(?,?,?,?,?,?,0,?,'listed',1,?)""",
+          lot,title,note,item['photos'],t,t+SECONDS,STEP,t)
+    # As for the original public deposit pilot, this row supplies the FK for
+    # holds and events. Its live-sale minimum is never used for practice bids.
+    # Test price starts at zero. The sale leader column always stays NULL.
+    tx.do("""INSERT INTO scma_lot(id,title,image,start,stop,opening,step,status,price)
+             VALUES(?,?,?,?,?,1000000,?,'open',0)""",
+          lot,title,photo_url(lot,photos[0]),t,t+SECONDS,STEP)
+    tx.do('INSERT INTO scma_exercise(lot,source,deposit) VALUES(?,?,?)',lot,item['id'],deposit)
+    return lot
+
+def bid(db,tx,cid,req,t,lot,practice):
+    require(db.live and req['op']=='practiceBid' and lot['status']=='open'
+            and lot['start']<=t<lot['stop'],'closed')
+    expected=lot['price']+STEP
+    key=lot['id']
+    require(type(req.get('price')) is int and type(req.get('version')) is int and
+            req['price']==expected and req['version']==lot['bids'] and practice['leader']!=cid,'price')
+    if practice['deposit']:
+        held=tx.one("SELECT 1 FROM scma_hold WHERE cid=? AND lot=? AND status='held'",cid,key)
+        if not held:
+            require(t<lot['stop']-15,'closed')
+            if req.get('method')=='qr':return db.ticket(tx,cid,lot,'deposit',t)
+            require(req.get('method')=='wallet','invalid')
+            require(not tx.one('SELECT 1 FROM scma_intent WHERE cid=? AND lot=?',cid,key),'pending')
+            db.hold(tx,key,cid,t,'wallet')
+        else:require(req.get('method')=='held','duplicate')
+    else:require(req.get('method')=='free','invalid')
+    tx.do('INSERT INTO scma_bid VALUES(?,?,?,?,?)',key,lot['bids']+1,cid,expected,t)
+    tx.do('UPDATE scma_exercise SET leader=? WHERE lot=?',cid,key)
+    tx.do('UPDATE scma_lot SET price=?,bids=bids+1 WHERE id=?',expected,key)
+
+def people(tx,lot):
+    return tx.one("""SELECT COUNT(*) AS n FROM (SELECT cid FROM scma_hold WHERE lot=?
+                  UNION SELECT cid FROM scma_bid WHERE lot=?)""",lot,lot)['n']
+
+def attach(db,tx,out,cid):
+    """Include just the most recent closed rehearsal briefly, without identifying bidders."""
+    result=tx.one("""SELECT l.id,l.title,l.image,l.price,l.start,l.step,l.bids,l.stop,e.deposit,e.leader
+                FROM scma_lot l JOIN scma_exercise e ON e.lot=l.id
+                WHERE l.status='empty' AND l.stop>? ORDER BY l.stop DESC LIMIT 1""",out['now']-300)
+    if result and not any(i.get('practice') for i in out['lots']):
+        result.update(practice=True,status='finished',end=result.pop('stop'),
+                      highest=bool(result.pop('leader')==cid and cid))
+        out['lots'].append(result)

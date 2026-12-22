@@ -6,6 +6,9 @@ import assert from 'node:assert/strict';
 import {webcrypto} from 'node:crypto';
 import {setImmediate as turn} from 'node:timers/promises';
 class El{
+ classList={toggle(){}};
+ setAttribute(key,value){this[key]=value}
+ querySelectorAll(s){return this.all().filter(e=>s==='[data-closes]'&&e.dataset.closes)}
  constructor(tag){this.tag=tag;this.children=[];this.style={};this.dataset={};this.isConnected=true}
  append(...els){this.children.push(...els)}
  replaceChildren(...els){this.children=els}
@@ -35,7 +38,7 @@ test('Public deposit, same manager identity, existing cart preserved, receipt an
  const json=d=>({ok:true,json:()=>structuredClone(d)});
  const fetch=async(url,params)=>{
   if(url.includes('?page='))return {ok:true,text:()=>'<template id="sl-proof">11.'+url.split('?page=')[1]+'.'+'a'.repeat(64)+'</template>'};
-  if(url==='/cart.js')return json(cart);
+  if(url==='/cart.js'){actions.push('read');return json(cart)}
   if(url==='/cart/add.js'){
    actions.push('add');assert.equal(params.body.get('variantId'),order.variant);
    Object.assign(cart,{item_count:1,items:[{variant_id:244307329,quantity:1}],total_price:20000});return json(cart)
@@ -46,6 +49,7 @@ test('Public deposit, same manager identity, existing cart preserved, receipt an
   if(o.op==='view')return json(state);
   if(o.op==='open'){state.opened=true;state.wallet={free:0,held:0,wait:0,pending:[],history:[]};return json(state)}
   if(o.op==='holdTest'){assert.equal(o.amount,20000);assert.equal(o.method,'qr');pilot.intent=order;return json({...state,ticket:order})}
+  if(o.op==='directQR'){assert.equal(o.code,order.code);actions.push('qr');return json({...order,verified:true,image:'data:image/png;base64,TEST'})}
   if(o.op==='checkout'){assert.equal(o.code,order.code);actions.push('reserve');return json({verified:true,ready:true})}
   throw Error('Unexpected operation')
  };
@@ -61,14 +65,12 @@ test('Public deposit, same manager identity, existing cart preserved, receipt an
  assert.ok(find(wallet,'Quản lý đấu giá'));
  await click(lots,'Thử cọc 20.000₫');
  await click(body,'Cọc bằng QR Sapo');
- assert.match(el['sl-error'].textContent,/Giỏ đang có/);
- assert.equal(pilot.intent,undefined);assert.deepEqual(actions,[]);
- cart.item_count=0;
- await click(body,'Cọc bằng QR Sapo');
- await click(body,'Đến trang thanh toán Sapo');
- assert.deepEqual(actions,['reserve','add','note','/checkout']);assert.equal(cart.note,order.code);
+ assert.deepEqual(actions,['qr']);
+ assert.equal(cart.item_count,1);assert.equal(cart.note,'');
+ assert.equal(body.querySelector('img').src,'data:image/png;base64,TEST');
+ assert.equal(find(body,'Đến trang thanh toán Sapo'),undefined);
  pilot.intent=null;pilot.held=true;state.wallet.held=20000;
- await click(body,'Kiểm tra ngay');
+ await click(body,'Kiểm tra thanh toán');
  assert.ok(find(lots,'✓ Đã giữ cọc 20.000₫'));
  assert.ok(!find(lots,'Thử cọc 20.000₫'));
  delete state.pilot;state.wallet.held=0;state.wallet.free=20000;

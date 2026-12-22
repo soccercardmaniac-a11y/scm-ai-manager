@@ -77,6 +77,101 @@ class Public(unittest.TestCase):
     def checkout(self,cid,code):
         return self.engine.handle(cid,dict(op='checkout',code=code))
 
+    def rehearsal(self,amount):
+        from test_scm_desk import PHOTO
+        old=mutate(self.engine,OWNER,cmd('save',photos=[PHOTO],title='[Thử QR] DAKA',opening=1000000,step=10000))['id']
+        request=cmd('exercise',id=old,rev=1,opening=0,step=10000,duration=120,amount=amount)
+        lot=mutate(self.engine,OWNER,request)['id']
+        self.assertEqual(lot,mutate(self.engine,OWNER,request)['id'])
+        self.assertRaises(Stop,mutate,self.engine,OWNER,dict(request,key=str(uuid.uuid4())))
+        self.assertEqual(detail(self.db,dict(id=old))['item']['phase'],'draft')
+        d=detail(self.db,dict(id=lot))['item']
+        self.assertEqual([d['opening'],d['step'],d['stop']-d['start'],d['deposit']],[0,10000,120,amount])
+        return lot
+
+    def test_fast_bids_are_not_sales(self):
+        lot=self.rehearsal(0)
+        first=self.engine.public()['lots'][0]
+        self.assertEqual((first['price'],first['next'],first['deposit']),(0,10000,0))
+        req=cmd('practiceBid',lot=lot,version=0,price=10000,method='free')
+        for wrong in [dict(op='bid'),dict(price=0),dict(method='qr'),dict(method='wallet'),dict(price=20000)]:
+            self.assertRaises(Stop,self.engine.handle,OWNER,dict(req,**wrong))
+        self.engine.handle(OWNER,req)
+        self.assertRaises(Stop,self.engine.handle,'22',req)
+        req=cmd('practiceBid',lot=lot,version=1,price=20000,method='free')
+        self.assertRaises(Stop,self.engine.handle,OWNER,req)
+        self.engine.handle('22',req)
+        self.reopen()
+        self.t+=120
+        self.assertRaises(Stop,self.engine.handle,'22',cmd('pay',lot=lot))
+        end=self.engine.public()['lots'][0]
+        self.assertEqual([end['price'],end['bids'],end['status']],[20000,2,'finished'])
+        self.assertNotIn('leader',end)
+        d=detail(self.db,dict(id=lot))
+        self.assertIsNone(d['item']['due'])
+        self.assertEqual((len(d['orders']),len(d['holds']),d['item']['participants']),(0,0,2))
+        self.assertEqual(self.api.writes,[])
+        self.t+=301
+        self.assertFalse(self.engine.public()['lots'])
+
+    def test_rehearsal_refund_highest_and_late(self):
+        lot=self.rehearsal(HOLD)
+        req=cmd('practiceBid',lot=lot,version=0,price=10000,method='qr')
+        for i,cid in enumerate((OWNER,'22')):
+            code=self.engine.handle(cid,req)['ticket']['code']
+            receipt=self.make_order(code,cid,602+i,802+i)
+            if cid==OWNER:
+                self.t+=4
+                self.db.reconcile(*receipt)
+        self.engine.handle(OWNER,cmd('practiceBid',lot=lot,version=0,price=10000,method='held'))
+        self.t=self.begin+120
+        self.db.tick()
+        self.db.reconcile(*receipt)
+        self.db.reconcile(*receipt)
+        for cid in (OWNER,'22'):
+            w=self.db.snapshot(cid)['wallet']
+            self.assertEqual((w['free'],w['held']),(HOLD,0))
+        self.assertIsNone(detail(self.db,dict(id=lot))['item']['due'])
+        self.assertRaises(Stop,self.engine.handle,OWNER,cmd('pay',lot=lot))
+
+    def test_direct_qr_uses_isolated_checkout_once(self):
+        import httpx,scm_checkout
+        self.launch()
+        code=self.reserve()['ticket']['code']
+        req=dict(op='directQR',code=code)
+        self.assertRaises(Stop,self.engine.handle,'22',req)
+        seen=[]
+        cart=dict(item_count=1,total_price=20000,total_discount=0,note=code,
+                  items=[dict(variant_id=VARIANT,quantity=1,sku='SCM-AUCTION-HOLD-20000',requires_shipping=False)])
+        def stub(r):
+            if r.url.path=='/checkout':
+                if r.method=='GET':
+                    return httpx.Response(200,text='<form method="post" action="/checkout"><input name="email"><input name="billingName"><input name="note"><input name="paymentMethod" value="7665769"></form>')
+                seen.append(r.content)
+                return httpx.Response(302,headers={'Location':'/checkout/thankyou/sample'})
+            return httpx.Response(200,json=cart)
+        shop=httpx.Client(base_url='https://scmhobbystore.com',transport=httpx.MockTransport(stub))
+        with patch.object(scm_checkout,'contact',return_value={'billingName':'Test','email':'example@example.org'}),\
+                patch.object(scm_checkout.httpx,'Client',return_value=shop),\
+                patch.object(scm_checkout,'verified_order',return_value='501'):
+            result=self.engine.handle(OWNER,req)
+            self.assertEqual(result,self.engine.handle(OWNER,req))
+            self.assertTrue(result['receiptPage'].endswith('/thankyou/sample'))
+            self.assertEqual(len(seen),1)
+            self.assertNotIn(b'billingAddress',seen[0])
+            self.assertIn(b'paymentMethod=7665769',seen[0])
+            self.assertIn(code.encode(),seen[0])
+        self.assertRaises(Stop,self.engine.handle,'22',req)
+        self.assertRaises(Stop,self.checkout,OWNER,code)
+        self.assertEqual(self.db.snapshot(OWNER)['wallet']['held'],0)
+        receipt=self.make_order(code,OWNER,501,701)
+        self.t+=6
+        self.db.reconcile(*receipt)
+        self.assertEqual(self.db.snapshot(OWNER)['wallet']['held'],20000)
+        self.t+=LENGTH
+        self.assertRaises(Stop,self.engine.handle,OWNER,req)
+        scm_checkout.cache.pop(code,None)
+
     def test_private_and_one_time(self):
         self.assertRaises(Stop,handle,KEY,self.engine,self.engine.info,dict(self.start,proof=proof('22')))
         self.assertRaises(Stop,mutate,self.engine,OWNER,dict(self.start,amount=12))
