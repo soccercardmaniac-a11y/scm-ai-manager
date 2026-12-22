@@ -21,6 +21,26 @@ VIEW_SCHEMA="""CREATE TABLE IF NOT EXISTS scma_qr_view(
 cache={}
 cache_lock=threading.Lock()
 
+def inspect_contract(engine):
+    """Temporarily inspect identifiers in the public JS, never any private checkout."""
+    if time.time()>1797949680:return
+    out=engine.info['store_form_diagnostic']={}
+    try:
+        js=httpx.get(HOST+'/dist/js/checkout.min.js',trust_env=False,timeout=6).raise_for_status().text
+        out['payment']=sorted(set(re.findall(r'[a-zA-Z_/.:-]{0,22}(?:qr|bank|paymen|transfer|mbbank|thankyou)[a-zA-Z_/.-]{0,24}',js,re.I)))[:150]
+        out['qrSteps']=[re.findall(r'[\w$./-]{1,48}|[!?:=]+',js[m.start()-120:m.start()+500])[:108]
+                        for m in list(re.finditer('vietqr|qrCode|bankTransfer',js,re.I))[:5]]
+    except Exception as e:out['error']=type(e).__name__
+
+def markup_summary(page):
+    html=page.text
+    return dict(anchors=[p if p.lower() in ('checkout','order','orders','payment','payments','transaction','transactions','cart','confirm','thankyou','account','transfer','pay','success','view','bank','qr','qr-code','order-detail') else '*'
+                        for href in re.findall(r'<a\b[^>]*\bhref="([^"]+)"',html,re.I)
+                        for p in urlsplit(href).path.split('/') if p][:32],
+            payKeys=sorted(set(re.findall(r'''(?:\s|["'.])([a-zA-Z_-]{0,24}(?:payment|qr|transfer|bank|gateway|thankyou)[a-zA-Z_-]{0,24})\s*["':(=]''',html,re.I)))[:55],
+            labels=[s for s in ['quét','vui lòng chuyển','mã qr','quý khách','chi tiết đơn','kiểm tra email','ngân hàng','chuyển tiền','chuyển khoản','thanh toán trực tuyến','thanh toán ngay','thanh toán lại','số tài khoản','nội dung thanh toán','hết hạn','mã đơn hàng','đơn hàng đã','đã được','nhấn vào','đang chờ','tải xuống','tạo mã'] if s in html.lower()],
+            flags=[s for s in ('data:image/png','data:image/jpeg','data:image/svg','data:image/webp','<canvas','<iframe','00020101','<svg','QRCode','qrCode','qr_code','qrImage') if s in html])
+
 def private_ticket(engine,cid,data):
     """A single owner-initiated, non-public payment intent. Never start on deploy."""
     from scm_desk import ready
@@ -378,6 +398,7 @@ def receipt_result(q,order,report,client=None,*,preview=False):
                 form.feed(page.text)
             number=str(order.get('order_number') or order.get('name') or '').lstrip('#')
             image=payment_image(page)
+            report['store_receipt_markup']=markup_summary(page)
             report['store_receipt']=dict(number=bool(number and number in page.text),qr=bool(image),
                 scriptFiles=[u.split('/')[-1].split('?')[0] for u in re.findall(r'<script\b[^>]*\bsrc="([^"]+)"',page.text,re.I)
                  if re.fullmatch('[a-zA-Z_.-]{1,48}[.]js',u.split('/')[-1].split('?')[0])][:15],
@@ -512,6 +533,7 @@ def transaction(engine,cid,code,choice=None):
             report['store_qr_format']=reply.headers.get('content-type','').split(';')[0][:40]
             report['store_qr_redirect']=bool(reply.headers.get('location') or reply.headers.get('X-Next-Redirect'))
             page=official_page(c,reply)
+            report['store_post_markup']=markup_summary(page)
             if ('name="paymentMethod"' in page.text and 'thankyou' not in page.url.path.lower()
                 and not validation_errors(page.text) and page.url.path.startswith('/checkout/')
                 and 'captcha' not in page.text.lower() and not payment_image(page)):
