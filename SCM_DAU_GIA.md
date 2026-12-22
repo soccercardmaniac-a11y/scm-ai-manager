@@ -55,6 +55,14 @@ Khi khởi động với PostgreSQL, máy chủ kiểm tra cân đối sổ và 
 
 ## Kiểm tra QR Sapo
 
+Mở [Thanh toán đấu giá](https://scmhobbystore.com/dau-gia?quan-tri=1&muc=thanh-toan) bằng tài khoản quản lý. Để trống ô mã đơn và bấm **Kiểm tra QR** để đối chiếu các đơn web đã trả gần đây. Có thể nhập mã đơn hoặc ID Sapo. Thao tác này chỉ đọc dữ liệu. Kết quả khớp đơn bán lẻ xác nhận SCM đọc được biên nhận ngân hàng, chưa kiểm chứng việc thu cọc cho một phiên.
+
+**Thử QR 20.000₫** chỉ dành cho chủ cửa hàng khi chưa mở thu cọc. Đây là giao dịch thật và có thể được tính vào doanh thu. Dùng giỏ trống, không có ghi chú. Sau khi xác nhận, sản phẩm cọc được tạm hiển thị trên Sapo với tồn kho 1 và có thể xuất hiện trong danh mục. Thời hạn thử là 5 phút kể từ lúc hệ thống bắt đầu chuẩn bị sản phẩm. Giữ nguyên mã ghi chú và kiểm tra đúng tài khoản nhận của cửa hàng, tổng 20.000đ, không phí vận chuyển, không ưu đãi. Chọn **Chuyển khoản QR tự động** rồi tự đặt đơn và quét QR một lần.
+
+Quay lại mục **Thanh toán** để xem kết quả. Máy chủ tìm đơn theo ghi chú, kiểm tra giao dịch và tự yêu cầu ẩn sản phẩm khi hoàn tất hoặc hết giờ. Nếu báo lỗi, hết hạn, chưa thấy kết quả hoặc chưa ẩn được sản phẩm, kiểm tra đơn, tiền nhận và trạng thái sản phẩm ngay trong Sapo trước khi thử lại. Không chuyển lại khi chưa xác minh. Khoản thử tách khỏi ví, không tự hoàn ngân hàng và không mở thu cọc công khai. Chỉ bản ghi thử giữ mã đơn, mã giao dịch và dấu vân tay của biên nhận để tránh sử dụng lại.
+
+### Trước khi nhận cọc của khách
+
 1. Xác nhận đúng biến thể `SCM-AUCTION-HOLD-20000` giá 20.000đ. Loại khỏi mã giảm giá, phí vận chuyển và nhóm bán thông thường. Bản chuẩn bị có tồn kho 0 và chưa xuất bản. Không mở nếu khách có thể tự mua ngoài phiên mà không được cảnh báo.
 2. Kiểm tra trên môi trường kiểm thử được phép. Giỏ phải trống và chỉ được chứa đúng một biến thể. Ghi chú đơn phải giữ nguyên mã yêu cầu do máy chủ tạo. Nếu giỏ hoặc ghi chú không khớp, dừng trước thanh toán. Không tự động xóa giỏ khách.
 3. Đối chiếu mã khách, mã phiên qua yêu cầu đã lưu, SKU, biến thể, số tiền, kênh web, trạng thái đã trả và giao dịch thu tiền thành công bằng QR. Chỉ dùng giá trị `SCM_QR_GATEWAY` đã xác nhận từ Sapo và `SCM_HOLD_VARIANT` của SCM. Kiểm tra kênh thanh toán tự động có phân biệt được với xác nhận thủ công trước khi bật. Không tin ảnh chụp hoặc tín hiệu từ trình duyệt.

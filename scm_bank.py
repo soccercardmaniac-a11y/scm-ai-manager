@@ -35,6 +35,8 @@ def clean_timestamp(value):
 
 def rail(raw):
     # Report only known processor enums. Unknown or manual categories never authorize credit.
+    # On this shop's Sapo auto-QR web checkout payment_type is the provider.
+    if norm(raw)=='mbbank':return 'transfer'
     value=re.sub(r'[ _.-]','',norm(raw))
     if value in {'qr','vietqr','vietqrpro','qrpro','dynamicqr','qrtransfer','qrpayment','qrcode','vietqrpayment','sapoqr','sapovietqr'}:return 'qr'
     if value in {'banktransfer','transfer','bank','chuyểnkhoản','banking','banktransferauto','autotransfer','accounttransfer','transfermoney','banktransferpro','autobanktransfer','bankpayment','credittransfer','internetbanking'}:return 'transfer'

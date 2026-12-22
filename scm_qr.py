@@ -1,5 +1,5 @@
 """Read-only capability checks for the store's Sapo QR flow.
-Only fixed capability flags leave this module. No IDs, amounts or API responses.
+Diagnostics are fixed flags. The private manager also sees an order label and processor type.
 """
 import re
 import json
@@ -141,13 +141,14 @@ def sample(sapo,number='',private=False):
             sig['verified']=all(sig[k] for k in ('reference_verified','matches_total','receipt_id','vnd','matches_time'))
             if sig not in report['signals']:report['signals'].append(sig)
             report['result']='observed'
-            if private:
+            if private and (sig['verified'] or 'order' not in report):
                 # Only the verified store owner can see the provider's payment_type label.
+                report['signals']=[sig]
+                report.pop('paymentType',None)
                 label=body(r.get('receipt')).get('paymenttype','')
                 if re.fullmatch(r'[\w .:/-]{1,60}',label) and not re.search(r'[0-9]{4}',label):
                     report['paymentType']=label
                 report['order']=str(o.get('name') or o.get('order_number') or oid)[:30]
                 report['status']='matched' if sig['verified'] else 'review'
-                return report
-            if len(report['signals'])>=2:break
+            if sig['verified'] or number:break
     return report

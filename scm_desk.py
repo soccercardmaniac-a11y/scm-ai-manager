@@ -16,12 +16,14 @@ from starlette.responses import JSONResponse, Response
 
 from scm_identity import HOST, Stop, require, verify, is_manager, throttle
 from scm_evidence import HOLD, canonical_id
+from scm_qr_trial import SCHEMA as QR_TRIAL_SCHEMA, summary as qr_summary
 
 ROOT = Path(__file__).resolve().parent
 SERVICE = 'https://scm-ai-manager.onrender.com/scm/auction'
 IMAGE_LIMIT = 560 * 1024
 MAX_BODY = 3200000
 DB_SCHEMA = (
+    QR_TRIAL_SCHEMA,
     """CREATE TABLE IF NOT EXISTS scma_item(
        id TEXT PRIMARY KEY, title TEXT NOT NULL, description TEXT NOT NULL,
        photos TEXT NOT NULL, start BIGINT, stop BIGINT, opening BIGINT NOT NULL, step BIGINT NOT NULL,
@@ -214,6 +216,7 @@ def overview(engine):
         t=db.now()
         db.advance(tx,t)
         return dict(now=t,items=lots(tx,t),live=ready(engine),hold=HOLD,minimum=1000000,
+            qrTest=qr_summary(tx,t),retailVerified=engine.info.get('qr_metadata')=='verified_retail_receipt',
             withdrawals=tx.rows("SELECT id,cid,amount,at,status,payout FROM scma_withdrawal ORDER BY CASE WHEN status IN ('pending','approved') THEN 0 ELSE 1 END,at DESC"),
             review=tx.rows("SELECT lot,cid,oid,amount,code,kind,created FROM scma_intent WHERE status='review' ORDER BY created DESC"))
 
@@ -362,7 +365,13 @@ def handle(secret,engine,info,data):
     if op=='qrCheck':
         from scm_qr import sample
         throttle('qr-check:'+cid,5)
-        return sample(engine.provider,string(data.get('number',''),25,True),True)
+        report=sample(engine.provider,string(data.get('number',''),25,True),True)
+        if report.get('status')=='matched':engine.info['qr_metadata']='verified_retail_receipt'
+        return report
+    if op=='testQr':
+        from scm_qr_trial import start
+        throttle('qr-test:'+cid,3)
+        return start(engine,cid,data)
     throttle('edit:'+cid,30)
     return mutate(engine,cid,data)
 

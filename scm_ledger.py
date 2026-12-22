@@ -217,6 +217,7 @@ class Ledger:
             if tx.one('SELECT code FROM scma_intent WHERE receipt=?',result):return review()
             ref=bank_id(order,rows)
             if not ref or tx.one('SELECT code FROM scma_bank WHERE reference_hash=?',ref):return review()
+            if getattr(self,'desk',False) and tx.one('SELECT 1 FROM scma_qr_test WHERE reference_hash=? OR oid=? OR receipt=?',ref,oid,result):return review()
             l=tx.one("SELECT * FROM scma_lot WHERE id=?",q['lot'])
             cid=q['cid']
             if q['kind']=='deposit':
@@ -368,7 +369,9 @@ class Engine:
             self.attach()
         if not self.db.pg:
             from threading import Thread
+            from scm_qr_trial import worker
             Thread(target=self.copies,daemon=True).start()
+            Thread(target=worker,args=(self,),daemon=True).start()
         last_audit=0
         last_read=0
         while True:

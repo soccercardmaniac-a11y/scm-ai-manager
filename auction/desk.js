@@ -51,7 +51,13 @@ export async function mount(host,ticket){
  root.innerHTML=`<style></style><section aria-label="Quản lý đấu giá"><main tabindex="-1"><p>Đang tải danh sách phiên…</p></main><div id="notice" role="status" hidden></div><dialog aria-labelledby="question"></dialog></section>`;
  $('style').textContent=css;
  const main=$('main'),dialog=$('dialog'),notice=$('#notice');
- let data,tab='lots',filter='',search='',current=null,photos=[],busy=false,dirty=false,expired=false;
+ let data,tab=new URLSearchParams(location.search).get('muc')==='thanh-toan'?'dues':'lots',filter='',search='',current=null,photos=[],busy=false,dirty=false,expired=false;
+ Object.assign(errors,{
+  cart:'Giỏ đang có sản phẩm hoặc ghi chú. SCM giữ nguyên giỏ. Hãy dùng giỏ trống của đúng tài khoản quản lý.',
+  cashier:'Giỏ chưa khớp mã thử hoặc số tiền 20.000₫. Dừng trước khi chuyển tiền và kiểm tra giỏ hàng.',
+  pending:'Đã có giao dịch cần kiểm tra. Bấm Cập nhật để xem trạng thái trước khi tiếp tục.',
+  deadline:'Hết thời gian thử QR. Nếu đã chuyển khoản, hãy đối chiếu trong Sapo và đừng chuyển lại.'
+ });
  let pending=null,timer,seq=0;
  function tell(message,bad=false){
   clearTimeout(timer);notice.hidden=false;notice.className=bad?'bad':'';
@@ -264,7 +270,69 @@ export async function mount(host,ticket){
     <div class="bar between"><h2>Đối chiếu QR Sapo</h2>${badge(data.live?'open':'draft').replace('Bản nháp','Chưa thu cọc').replace('Đang đấu','Đã bật thu cọc')}</div>
     <p class="muted">Kiểm tra biên nhận của một đơn web đã thanh toán. Để trống để tìm giao dịch QR gần đây. Việc kiểm tra không tạo đơn hoặc cộng tiền vào ví.</p>
     <div class="bar"><input id="order-number" placeholder="Mã đơn hoặc ID Sapo" aria-label="Mã đơn hoặc ID Sapo" maxlength="25" style="max-width:320px">${btn('qrCheck','Kiểm tra QR','primary','','search')}</div>
-    <div id="qr-result" class="note" role="status" hidden></div></div>`
+    <div id="qr-result" class="note" role="status" hidden></div></div>
+    <section class="panel pad stack" id="trial-panel" aria-live="polite">${trialPanel()}</section>`
+ }
+ function trialPanel(){
+  const q=data.qrTest, s=q?.status;
+  if(data.live)return '<h2>Cọc qua QR Sapo</h2><p>Đã bật nhận cọc. Mỗi người cọc một lần cho mỗi phiên.</p>';
+  const title='<h2>Thử cọc qua QR Sapo</h2>';
+  const label={
+   ready:'Đã chuẩn bị sản phẩm. Chỉ tiếp tục khi chưa đặt đơn. Giữ nguyên ghi chú và chọn Chuyển khoản QR tự động.',
+   waiting:'Đã thấy đơn Sapo. Đang chờ biên nhận ngân hàng. Không tạo thêm đơn.',
+   starting:'Đang chuẩn bị sản phẩm cọc trên Sapo…',
+   verified:'Đã xác nhận giao dịch thử 20.000₫ từ Sapo. Không ghi tiền vào ví. Thu cọc cho khách vẫn đang tắt.',
+   review:'Cần đối chiếu đơn thử trong Sapo. Không chuyển khoản lần nữa.',
+   expired:'Đã hết 5 phút. Nếu đã đặt đơn hoặc chuyển tiền, hãy kiểm tra trong Sapo trước khi thử lại.',
+   failed:'Chưa chuẩn bị được sản phẩm. Kiểm tra trạng thái sản phẩm cọc trong Sapo.'
+  }[s];
+  let html=title+(label?`<p><b>${esc(label)}</b></p>`:'');
+  if(['ready','starting','waiting'].includes(s)){
+   const until=new Date(q.expires*1000).toLocaleTimeString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'});
+   return html+`<p>Hạn thử ${esc(until)} (giờ Việt Nam). Quay lại mục Thanh toán để xem kết quả.</p><div class="bar">${s==='ready'?btn('qrResume','Tiếp tục đến Sapo','primary'):''}${btn('refresh','Cập nhật kết quả')}</div>`
+  }
+  if(q?.cleanup)return html+'<p>Đang đưa sản phẩm về trạng thái ẩn. Nếu thông báo kéo dài, hãy kiểm tra trên Sapo.</p>';
+  if(s==='review'||s==='verified')return html;
+  if(!data.retailVerified)return html+'<p>Hãy kiểm tra một đơn đã thanh toán qua QR ở trên trước khi thử.</p>';
+  return html+`<p>Đã đối chiếu được đơn web. Bạn có thể thử đúng luồng cọc bằng một giao dịch thật với giỏ trống. Chỉ tài khoản quản lý được bắt đầu.</p>
+   <div class="bar">${btn('testQr','Thử QR 20.000₫','primary','','card')}<span class="muted">Không mở phiên hoặc cộng ví.</span></div>`
+ }
+ async function trialCart(){
+  const r=await fetch('/cart.js',{cache:'no-store',credentials:'same-origin',redirect:'error'});
+  if(!r.ok)throw Error('cashier');
+  return r.json()
+ }
+ const emptyCart=c=>c.item_count===0&&!c.items?.length&&!c.note;
+ async function trialCheckout(start){
+  if(start){
+   if(!emptyCart(await trialCart()))throw Error('cart');
+   if(!await ask('Thử QR 20.000₫?','Sản phẩm cọc có thể xuất hiện trên website với tồn kho 1 trong 5 phút. SCM sẽ thêm sản phẩm vào giỏ và mở trang thanh toán Sapo.\n\nBạn tự đặt đơn và quét QR để chuyển 20.000₫ thật vào tài khoản nhận của cửa hàng. Đơn có thể tính vào doanh thu. Khoản thử không cộng ví và không tự hoàn về ngân hàng.','Bắt đầu thử'))return;
+   if(!emptyCart(await trialCart()))throw Error('cart');
+   await change('testQr',{amount:20000})
+  }
+  const began=performance.now();
+  await refresh();
+  const q=data.qrTest;
+  if(!q||q.status!=='ready'||data.live)return;
+  if(q.amount!==20000||q.variant!=='244307329'||!/^SCMT[A-F0-9]{24}$/.test(q.code))throw Error('cashier');
+  const fresh=()=>{if(!(q.expires>data.now+(performance.now()-began)/1000+1))throw Error('deadline')};
+  const valid=c=>c.item_count===1&&c.items?.length===1&&String(c.items[0].variant_id)===q.variant&&c.items[0].quantity===1&&Number(c.total_price)===q.amount&&Number(c.total_discount??0)===0;
+  const write=async(path,props)=>{
+   fresh();
+   const r=await fetch(path,{method:'POST',credentials:'same-origin',redirect:'error',body:new URLSearchParams(props)});
+   if(!r.ok)throw Error('cashier')
+  };
+  const c=await trialCart();
+  if(emptyCart(c)){
+   await write('/cart/add.js',{variantId:q.variant,quantity:'1'});
+   const added=await trialCart();
+   if(!valid(added)||added.note)throw Error('cashier');
+   await write('/cart/update.js',{note:q.code})
+  }else if(!valid(c)||c.note!==q.code)throw Error('cart');
+  const actual=await trialCart();
+  if(!valid(actual)||actual.note!==q.code)throw Error('cashier');
+  fresh();
+  location.assign('/checkout')
  }
  async function checkQR(){
   const out=$('#qr-result');out.hidden=false;out.textContent='Đang đọc giao dịch từ Sapo…';
@@ -275,6 +343,7 @@ export async function mount(host,ticket){
     return
    }
    const r=d.signals[0];
+   if(d.status==='matched'&&!data.retailVerified){data.retailVerified=true;$('#trial-panel').innerHTML=trialPanel()}
    const fields=[['Biên nhận',r.receipt_id?'Có mã giao dịch':'Cần kiểm tra'],['Tổng tiền',r.matches_total&&r.vnd?'Khớp VND':'Cần kiểm tra'],['Thời điểm',r.matches_time?'Khớp đơn':'Cần kiểm tra'],['Liên kết khách',r.has_customer?'Có mã khách':'Thiếu mã khách']];
    fields.push(['Loại thanh toán',d.paymentType||'Chưa xác định'],['Biên nhận ngân hàng',r.reference_verified?'Đã đối chiếu':'Cần kiểm tra']);
    out.innerHTML=`<b>Đơn ${esc(d.order)} · ${d.status==='matched'?'Khớp giao dịch QR':'Cần kiểm tra thêm'}</b><div class="stats">${fields.map(row=>stat(...row)).join('')}</div><p>Đây là đối chiếu đơn bán hàng. Cọc đấu giá chỉ được ghi nhận cho đúng mã phiên và người tham gia.</p>`
@@ -327,6 +396,8 @@ export async function mount(host,ticket){
   if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;
   switch(action){
    case 'qrCheck':return checkQR();
+   case 'testQr':return trialCheckout(true);
+   case 'qrResume':return trialCheckout(false);
    case 'add':return editor();
    case 'edit':return editor(current.item);
    case 'list':case 'refresh':
@@ -361,6 +432,17 @@ export async function mount(host,ticket){
  }
  for(const event of ['pointerdown','keydown'])root.addEventListener(event,renew);
  renew();
+ const polling=setInterval(()=>{
+  if(expired||!host.isConnected){clearInterval(polling);return}
+  const panel=$('#trial-panel');
+  if(!panel||document.hidden||busy||!data?.qrTest?.cleanup)return;
+  run(async()=>{
+   const next=await api('overview');
+   if(panel.isConnected&&JSON.stringify(next.qrTest)!==JSON.stringify(data.qrTest)){
+    data=next;panel.innerHTML=trialPanel()
+   }
+  })
+ },10000);
  document.addEventListener('visibilitychange',()=>{
   if(!document.hidden&&!expired&&!busy)api('overview',{},true).catch(e=>{
    if(['session','forbidden'].includes(e.message))fail(e)
