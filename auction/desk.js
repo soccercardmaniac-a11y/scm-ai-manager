@@ -276,6 +276,7 @@ export async function mount(host,ticket){
    }
    const r=d.signals[0];
    const fields=[['Biên nhận',r.receipt_id?'Có mã giao dịch':'Cần kiểm tra'],['Tổng tiền',r.matches_total&&r.vnd?'Khớp VND':'Cần kiểm tra'],['Thời điểm',r.matches_time?'Khớp đơn':'Cần kiểm tra'],['Liên kết khách',r.has_customer?'Có mã khách':'Thiếu mã khách']];
+   fields.push(['Loại thanh toán',d.paymentType||'Chưa xác định'],['Biên nhận ngân hàng',r.reference_verified?'Đã đối chiếu':'Cần kiểm tra']);
    out.innerHTML=`<b>Đơn ${esc(d.order)} · ${d.status==='matched'?'Khớp giao dịch QR':'Cần kiểm tra thêm'}</b><div class="stats">${fields.map(row=>stat(...row)).join('')}</div><p>Đây là đối chiếu đơn bán hàng. Cọc đấu giá chỉ được ghi nhận cho đúng mã phiên và người tham gia.</p>`
   }catch(e){out.textContent='Chưa đọc được biên nhận từ Sapo. Hãy thử lại sau.';throw e}
  }

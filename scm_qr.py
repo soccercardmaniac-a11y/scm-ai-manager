@@ -5,7 +5,7 @@ import re
 import json
 import httpx
 from scm_identity import require
-from scm_bank import match,reference
+from scm_bank import match,reference,body
 from scm_evidence import canonical_id,instant,vnd
 
 METHOD='7665769'
@@ -142,6 +142,10 @@ def sample(sapo,number='',private=False):
             if sig not in report['signals']:report['signals'].append(sig)
             report['result']='observed'
             if private:
+                # Only the verified store owner can see the provider's payment_type label.
+                label=body(r.get('receipt')).get('paymenttype','')
+                if re.fullmatch(r'[\w .:/-]{1,60}',label) and not re.search(r'[0-9]{4}',label):
+                    report['paymentType']=label
                 report['order']=str(o.get('name') or o.get('order_number') or oid)[:30]
                 report['status']='matched' if sig['verified'] else 'review'
                 return report
