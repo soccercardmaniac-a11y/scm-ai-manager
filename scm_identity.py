@@ -1,5 +1,5 @@
 """SCM-native customer attestations and customer-owned wallet registration."""
-import hmac,re,time,threading,collections,json
+import hmac,re,time,threading,collections,json,os
 import httpx
 from starlette.responses import JSONResponse,Response
 from starlette.concurrency import run_in_threadpool
@@ -25,6 +25,16 @@ def identity_key(secret):
     require(isinstance(secret,str) and len(secret)>=16,'setup',503)
     # A domain-separated key for the server-rendered template only. Never ship an admin credential.
     return hmac.digest(secret.encode(),b'scm:scmhobbystore.com:liquid:member-id:1','sha256').hex()
+
+def account_ref(secret,cid):
+    """Stable pseudonymous label, never an authenticator. Only compare to server configuration."""
+    require(re.fullmatch('[1-9][0-9]{0,18}',cid),'session',401)
+    return hmac.digest(secret.encode(),b'scm:auction:owner-ref:v1:'+cid.encode(),'sha256').hex()[:24]
+
+def is_manager(secret,cid):
+    owner=os.getenv('SCM_AUCTION_OWNER_REF','')
+    return bool(re.fullmatch('[a-f0-9]{24}',owner) and
+                hmac.compare_digest(owner,account_ref(secret,cid)))
 
 def verify(proof,secret,now):
     require(type(proof) is str and len(proof)<124,'session',401)
@@ -98,8 +108,15 @@ def install(mcp,key,secret,info,engine):
         throttle('member:'+cid,50)
         if action not in ('view','open'):throttle('change:'+cid,15)
         info['signed_member_verified']=True
+        manager=is_manager(secret,cid)
+        require(not manager or action!='bid','owner_bid',403)
         if engine and engine.ready():
-            return engine.handle(cid,data)
+            result=engine.handle(cid,data)
+            if action=='view':
+                result['manager']=manager
+                if data.get('desk') is True and not os.environ.get('SCM_AUCTION_OWNER_REF'):
+                    result['accountRef']=account_ref(secret,cid)
+            return result
         require(action in ('open','view'),'offline',503)
         with httpx.Client(auth=(key,secret),timeout=8,trust_env=False,follow_redirects=False) as c:
             since=load_member(c,cid,action=='open')

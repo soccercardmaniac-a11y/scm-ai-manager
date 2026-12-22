@@ -5,7 +5,7 @@ from auction_release import BASE,THEME,ALT,PUBLIC,bundle
 from scm_identity import require,Stop,identity_key
 ROOT=Path(__file__).resolve().parent
 PRACTICE='895c0d78b50f80f4581c3b5828058806608b416620c31a185af3f7ec6018f57d'
-MARK='SCM-PORTAL-2'
+MARK='SCM-PORTAL-3'
 def digest(v):
     return hashlib.sha256(v.replace('\r\n','\n').lstrip('\ufeff').rstrip('\r\n').encode()).hexdigest()
 

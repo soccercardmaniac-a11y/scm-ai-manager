@@ -13,6 +13,7 @@ const empty=lots.firstElementChild.cloneNode(true);
 let offset=0;
 const clock=()=>Math.floor((Date.now()+offset)/1000);
 pick('proof')?.remove();
+const deskPath='/dau-gia?quan-tri=1';
 function make(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el}
 const p=t=>make('p',t);
 function button(label,action,cls='sl-btn'){let b=make('button',label,cls);b.type='button';b.addEventListener('click',action);return b}
@@ -59,6 +60,12 @@ function withdraw(){
 function renderWallet(){
  if(!logged)return;
  wallet.replaceChildren(make('span','✓ Đã xác thực tài khoản SCM','sl-ok'));
+ if(state.manager){
+  const manage=make('a','Quản lý đấu giá','sl-btn');manage.href=deskPath;
+  manage.style.cssText='display:block;margin:12px 0;background:#8df1de;color:#092253;text-align:center;text-decoration:none';
+  wallet.append(manage,p('Bạn đang sử dụng tài khoản quản trị.'));
+  if(!state.opened)return
+ }
  if(!state.opened){
   wallet.append(p('Kích hoạt ví để theo dõi cọc và tiền hoàn theo tài khoản. Không mất phí.'),button('Kích hoạt ví đấu giá',()=>show('Kích hoạt ví đấu giá',p('SCM lưu trạng thái đăng ký theo tài khoản cửa hàng. Kích hoạt miễn phí, chưa thu cọc hay mở lệnh rút.'),button('Xác nhận kích hoạt',()=>submit('open')))));return
  }
@@ -73,14 +80,31 @@ function renderLots(){
  lots.replaceChildren();
  for(const item of state.lots){
   const section=make('article',undefined,'sl-lot'),image=make('img');image.alt=item.title;image.src=item.image;
-  const details=make('div');section.append(image,details);
-  details.append(make('h3',item.title),p(item.status==='upcoming'?'Mở lúc '+when(item.start):'Chốt lúc '+when(item.end)),make('strong',vnd(item.price),'sl-price'),pair('Bước giá',vnd(item.step)),pair('Cọc mỗi phiên',vnd(item.deposit)),p(item.bids+' lượt trả giá'));
+  const gallery=make('div'),details=make('div');gallery.append(image);section.append(gallery,details);
+  const pics=item.photos?.length?item.photos:[item.image];
+  const zoom=(index=0)=>{
+   const large=make('img');large.src=pics[index];large.alt=item.title;large.style.cssText='width:100%;max-height:64vh;object-fit:contain';
+   const nav=make('div');nav.style.cssText='display:flex;align-items:center;justify-content:space-between;gap:8px';
+   if(pics.length>1)nav.append(button('‹ Trước',()=>zoom((index+pics.length-1)%pics.length),'sl-link'),p((index+1)+' / '+pics.length),button('Sau ›',()=>zoom((index+1)%pics.length),'sl-link'));
+   show(item.title,large,nav)
+  };
+  image.style.cursor='zoom-in';image.onclick=()=>zoom(0);
+  gallery.append(button('Xem ảnh ('+pics.length+')',()=>zoom(0),'sl-link'));
+  details.append(make('h3',item.title));
+  if(item.description){const desc=p(item.description);desc.style.cssText='white-space:pre-line;overflow-wrap:anywhere';details.append(desc)}
+  if(item.status==='preview'){
+   details.append(p('Giới thiệu thẻ · Chưa nhận giá hoặc cọc'),pair('Giá khởi điểm dự kiến',vnd(item.price)),pair('Bước giá',vnd(item.step)));
+   if(item.start)details.append(p('Dự kiến mở lúc '+when(item.start)));
+   lots.append(section);continue
+  }
+  details.append(p(item.status==='upcoming'?'Mở lúc '+when(item.start):'Chốt lúc '+when(item.end)),make('strong',vnd(item.price),'sl-price'),pair('Bước giá',vnd(item.step)),pair('Cọc mỗi phiên',vnd(item.deposit)),p(item.bids+' lượt trả giá'));
   if(item.status==='won'){
    details.append(p(item.winner?'Bạn thắng phiên. Cọc đã được khấu trừ.':'Phiên đã kết thúc.'));
    if(item.winner)details.append(p(item.paid?'Đã thanh toán':'Còn phải trả '+vnd(item.due)));
    if(item.winner&&!item.paid&&item.paymentReady)details.append(button('Thanh toán phần còn lại',()=>pay(item)))
   }else if(item.status==='open'){
    if(!logged){const a=make('a','Đăng nhập để trả giá','sl-btn');a.href='/account/login?returnUrl=/dau-gia';details.append(a)}
+   else if(state.manager)details.append(p('Tài khoản quản trị không tham gia trả giá.'))
    else if(item.leading)details.append(p('Bạn đang dẫn đầu.'))
    else if(item.intent)details.append(button('Xem yêu cầu thanh toán',()=>instructions(item.intent)));
    else if(state.live&&state.opened)details.append(button('Trả giá '+vnd(item.next),()=>bid(item)));
@@ -163,6 +187,33 @@ async function reload(){
  reading=true;
  try{paint(await ask())}catch(e){error(e)}finally{reading=false}
 }
+async function management(){
+ document.title='Quản lý đấu giá | SCM Hobby Store';
+ const shell=make('div');shell.style.cssText='max-width:1280px;margin:auto;padding:16px 0';
+ const back=make('a','← Đấu giá thẻ','sl-link');back.href='/dau-gia';
+ const area=make('div');area.append(p('Đang xác minh quyền quản lý…'));shell.append(back,make('h1','Quản lý đấu giá'),area);
+ root.querySelector('.sl-wrap').replaceChildren(shell);
+ if(!logged){
+  const login=make('a','Đăng nhập SCM','sl-btn');login.href='/account/login?returnUrl='+encodeURIComponent(deskPath);
+  area.replaceChildren(p('Đăng nhập bằng tài khoản quản lý của cửa hàng.'),login);return
+ }
+ try{
+  const data=await ask('view',{desk:true});
+  if(!data.manager){
+   area.replaceChildren(p('Tài khoản này chưa được cấp quyền quản lý đấu giá.'));
+   if(data.accountRef)area.append(p('Mã tài khoản SCM · '+data.accountRef));
+   return
+  }
+  const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/desk.js?v=1');
+  const host=make('div');
+  root.querySelector('.sl-wrap').replaceChildren(host);
+  await mod.mount(host,force=>ticket(force))
+ }catch(e){
+  const more=make('div');more.append(p(msg[e.message]||'Chưa tải được trang quản lý. Hãy kiểm tra kết nối rồi thử lại.'),button('Tải lại',()=>location.reload()));
+  root.querySelector('.sl-wrap').replaceChildren(back,more)
+ }
+}
+if(new URLSearchParams(location.search).get('quan-tri')==='1'){management();return}
 root.querySelector('[data-sl="refresh"]').onclick=reload;
 root.querySelector('[data-sl="close"]').onclick=()=>modal.close();
 pick('demo').addEventListener('toggle',()=>{
