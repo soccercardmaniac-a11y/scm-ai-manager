@@ -51,6 +51,7 @@ class Billing(unittest.TestCase):
         first=self.s.engine.handle(OWNER,self.request)
         self.assertTrue(first['receiptPage'].endswith('/sample'))
         self.assertEqual(self.posts[0]['billingProvince'],['1'])
+        self.assertNotIn('_method',self.posts[0])
         self.assertNotIn('billingAddress',self.posts[0])
         self.assertNotIn('shippingMethod',self.posts[0])
         self.assertEqual(self.posts[0]['note'],[self.code])

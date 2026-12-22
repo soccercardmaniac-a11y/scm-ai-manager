@@ -22,42 +22,17 @@ cache={}
 cache_lock=threading.Lock()
 
 def inspect_checkout(engine):
-    """Short-lived rollout check. Anonymous storefront cart, never submit checkout."""
+    """Inspect public storefront checkout contract. No cart or order requests."""
     if time.time()>1797946300:return
-    api=engine.provider
     flags=engine.info['store_form_diagnostic']={}
     try:
-        with api.client() as c:
-            orders=api.read(c,'orders.json',limit=100,page=1)['orders']
-            flags['entries_since_update']=sum(1 for o in orders if
-                instant(o.get('created_on'))>=1797945400 and vnd(o.get('total_price'))==HOLD)
-            flags['coverage']=len(orders)<100 or any(0<instant(o.get('created_on'))<1797945400 for o in orders)
-            products=api.read(c,'products.json',limit=100)['products']
-            variant=next(v['id'] for p in products if p.get('alias')=='scm-toploader-35pt-25-cai'
-                         for v in p['variants'] if v.get('inventory_quantity',0)>0)
-        with httpx.Client(base_url=HOST,trust_env=False,follow_redirects=False,timeout=7) as c:
-            boot_cart(c,variant)
-            page=load_page(c,'/checkout')
-            form=PaymentForm()
-            form.feed(page.text)
-            flags['inputs']=form.controls
-            flags['submit']=sorted(set(re.findall(r'\b(?:[a-zA-Z]{0,15}(?:submit|complete|confirm|finish|process|validate|patch|captcha|placeorder)[a-zA-Z]{0,20})\b',page.text,re.I)))[:36]
-            flags['phoneRegion']=form.region
-            flags['assets']=[]
-            for src in re.findall(r'<script\b[^>]*\ssrc=["\x27]([^"\x27]+)',page.text,re.I):
-                u=urlsplit(urljoin(HOST,src))
-                if not (u.scheme=='https' and u.hostname in ('bizweb.dktcdn.net','bizweb.dktcdn.net','scmhobbystore.com','cdn.sapo.vn','static.sapo.vn','assets.sapo.vn')
-                        and u.netloc==u.hostname and u.path.endswith('.js') and not re.search(r'[0-9a-fA-F]{20}',u.path)):continue
-                flags['assets'].append(u.hostname+u.path)
-                if not re.search('checkout|checkoutpage|app.min',u.path,re.I):continue
-                js=c.get(u.geturl()).raise_for_status().text
-                # Record only public submit protocol vocabulary, no form contents.
-                pts=[m.start() for m in re.finditer('handleCheckoutSubmit',js)]
-                flags['methods']=sorted(set(re.findall(r'[\w$]{0,14}(?:[Cc]heckout|[Ss]ubmit|[Cc]omplete|[Cc]onfirm|[Pp]ayment|[Rr]edirect|[Pp]rocessing|[Pp]atch|[Cc]aptcha|[Ff]inish|[Pp]laceOrder|[Tt]hank[Yy]ou)[a-zA-Z]{0,22}',js)))[:120]
-                if pts:
-                    flags['handler']=[re.findall(r'[a-zA-Z_$][a-zA-Z0-9_$./-]{1,38}',js[p:p+1900])[:150] for p in pts[:2]]
-                    flags['paths']=sorted(set(re.findall(r'["\x27](/[a-zA-Z0-9/_.?=-]{1,80})["\x27]',js)))[:50]
-            flags['actions']=sorted(set(re.findall(r'<button[^>]*\s(?:type|name|formaction|value)="([A-Za-z]{2,25})"',page.text,re.I)))[:24]
+        js=httpx.get(HOST+'/dist/js/checkout.min.js',trust_env=False,timeout=8).raise_for_status().text
+        for name in ('sendCheckoutForm','startPollingCheckoutStatus','submitForm'):
+            pts=list(re.finditer(name+r'\s*[:=]\s*function',js))
+            flags[name]=[re.findall(r'[a-zA-Z_$][a-zA-Z0-9_$./-]{1,38}',js[p.start():p.start()+2100])[:192] for p in pts[:1]]
+        flags['types']=sorted(set(re.findall(r'["\x27]([a-zA-Z0-9/_-]{1,40})["\x27]',js)) & {
+            'application/json','multipart/form-data','application/x-www-form-urlencoded','X-Requested-With',
+            'XMLHttpRequest','X-Redirect','X-Location','X-Sapo-Redirect','Location','GET','POST'})
     except Exception as e:flags['error']=type(e).__name__
 
 def private_ticket(engine,cid,data):
@@ -231,14 +206,19 @@ def form_fields(c,customer,code,report):
     fields.update(paymentMethod=METHOD,note=code)
     report['store_qr_billing']=dict(province='billingProvince' in fields,
                                     phone='billingPhone' in fields,shipping=False)
-    require(not form.has_override or form.override,'provider_form')
-    if form.override:fields['_method']=form.override
-    report['store_method']=form.override or 'POST'
+    # Sapo's handleCheckoutSubmit excludes _method and reductionCode.
+    # _method=patch only recalculates the checkout, even on a perfect form.
+    require(not form.has_override or form.override.lower()=='patch','provider_form')
+    report['store_method']='POST'
     return target,fields,str(page.url)
 
 def official_page(c,r):
     if r.is_redirect:return load_page(c,urljoin(str(r.url),r.headers['location']))
     r.raise_for_status()
+    for name in ('location','x-redirect','x-location'):
+        link=r.headers.get(name)
+        if link and urljoin(HOST,link).startswith(HOST+'/checkout/'):
+            return load_page(c,link)
     if 'json' in r.headers.get('content-type',''):
         obj=r.json()
         require(isinstance(obj,dict),'provider_form')
@@ -374,7 +354,16 @@ def transaction(engine,cid,code,choice=None):
             mark('submitting')
             reply=c.post(target,data=fields,headers={'Origin':HOST,'Referer':referer})
             report['store_qr_response']=reply.status_code
+            report['store_qr_format']=reply.headers.get('content-type','').split(';')[0][:40]
+            report['store_qr_redirect']=bool(reply.headers.get('location'))
             page=official_page(c,reply)
+            report['store_qr_result']=dict(
+                segments=len(page.url.path.split('/'))-1,
+                checkout=page.url.path.startswith('/checkout/'),
+                receipt='thankyou' in page.url.path.lower(),
+                processing='processing' in page.url.path.lower(),
+                qr='vietqr' in page.text.lower(),payment='paymentMethod' in page.text,
+                challenge='g-recaptcha-response' in page.text.lower())
             is_receipt=bool(re.fullmatch(r'/checkout/(?:[^/]+/)?thankyou(?:/[^/]*)?/?',page.url.path,re.I))
             kind='thanks' if is_receipt else 'form' if 'name="paymentMethod"' in page.text else 'payment'
             report['store_qr_page']=kind
