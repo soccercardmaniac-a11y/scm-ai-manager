@@ -87,3 +87,23 @@ class Billing(unittest.TestCase):
             self.assertRaises(Stop,self.s.engine.handle,OWNER,self.request)
         self.assertTrue(self.s.engine.handle(OWNER,self.request)['receiptPage'])
         self.assertEqual(len(self.posts),1)
+
+    def test_rejected_post_only_released_after_complete_no_order_check(self):
+        from scm_order_recovery import release_empty_requests
+        from test_scm_ledger import iso
+        with self.s.db.tx() as tx:tx.do("INSERT INTO scma_inline VALUES(?,'pending')",self.code)
+        earlier=dict(created_on=iso(self.s.t-600),total_price=35000)
+        self.s.api.orders=[earlier]
+        release_empty_requests(self.s.engine)
+        self.assertIsNotNone(self.s.db.snapshot(OWNER)['lots'][0]['intent'])
+        self.s.t+=320
+        self.s.db.tick()
+        for rows in ([],[dict(total_price=35000)], [dict(self.order,note=None),earlier], [self.order,earlier]):
+            self.s.api.orders=rows
+            release_empty_requests(self.s.engine)
+            self.assertEqual(self.s.db.snapshot(OWNER)['lots'][0]['intent']['status'],'review')
+        self.s.api.orders=[earlier]
+        release_empty_requests(self.s.engine)
+        self.assertIsNone(self.s.db.snapshot(OWNER)['lots'][0]['intent'])
+        self.assertFalse(self.posts)
+        self.assertFalse(self.s.api.writes)

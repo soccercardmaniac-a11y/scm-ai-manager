@@ -173,6 +173,7 @@ def poll(engine,*,retry=True):
 
 def worker(engine):
     last_retry=None
+    last_empty_check=None
     while engine.db and not engine.db.pg:
         try:
             retry=last_retry is None or time.monotonic()-last_retry>=45
@@ -185,4 +186,10 @@ def worker(engine):
             sweep(engine)
             engine.info['qr_checkout']='ready'
         except Exception:engine.info['qr_checkout']='retry'
+        if last_empty_check is None or time.monotonic()-last_empty_check>=60:
+            last_empty_check=time.monotonic()
+            try:
+                from scm_order_recovery import release_empty_requests
+                release_empty_requests(engine)
+            except Exception:engine.info['store_rejected_form']='review'
         time.sleep(8)

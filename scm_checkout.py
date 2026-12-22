@@ -43,6 +43,20 @@ def inspect_checkout(engine):
             flags['inputs']=form.controls
             flags['submit']=sorted(set(re.findall(r'\b(?:[a-zA-Z]{0,15}(?:submit|complete|confirm|finish|process|validate|patch|captcha|placeorder)[a-zA-Z]{0,20})\b',page.text,re.I)))[:36]
             flags['phoneRegion']=form.region
+            flags['assets']=[]
+            for src in re.findall(r'<script\b[^>]*\ssrc=["\x27]([^"\x27]+)',page.text,re.I):
+                u=urlsplit(urljoin(HOST,src))
+                if not (u.scheme=='https' and u.hostname in ('bizweb.dktcdn.net','bizweb.dktcdn.net','scmhobbystore.com','cdn.sapo.vn','static.sapo.vn','assets.sapo.vn')
+                        and u.netloc==u.hostname and u.path.endswith('.js') and not re.search(r'[0-9a-fA-F]{20}',u.path)):continue
+                flags['assets'].append(u.hostname+u.path)
+                if not re.search('checkout|checkoutpage|app.min',u.path,re.I):continue
+                js=c.get(u.geturl()).raise_for_status().text
+                # Record only public submit protocol vocabulary, no form contents.
+                pts=[m.start() for m in re.finditer('handleCheckoutSubmit',js)]
+                flags['methods']=sorted(set(re.findall(r'[\w$]{0,14}(?:[Cc]heckout|[Ss]ubmit|[Cc]omplete|[Cc]onfirm|[Pp]ayment|[Rr]edirect|[Pp]rocessing|[Pp]atch|[Cc]aptcha|[Ff]inish|[Pp]laceOrder|[Tt]hank[Yy]ou)[a-zA-Z]{0,22}',js)))[:120]
+                if pts:
+                    flags['handler']=[re.findall(r'[a-zA-Z_$][a-zA-Z0-9_$./-]{1,38}',js[p:p+1900])[:150] for p in pts[:2]]
+                    flags['paths']=sorted(set(re.findall(r'["\x27](/[a-zA-Z0-9/_.?=-]{1,80})["\x27]',js)))[:50]
             flags['actions']=sorted(set(re.findall(r'<button[^>]*\s(?:type|name|formaction|value)="([A-Za-z]{2,25})"',page.text,re.I)))[:24]
     except Exception as e:flags['error']=type(e).__name__
 
