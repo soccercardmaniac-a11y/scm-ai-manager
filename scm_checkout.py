@@ -62,6 +62,14 @@ class PaymentForm(HTMLParser):
         self.auto=False
         self.override=''
         self.images=[]
+        self.required=[]
+        self.region=None
+        self.region_select=False
+        self.has_override=False
+        self.billing_ids=set()
+        self.invalid=[]
+    def handle_endtag(self,tag):
+        if tag=='select':self.region_select=False
     def handle_starttag(self,tag,attrs):
         a=dict(attrs)
         if tag=='form':
@@ -72,11 +80,42 @@ class PaymentForm(HTMLParser):
             label=' '.join(str(a.get(k) or '') for k in ('id','class','alt','title'))
             if 'qr' in (label+link[:64]).lower() or link.startswith('data:image/png;base64,'):
                 self.images.append((label,link))
-        if name=='_method' and (a.get('value') or '').upper() in ('PUT','POST'):
+        if name=='_method':self.has_override=True
+        if name=='_method' and (a.get('value') or '').upper() in ('PUT','POST','PATCH'):
             self.override=a['value']
+        if tag=='select':
+            self.region_select=name=='billingPhoneRegion'
+        if tag=='option' and self.region_select and (a.get('value') or '').lower() in ('vn','84','+84'):
+            self.region=a['value']
+        if tag=='option' and (a.get('value') or '').isdigit():self.billing_ids.add(a['value'])
         if tag in ('input','textarea','select','button') and re.fullmatch(r'[\w.\[\]-]{1,50}',name):
             self.controls[name]=a.get('type') or tag
+            if any(k in a for k in ('required','data-val-required','data-required')) or a.get('aria-required')=='true':
+                self.required.append(name)
+            if 'error' in (a.get('class') or '') or a.get('aria-invalid')=='true':self.invalid.append(name)
             if a.get('value')==METHOD:self.auto=True
+
+def form_summary(form,page):
+    action=form.forms[0][1] if len(form.forms)==1 else ''
+    resolved=urljoin(str(page.url),action)
+    return dict(method=form.override or ('other' if form.has_override else 'none'),region=form.region,
+                post_to='same' if resolved==str(page.url) else 'checkout' if urlsplit(resolved).path=='/checkout'
+                else 'within_checkout' if resolved.startswith(HOST+'/checkout/') else 'other',
+                required=sorted(set(form.required)),invalid=sorted(set(form.invalid)),numeric_options=len(form.billing_ids),
+                qr_radio=form.auto,shipping_options='shippingMethod' in form.controls)
+
+def validation_errors(text):
+    # Expose recognized field names only. No form values, labels or order data.
+    parser=PaymentForm()
+    parser.feed(text)
+    errors=set(parser.invalid)
+    for m in re.finditer(r'<(?:p|div|span)\b[^>]*class=["\'][^"\']*(?:field__message--error|field-validation-error|alert-danger|alert--danger)[^"\']*["\'][^>]*>([^<]+)',text,re.I):
+        clue=m[0].casefold()
+        names={'address':'địa chỉ','province':'tỉnh','district':'quận','phone':'điện thoại','ward':'phường','email':'email',
+               'shipping':'vận chuyển','payment':'thanh toán','name':'họ tên','stock':'số lượng','challenge':'captcha'}
+        found=[k for k,v in names.items() if v in clue or k in clue]
+        if m[1].strip():errors.update(found or ['other'])
+    return sorted(errors)
 
 def load_page(c,path):
     url=urljoin(HOST,path)
@@ -108,7 +147,8 @@ def contact(provider,cid):
     email=str(obj.get('email') or '').strip()
     require(name and re.fullmatch(r'[^@\s]+@[^@\s]+\.[^@\s]+',email),'profile')
     fields=dict(email=email,billingName=name)
-    if phone:fields.update(billingPhone=phone,billingPhoneRegion='VN')
+    if phone:fields.update(billingPhone=phone)
+    fields['savedBilling']=addr
     return fields
 
 def form_fields(c,customer,code,report):
@@ -131,7 +171,17 @@ def form_fields(c,customer,code,report):
             {'email','paymentMethod','note','billingName'}<=form.controls.keys(),'provider_form')
     target=urljoin(str(page.url),form.forms[0][1])
     require(target.startswith(HOST+'/checkout') and re.match(r'^/checkout(?:/|$)',urlsplit(target).path),'provider_form')
-    fields={k:v for k,v in customer.items() if k in form.controls}
+    fields={k:v for k,v in customer.items() if k in ('email','billingName','billingPhone') and k in form.controls}
+    if 'billingPhone' in fields and form.region:fields['billingPhoneRegion']=form.region
+    saved=customer.get('savedBilling') or {}
+    # No delivery selection or shipping address. If the shop mandates
+    # billing data, use only that customer's existing Sapo billing profile.
+    for name,key in (('billingAddress','address1'),('billingProvince','province_id'),('billingDistrict','district_id'),('billingWard','ward_id')):
+        if name not in form.required:continue
+        value=saved.get(key)
+        require(value and (key=='address1' or canonical_id(value)),'profile')
+        fields[name]=str(value)
+    report['store_qr_form']=form_summary(form,page)
     fields.update(paymentMethod=METHOD,note=code)
     if form.override:fields['_method']=form.override
     report['store_method']=form.override or 'POST'
@@ -221,6 +271,9 @@ def transaction(engine,cid,code):
             page=official_page(c,reply)
             report['store_qr_page']=('thanks' if 'thankyou' in page.url.path else
                                      'form' if 'name="paymentMethod"' in page.text else 'payment')
+            if report['store_qr_page']=='form':
+                report['store_qr_validation']=validation_errors(page.text)
+                raise Stop('provider_form')
             mark('verifying')
             oid=verified_order(api,q,db)
             result=dict(verified=True,code=code,amount=HOLD,expires=q['expires'])
@@ -260,6 +313,7 @@ def check_cart(provider,report):
                 # Report only field types and known capabilities. Never output any values,
                 # order identifiers, tokens, HTML, tracking parameters or URLs.
                 report['store_payment_form']=dict(
+                    requirements=form_summary(form,r),
                     checkout=r.url.path.startswith('/checkout'),
                     forms=[m if m in ('post','get') else 'other' for m,_ in form.forms],
                     fields={k:v for k,v in form.controls.items() if re.fullmatch('[a-zA-Z]+',v)},
