@@ -21,6 +21,31 @@ VIEW_SCHEMA="""CREATE TABLE IF NOT EXISTS scma_qr_view(
 cache={}
 cache_lock=threading.Lock()
 
+def inspect_checkout(engine):
+    """Short-lived rollout check. Anonymous storefront cart, never submit checkout."""
+    if time.time()>1797946300:return
+    api=engine.provider
+    flags=engine.info['store_form_diagnostic']={}
+    try:
+        with api.client() as c:
+            orders=api.read(c,'orders.json',limit=100,page=1)['orders']
+            flags['entries_since_update']=sum(1 for o in orders if
+                instant(o.get('created_on'))>=1797945400 and vnd(o.get('total_price'))==HOLD)
+            flags['coverage']=len(orders)<100 or any(0<instant(o.get('created_on'))<1797945400 for o in orders)
+            products=api.read(c,'products.json',limit=100)['products']
+            variant=next(v['id'] for p in products if p.get('alias')=='scm-toploader-35pt-25-cai'
+                         for v in p['variants'] if v.get('inventory_quantity',0)>0)
+        with httpx.Client(base_url=HOST,trust_env=False,follow_redirects=False,timeout=7) as c:
+            boot_cart(c,variant)
+            page=load_page(c,'/checkout')
+            form=PaymentForm()
+            form.feed(page.text)
+            flags['inputs']=form.controls
+            flags['submit']=sorted(set(re.findall(r'\b(?:[a-zA-Z]{0,15}(?:submit|complete|confirm|finish|process|validate|patch|captcha|placeorder)[a-zA-Z]{0,20})\b',page.text,re.I)))[:36]
+            flags['phoneRegion']=form.region
+            flags['actions']=sorted(set(re.findall(r'<button[^>]*\s(?:type|name|formaction|value)="([A-Za-z]{2,25})"',page.text,re.I)))[:24]
+    except Exception as e:flags['error']=type(e).__name__
+
 def private_ticket(engine,cid,data):
     """A single owner-initiated, non-public payment intent. Never start on deploy."""
     from scm_desk import ready
