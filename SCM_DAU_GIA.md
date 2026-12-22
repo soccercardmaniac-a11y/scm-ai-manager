@@ -6,7 +6,9 @@ Khách vào [Đấu giá thẻ](https://scmhobbystore.com/dau-gia) bằng tài k
 
 Đăng nhập bằng tài khoản chủ cửa hàng rồi vào **Đấu giá thẻ → Quản lý đấu giá** hoặc [mở trang quản lý](https://scmhobbystore.com/dau-gia?quan-tri=1). Tài khoản này không thể tham gia trả giá.
 
-1. Chọn **Tạo phiên**. Nhập tên thẻ, mô tả tình trạng, giá khởi điểm và bước giá theo đồng. Chọn tối đa 4 ảnh JPG, PNG hoặc WebP. Ảnh đầu tiên làm bìa. Giờ mở và giờ chốt theo giờ Việt Nam.
+1. Chọn **Tạo phiên**. Nhập tên thẻ, mô tả tình trạng, giá khởi điểm và bước giá theo đồng. Chọn tối đa 4 ảnh JPG, PNG hoặc WebP, mỗi ảnh tối đa 20 MB. Ảnh đầu tiên làm bìa. Giờ mở và giờ chốt theo giờ Việt Nam.
+   - Trình duyệt tự thu gọn ảnh. Nếu một ảnh lỗi, các ảnh hợp lệ vẫn được giữ. Với ảnh HEIC, cần trình duyệt có thể mở định dạng này hoặc xuất ảnh sang JPEG.
+   - Có thể bấm **Kiểm tra ảnh** để thử ghi và đọc lại ảnh mới trên máy chủ. Sau khi kiểm tra, bản thử được dọn đi. Thao tác này không tạo phiên. Bấm **Lưu nháp** để giữ ảnh.
 2. Chọn **Lưu nháp** để xem lại. Giờ mở và giờ chốt có thể bổ sung sau. Khi đăng, thẻ xuất hiện trong mục Đấu giá, không tự tạo sản phẩm bán lẻ hoặc trừ tồn kho Sapo. Cất riêng thẻ để tránh bán trùng.
 3. Chọn **Đăng giới thiệu** rồi xác nhận để khách xem. Thẻ tự ẩn khi đến giờ chốt nếu đã đặt giờ. Bản giới thiệu không tự chuyển thành phiên thu cọc. Dùng **Ẩn để chỉnh sửa** khi cần thay đổi. Tìm bản đã cất trong bộ lọc **Lưu trữ** để khôi phục.
 4. **Mở nhận giá** chỉ hoạt động khi đủ điều kiện vận hành bên dưới, sản phẩm cọc hợp lệ, có ảnh, giờ mở ở tương lai, giờ chốt sau giờ mở và giá khởi điểm từ 1.000.000đ theo cấu hình hiện hành. Kiểm tra kỹ trước khi xác nhận vì nội dung và giá sẽ khóa. Chọn **Cập nhật** để xem giá mới, người tham gia và tình trạng cọc. Hủy phiên trả cọc đã ghi nhận về ví, giao dịch đang chờ cần đối soát riêng.

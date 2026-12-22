@@ -10,7 +10,7 @@ from types import SimpleNamespace
 from unittest.mock import patch
 from mcp.server.fastmcp import FastMCP
 from starlette.testclient import TestClient
-from scm_desk import install, mutate, detail, overview
+from scm_desk import install, mutate, detail, overview, safe_jpeg, folder, check_photos
 from scm_identity import Stop, HOST, identity_key, account_ref, AUDIENCE
 from scm_ledger import Ledger, HOLD
 from test_scm_ledger import emit, T, GATE, V
@@ -63,10 +63,13 @@ class Desk(unittest.TestCase):
             self.assertNotIn(KEY,client.get(URL+'.js').text)
             self.assertEqual(client.post(URL,json={'op':'overview'}).status_code,401)
             self.assertEqual(client.post(URL,json={'op':'overview','proof':proof(delta=-100)}).status_code,401)
-            for op in ['overview','photo','save','cancel','approved','customer']:
+            for op in ['overview','photo','checkPhotos','save','cancel','approved','customer']:
                 self.assertEqual(client.post(URL,json={'op':op,'proof':proof('112'),'manager':True,'cid':OWNER}).status_code,403)
             def call(op,**kw):return client.post(URL,json=dict(cmd(op,**kw),proof=proof()))
             self.assertFalse(call('overview').json()['live'])
+            self.assertEqual(call('checkPhotos',photos=[PHOTO]).json(),{'checked':1})
+            self.assertFalse(call('overview').json()['items'])
+            self.assertFalse(list(folder(self.db).iterdir()))
             lot=call('save',**self.fields).json()['id']
             self.assertEqual(self.db.snapshot()['lots'],[])
             key=call('detail',id=lot).json()['item']['photos'][0]
@@ -88,6 +91,34 @@ class Desk(unittest.TestCase):
             self.assertTrue(call('hide',id=lot,rev=2).json()['saved'])
             self.assertEqual(client.get(url).status_code,404)
             self.assertFalse(self.db.snapshot()['lots'])
+
+    def test_phone_exif_and_thumbnail(self):
+        def segment(code,body):
+            return bytes([255,code])+(len(body)+2).to_bytes(2,'big')+body
+        original=base64.b64decode(PHOTO)
+        exif=segment(0xe1,b'Exif\0\0GPS'+original)
+        comments=segment(0xfe,b'camera note')
+        data=original[:2]+exif+comments+original[2:]
+        encoded=base64.b64encode(data).decode()
+        self.assertEqual(safe_jpeg(encoded),original)
+        lot=self.write('save',**dict(self.fields,photos=[encoded]))
+        key=self.get(lot)['item']['photos'][0]
+        self.assertEqual((folder(self.db)/(key+'.jpg')).read_bytes(),original)
+        self.assertEqual(self.db.snapshot()['lots'],[])
+        self.assertRaises(Stop,check_photos,self.db,[PHOTO,encoded])
+        self.assertEqual(len(list(folder(self.db).iterdir())),1)
+
+    def test_bad_images_and_trial_cleanup(self):
+        original=base64.b64decode(PHOTO)
+        for raw in [original[:-2],original+original,b'<svg>'+original,original[:2]+b'\xff\xe1\xff\xff'+original,
+                    original.replace(b'\xff\xc0',b'\xff\xee'),original[:-2]+b'\xff\x01\x00\x01\xff\xd9']:
+            self.assertRaises(Stop,safe_jpeg,base64.b64encode(raw).decode())
+        self.assertRaises(Stop,check_photos,self.db,[PHOTO,'corrupt'])
+        self.assertRaises(Stop,check_photos,self.db,[PHOTO]*5)
+        self.assertRaises(Stop,check_photos,self.db,[])
+        self.assertRaises(Stop,self.write,'save',**dict(self.fields,photos=[PHOTO,'invalid']))
+        self.assertEqual(list(folder(self.db).iterdir()),[])
+        self.assertFalse(overview(self.engine)['items'])
 
     def test_edit_archive(self):
         data=cmd('save',**self.fields)

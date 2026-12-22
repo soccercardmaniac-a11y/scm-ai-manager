@@ -24,24 +24,69 @@ const illustration=`<svg viewBox="0 0 160 112" class="cards" aria-hidden="true">
 <rect x="52" y="9" width="56" height="82" rx="6" fill="white" stroke="#173459"/><rect x="58" y="15" width="44" height="57" rx="3" fill="#145ad7"/>
 <path d="M58 54 96 15h6v13L58 71z" fill="#3178ed"/><path d="m80 27 5 10 11 2-8 8 2 11-10-5-10 5 2-11-8-8 11-2z" fill="white"/><path d="M60 81h26m6 0h7" stroke="#173459" stroke-linecap="round"/><path d="M17 35h10m-5-5v10M131 11h12m-6-6v12" stroke="#148980" stroke-linecap="round"/></g></svg>`;
 
+// File.type may be blank or a generic value in mobile share sheets. Inspect
+// the file first and use the browser's decoder to orient and flatten it.
+function readBlob(blob,mode){
+ return new Promise((resolve,reject)=>{
+  const reader=new FileReader();
+  reader.onload=()=>resolve(reader.result);
+  reader.onerror=reader.onabort=()=>reject(Error('photo_read'));
+  reader[mode](blob)
+ })
+}
+async function photoType(file){
+ if(!file.size)throw Error('photo_read');
+ if(file.size>20*1024*1024)throw Error('photo_size');
+ const head=String.fromCharCode(...new Uint8Array(await readBlob(file.slice(0,32),'readAsArrayBuffer')));
+ if(head.startsWith('\xff\xd8\xff'))return 'image/jpeg';
+ if(head.startsWith('\x89PNG\r\n\x1a\n'))return 'image/png';
+ if(head.startsWith('RIFF')&&head.slice(8,12)==='WEBP')return 'image/webp';
+ if(head.slice(4,8)==='ftyp'){
+  const brand=head.slice(8,12);
+  if(['avif','avis'].includes(brand))return 'image/avif';
+  if(['heic','heix','hevc','hevx','mif1','msf1'].includes(brand))return 'image/heic'
+ }
+ throw Error('photo_format')
+}
+function openImage(src){
+ return new Promise((resolve,reject)=>{
+  const im=new Image();
+  im.onload=()=>resolve(im);im.onerror=()=>reject(Error('photo_decode'));
+  im.src=src
+ })
+}
 async function compress(file){
- if(!/^image\/(jpeg|png|webp)$/.test(file.type)||file.size>20971520)throw Error('photo');
- const url=URL.createObjectURL(file);
+ const type=await photoType(file);
+ const blob=file.type===type?file:file.slice(0,file.size,type);
+ let url,image,canvas;
  try{
-  const image=new Image();image.src=url;
-  await image.decode().catch(()=>{throw Error('photo')});
-  for(const [edge,q] of [[1600,.88],[1440,.81],[1280,.75],[1024,.72],[800,.65]]){
-   const k=Math.min(1,edge/Math.max(image.naturalWidth,image.naturalHeight));
-   const canvas=document.createElement('canvas');
-   canvas.width=Math.round(image.naturalWidth*k);canvas.height=Math.round(image.naturalHeight*k);
-   if(Math.min(canvas.width,canvas.height)<32)throw Error('photo');
-   const ctx=canvas.getContext('2d');ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);
-   ctx.drawImage(image,0,0,canvas.width,canvas.height);
-   const result=canvas.toDataURL('image/jpeg',q).split(',')[1];
-   if(result&&result.length*3/4<=560*1024)return result;
+  try{url=URL.createObjectURL(blob);image=await openImage(url)}
+  catch{
+   try{image=await openImage(await readBlob(blob,'readAsDataURL'))}
+   catch{throw Error(type==='image/heic'?'photo_heic':'photo_decode')}
   }
-  throw Error('photo')
- }finally{URL.revokeObjectURL(url)}
+  const w=image.naturalWidth,h=image.naturalHeight;
+  if(Math.min(w,h)<32)throw Error('photo_dimensions');
+  canvas=document.createElement('canvas');
+  for(const [edge,q] of [[1600,.88],[1440,.81],[1280,.75],[1024,.72],[800,.65]]){
+   const k=Math.min(1,edge/Math.max(w,h));
+   canvas.width=Math.round(w*k);canvas.height=Math.round(h*k);
+   if(Math.min(canvas.width,canvas.height)<32)throw Error('photo_dimensions');
+   const ctx=canvas.getContext('2d');
+   if(!ctx)continue;
+   ctx.fillStyle='white';ctx.fillRect(0,0,canvas.width,canvas.height);
+   ctx.drawImage(image,0,0,canvas.width,canvas.height);
+   const encoded=canvas.toDataURL('image/jpeg',q);
+   if(!encoded.startsWith(jpeg))continue;
+   const result=encoded.slice(jpeg.length);
+   if(result&&result.length*3/4<=560*1024)return result
+  }
+  throw Error('photo_bytes')
+ }finally{
+  if(canvas){canvas.width=0;canvas.height=0}
+  if(image)image.removeAttribute('src');
+  if(url)URL.revokeObjectURL(url)
+ }
 }
 
 export async function mount(host,ticket){
@@ -53,6 +98,15 @@ export async function mount(host,ticket){
  const main=$('main'),dialog=$('dialog'),notice=$('#notice');
  let data,tab=new URLSearchParams(location.search).get('muc')==='thanh-toan'?'dues':'lots',filter='',search='',current=null,photos=[],busy=false,dirty=false,expired=false;
  Object.assign(errors,{
+  photo_format:'Định dạng ảnh chưa được hỗ trợ. Hãy chọn JPG, PNG hoặc WebP.',
+  photo_read:'Không đọc được dữ liệu ảnh. Hãy tải ảnh gốc về thiết bị rồi chọn lại.',
+  photo_size:'Ảnh vượt quá 20 MB. Hãy chọn bản nhỏ hơn.',
+  photo_heic:'Trình duyệt chưa đọc được ảnh HEIC này. Hãy xuất ảnh sang JPEG rồi chọn lại.',
+  photo_decode:'Trình duyệt không mở được ảnh này. Hãy thử bản gốc hoặc xuất lại dưới dạng JPEG.',
+  photo_dimensions:'Ảnh quá nhỏ hoặc quá dài. Sau khi thu gọn, mỗi cạnh cần ít nhất 32 px.',
+  photo_bytes:'Không nén được ảnh trong giới hạn lưu. Hãy chọn bản có độ phân giải thấp hơn.',
+  photo_total:'Tổng dung lượng quá lớn. Hãy lưu từng nhóm ảnh nhỏ hơn.',
+  photo_count:'Mỗi phiên chỉ nhận tối đa 4 ảnh.',
   cart:'Giỏ đang có sản phẩm hoặc ghi chú. SCM giữ nguyên giỏ. Hãy dùng giỏ trống của đúng tài khoản quản lý.',
   cashier:'Giỏ chưa khớp mã thử hoặc số tiền 20.000₫. Dừng trước khi chuyển tiền và kiểm tra giỏ hàng.',
   pending:'Đã có giao dịch cần kiểm tra. Bấm Cập nhật để xem trạng thái trước khi tiếp tục.',
@@ -169,8 +223,10 @@ export async function mount(host,ticket){
     <section class="panel pad stack"><h2>Thông tin thẻ</h2>
      <label>Tên sản phẩm<input name="title" maxlength="155" required placeholder="Tên cầu thủ, bộ thẻ, năm phát hành…" value="${esc(i.title)}"></label>
      <label>Mô tả <small>(tùy chọn)</small><textarea name="description" maxlength="2400" rows="4" placeholder="Tình trạng, số seri, điểm grading và lưu ý cho người mua">${esc(i.description)}</textarea></label>
-     <div><h3>Ảnh sản phẩm</h3><p class="muted">Tối đa 4 ảnh JPG, PNG hoặc WebP. Mỗi ảnh dưới 20 MB.</p></div>
-     <div id="photos"></div><label id="drop">${icon('upload')}<b>Chọn ảnh hoặc kéo thả vào đây</b><input aria-label="Tải ảnh sản phẩm" type="file" accept="image/jpeg,image/png,image/webp" multiple id="files"></label>
+     <div><h3>Ảnh sản phẩm</h3><p class="muted">Tối đa 4 ảnh JPG, PNG hoặc WebP, mỗi ảnh tối đa 20 MB. Ảnh đầu tiên là ảnh bìa.</p></div>
+     <div id="photos"></div><label id="drop">${icon('upload')}<b>Chọn ảnh hoặc kéo thả vào đây</b><input aria-label="Tải ảnh sản phẩm" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp,.heic,.heif,.avif" multiple id="files"></label>
+     <div id="check-pictures" hidden>${btn('checkPhotos','Kiểm tra ảnh','','','check')}</div>
+     <div id="photo-status" class="note lines" role="status" hidden></div>
     </section>
    </div>
    <aside class="stack"><section class="panel pad stack"><h2>Giá và thời gian</h2>
@@ -187,24 +243,50 @@ export async function mount(host,ticket){
    const n=f.elements[name].valueAsNumber;$('#hint-'+name).textContent=n>0?cash(n):''
   }};
   hint();f.oninput=()=>{dirty=true;hint()};
-  $('#files').onchange=e=>{const files=Array.from(e.currentTarget.files);e.currentTarget.value='';run(()=>upload(files))};
+  $('#files').onchange=e=>{
+   const input=e.currentTarget,files=Array.from(input.files);
+   run(async()=>{try{await upload(files)}finally{input.value=''}})
+  };
   const drop=$('#drop');drop.ondragover=e=>{e.preventDefault();drop.classList.add('drag')};drop.ondragleave=()=>drop.classList.remove('drag');
   drop.ondrop=e=>{e.preventDefault();drop.classList.remove('drag');const files=Array.from(e.dataTransfer.files);run(()=>upload(files))};
   drawPhotos()
  }
  function drawPhotos(){
   $('#photos').innerHTML=photos.map(({src},k)=>`<div class="photo"><img alt="Ảnh ${k+1}" src="${esc(src)}">${k?btn('cover','Làm bìa','link',k):'<b>Ảnh bìa</b>'}${btn('remove','Bỏ ảnh','link danger',k)}</div>`).join('');
-  $('#drop').hidden=photos.length>=4
+  $('#drop').hidden=photos.length>=4;
+  $('#check-pictures').hidden=!photos.some(p=>p.fresh);
+  photoStatus('')
+ }
+ function photoStatus(message){
+  const box=$('#photo-status');
+  box.textContent=message;box.hidden=!message
+ }
+ async function checkPhotos(){
+  const pics=photos.filter(p=>p.fresh).map(p=>p.value);
+  if(!pics.length)return;
+  photoStatus('Đang thử lưu và đọc lại ảnh trên máy chủ…');
+  try{
+   const result=await api('checkPhotos',{photos:pics},true);
+   if(result.checked!==pics.length)throw Error('service');
+   photoStatus(`Đã kiểm tra thành công ${pics.length} ảnh mới trên máy chủ. Bấm Lưu nháp để giữ ảnh cùng phiên.`)
+  }catch(e){
+   if($('#photo-status'))photoStatus(errors[e.message]||'Chưa kiểm tra được ảnh trên máy chủ. Hãy thử lại.');
+   throw e
+  }
  }
  async function upload(files){
-  if(files.length+photos.length>4)return tell('Mỗi phiên tối đa 4 ảnh. Hãy chọn ít ảnh hơn.',true);
-  const next=photos.slice();
-  for(const file of files){
-   const value=await compress(file),src=jpeg+value;
-   if(next.some(p=>p.src===src))throw Error('duplicate_photo');
-   next.push({src,value})
+  if(!files.length)return;
+  const failed=[];
+  for(const [idx,file] of files.entries()){
+   if(photos.length>=4){failed.push(errors.photo_count);break}
+   photoStatus(`Đang xử lý ảnh ${idx+1}/${files.length}…`);
+   try{
+    const value=await compress(file),src=jpeg+value;
+    if(photos.some(p=>p.src===src))throw Error('duplicate_photo');
+    photos.push({src,value,fresh:true});dirty=true;drawPhotos()
+   }catch(e){failed.push(`${file.name||'Ảnh '+(idx+1)} — ${errors[e.message]||errors.photo_read}`)}
   }
-  photos=next;dirty=true;drawPhotos()
+  photoStatus(failed.join('\n'))
  }
  async function save(f,i){
   const d=new FormData(f);
@@ -396,6 +478,7 @@ export async function mount(host,ticket){
   if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;
   switch(action){
    case 'qrCheck':return checkQR();
+   case 'checkPhotos':return checkPhotos();
    case 'testQr':return trialCheckout(true);
    case 'qrResume':return trialCheckout(false);
    case 'add':return editor();

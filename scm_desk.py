@@ -60,32 +60,59 @@ def decorate(tx, out):
 
 
 def safe_jpeg(data):
-    # The client re-encodes photos as baseline JPEG without EXIF. Never serve supplied HTML or SVG.
-    require(type(data) is str and len(data)<=((IMAGE_LIMIT+2)//3)*4,'photo')
+    """Validate capped camera/canvas JPEGs. Discard EXIF (including GPS) and comments."""
+    require(type(data) is str,'photo')
+    require(len(data)<=((IMAGE_LIMIT+2)//3)*4,'photo_bytes')
     try:
         raw=base64.b64decode(data,validate=True)
     except (ValueError,TypeError):
         raise Stop('photo')
     require(128<len(raw)<=IMAGE_LIMIT and raw.startswith(b'\xff\xd8') and raw.endswith(b'\xff\xd9'),'photo')
     pos=2
-    shape=False
-    while pos+4<len(raw):
+    components=0
+    scans=0
+    result=bytearray(raw[:2])
+    while pos<len(raw):
         require(raw[pos]==255,'photo')
-        marker=raw[pos+1]
-        size=int.from_bytes(raw[pos+2:pos+4],'big')
-        require(size>=2 and pos+2+size<len(raw)-1,'photo')
-        if marker==192:
-            require(not shape and size>=11 and raw[pos+4]==8,'photo')
-            h=int.from_bytes(raw[pos+5:pos+7],'big')
-            w=int.from_bytes(raw[pos+7:pos+9],'big')
-            require(32<=w<=1680 and 32<=h<=1680,'photo')
-            shape=True
-        elif marker==218:
-            require(shape and size>=8 and raw.find(b'\xff\xd9',pos+2+size)==len(raw)-2,'photo')
-            return raw
+        while pos<len(raw) and raw[pos]==255:pos+=1
+        require(pos<len(raw),'photo')
+        marker=raw[pos]
+        pos+=1
+        if marker==0xd9:
+            require(scans and pos==len(raw) and len(result)>126,'photo')
+            return bytes(result)+b'\xff\xd9'
+        size=int.from_bytes(raw[pos:pos+2],'big')
+        end=pos+size
+        require(size>=2 and end<=len(raw)-2,'photo')
+        segment=raw[pos-2:end]
+        body=raw[pos+2:end]
+        pos=end
+        if 0xe0<=marker<=0xef or marker==0xfe:
+            # A plain JFIF header contains no thumbnail or free-form metadata.
+            if marker==0xe0 and len(body)==14 and body.startswith(b'JFIF\0') and body[-2:]==b'\0\0':
+                result.extend(segment)
+            continue
+        if marker in (0xc0,0xc1,0xc2):
+            require(not components and len(body)>=9 and body[0]==8,'photo')
+            components=body[5]
+            require(components in (1,3) and size==8+3*components,'photo')
+            h,w=int.from_bytes(body[1:3],'big'),int.from_bytes(body[3:5],'big')
+            require(32<=w<=1680 and 32<=h<=1680,'photo_dimensions')
+        elif marker==0xda:
+            require(components and len(body)>=6 and 1<=body[0]<=components and size==6+2*body[0],'photo')
+            scans+=1
+            require(scans<=128,'photo')
+            # Skip byte stuffing and restart markers inside a scan, but do not
+            # mistake an embedded EXIF thumbnail for the end of the outer JPEG.
+            boundary=re.compile(rb'\xff(?![\x00\xd0-\xd7])').search(raw,pos)
+            require(boundary and boundary.start()>pos,'photo')
+            pos=boundary.start()
+            result.extend(segment)
+            result.extend(raw[end:pos])
+            continue
         else:
-            require(marker in (224,226,219,196,221),'photo')
-        pos+=2+size
+            require(marker in (0xdb,0xc4,0xdd) and body,'photo')
+        result.extend(segment)
     raise Stop('photo')
 
 
@@ -97,8 +124,8 @@ def folder(db):
     return root
 
 
-def store_photo(db,raw):
-    root=folder(db)
+def store_photo(db,raw,*,temporary_root=None):
+    root=folder(db) if temporary_root is None else temporary_root
     require(shutil.disk_usage(root).free>max(64*1024**2,Path(db.path).stat().st_size*3)+len(raw),'disk')
     key=hashlib.sha256(raw).hexdigest()
     dest=root/(key+'.jpg')
@@ -112,6 +139,21 @@ def store_photo(db,raw):
         try:os.fsync(fd)
         finally:os.close(fd)
     return key
+
+
+def check_photos(db,pictures):
+    """Owner-requested storage round trip. Never leave a draft or a public URL."""
+    require(type(pictures) is list and 1<=len(pictures)<=4,'photo_count')
+    with tempfile.TemporaryDirectory(prefix='check-',dir=folder(db)) as scratch:
+        root=Path(scratch)
+        seen=set()
+        for pic in pictures:
+            raw=safe_jpeg(pic)
+            key=store_photo(db,raw,temporary_root=root)
+            require(key not in seen,'duplicate_photo')
+            require((root/(key+'.jpg')).read_bytes()==raw,'disk')
+            seen.add(key)
+    return dict(checked=len(seen))
 
 
 def photo_bytes(db,lot,key,public):
@@ -185,14 +227,20 @@ def save(db,tx,data,t):
         if stamp is not None:integer(stamp,1,10**10)
     require(not (start and stop) or stop>start,'time')
     pics=data.get('photos',[])
-    require(type(pics) is list and len(pics)<=4,'photo')
+    require(type(pics) is list and len(pics)<=4,'photo_count')
     known=json.loads(old['photos']) if old else []
     keys=[]
+    uploads=[]
     for pic in pics:
         require(type(pic) is str,'photo')
-        key=pic if pic in known else store_photo(db,safe_jpeg(pic))
+        if pic in known:key=pic
+        else:
+            raw=safe_jpeg(pic)
+            key=hashlib.sha256(raw).hexdigest()
+            uploads.append(raw)
         require(key not in keys,'duplicate_photo')
         keys.append(key)
+    for raw in uploads:store_photo(db,raw)
     values=(title,description,json.dumps(keys),start,stop,opening,step)
     if old:
         tx.do("UPDATE scma_item SET title=?,description=?,photos=?,start=?,stop=?,opening=?,step=?,rev=rev+1,updated=? WHERE id=?",
@@ -356,6 +404,9 @@ def handle(secret,engine,info,data):
         info['desk_verified']=True
         return result
     if op=='detail':return detail(engine.db,data)
+    if op=='checkPhotos':
+        throttle('photo-test:'+cid,12)
+        return check_photos(engine.db,data.get('photos'))
     if op=='photo':
         raw=photo_bytes(engine.db,data.get('id'),data.get('photo'),False)
         return {'image':base64.b64encode(raw).decode('ascii')}
@@ -406,10 +457,10 @@ def install(mcp,secret,engine,info):
         try:
             require(request.headers.get('content-type','').split(';')[0].strip().lower()=='application/json','invalid',415)
             size=request.headers.get('content-length','0')
-            require(size.isdecimal() and int(size)<=MAX_BODY,'photo',413)
+            require(size.isdecimal() and int(size)<=MAX_BODY,'photo_total',413)
             buf=bytearray()
             async for chunk in request.stream():
-                require(len(buf)+len(chunk)<=MAX_BODY,'photo',413)
+                require(len(buf)+len(chunk)<=MAX_BODY,'photo_total',413)
                 buf.extend(chunk)
             try:data=json.loads(buf)
             except (UnicodeError,ValueError,RecursionError):raise Stop('invalid',400)
