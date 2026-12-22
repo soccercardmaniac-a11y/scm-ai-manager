@@ -1,0 +1,84 @@
+"""Scoped Sapo UI release. Only revise the exact two reviewed account/cart templates."""
+from pathlib import Path
+import json
+import time
+from auction_release import BASE, THEME
+from scm_identity import require, Stop
+from scm_portal import digest
+
+ACCOUNT='templates/customers/account.bwt'
+CART='templates/cart.bwt'
+BASELINES={
+    ACCOUNT:'440023869aa091fd1f36d5f38c6731d4ca74984bfd597e2f160a7e2687db997b',
+    CART:'2943987d73e4322803260d349be563697fc56d9087551b13e406f763c044a0b8',
+}
+LOGOUT="""{% if customer %}<li class="scm-logout-row"><a href="/account/logout" class="scm-logout"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M10 4H4v16h6M9 12h12m-5-5 5 5-5 5"/></svg>Đăng xuất</a></li>{% endif %}
+                    """
+ACCOUNT_STYLE="""
+<style id="scm-account-actions">
+.page_customer_account .block-account .scm-logout-row{padding-top:12px;margin-top:10px;border-top:1px solid #e5e9ef}
+.page_customer_account .block-account a.scm-logout{display:inline-flex!important;align-items:center;justify-content:center;gap:9px;padding:0 16px!important;color:#a32136!important;font-size:15px!important;font-weight:650;min-height:44px;border:1px solid #edc8cf;border-radius:9px;background:#fff;line-height:1.25!important}
+.page_customer_account .block-account a.scm-logout:hover,.page_customer_account .block-account a.scm-logout:focus-visible{background:#fff1f3;border-color:#b3273c}
+</style>"""
+REMOVE="""
+<style id="scm-line-actions">
+body .main-cart-page .cartpcstyle .ajaxcart__product a.cart__btn-remove[data-line]{position:static!important;display:flex!important;visibility:visible!important;opacity:1!important;width:max-content!important;max-width:100%;min-height:40px!important;line-height:1.2!important;align-items:center;justify-content:center;gap:7px;padding:5px 13px!important;margin:7px 0 0!important;color:#a32136!important;background:#fff5f6!important;border:1px solid #efcbd0!important;border-radius:9px!important;font-size:14px!important;letter-spacing:0;font-weight:650!important;text-decoration:none!important;cursor:pointer;touch-action:manipulation}
+body .main-cart-page .cartpcstyle .ajaxcart__product a.cart__btn-remove[data-line]:before{content:'';display:block;width:17px;height:17px;background:center/contain no-repeat url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' width='20' height='20' viewBox='0 0 24 24' fill='none' stroke='%23a32136' stroke-width='1.9' stroke-linecap='round' stroke-linejoin='round'%3E%3Cpath d='M3 6h18M9 6V3h6v3M5 6l1 15h12l1-15M10 10v7m4-7v7'/%3E%3C/svg%3E")}
+body .main-cart-page .cartpcstyle .ajaxcart__product a.cart__btn-remove[data-line]:is(:hover,:focus-visible){background:#ffe5e8!important;border-color:#b3273c!important}
+@media(max-width:1199px){body .main-cart-page .cartpcstyle .ajaxcart__product a.cart__btn-remove[data-line]{min-height:44px!important;padding:5px 10px!important}body .main-cart-page .cart_prices a.cart__btn-remove[data-line]{margin-left:auto!important}}
+</style>
+<script>
+(()=>{
+const area=document.querySelector('.main-cart-page .cartpcstyle');
+if(!area)return;
+const update=()=>area.querySelectorAll('.ajaxcart__product a.remove-item-cart[data-line]:not([data-scm-line])').forEach(a=>{
+ const row=a.closest('.ajaxcart__product');
+ if(!row||row.dataset.line!==a.dataset.line)return;
+ const label=['.ajaxcart__product-name','.variant-title'].map(s=>row.querySelector(s)?.textContent.trim()).filter(Boolean).join(' · ');
+ a.dataset.scmLine=a.dataset.line;
+ a.setAttribute('aria-label','Xóa '+(label||'sản phẩm '+a.dataset.line)+' khỏi giỏ hàng');
+ a.setAttribute('role','button');
+ a.addEventListener('keydown',e=>{if(e.key===' '){e.preventDefault();a.click()}});
+});
+new MutationObserver(update).observe(area,{childList:true,subtree:true});
+update();
+})();
+</script>"""
+
+def original(key,text):
+    if key==CART and text.rstrip('\r\n').endswith(REMOVE):
+        return text.rstrip('\r\n')[:-len(REMOVE)]
+    if key==ACCOUNT and text.rstrip('\r\n').endswith(ACCOUNT_STYLE):
+        return text.rstrip('\r\n')[:-len(ACCOUNT_STYLE)].replace(LOGOUT,'',1)
+    return text
+
+def updated(key,text):
+    text=text.replace('\r\n','\n')
+    if digest(original(key,text))==BASELINES[key] and original(key,text)!=text:return text
+    require(digest(text)==BASELINES[key],'conflict')
+    if key==CART:return text+REMOVE
+    require(text.count('</ul>')==1 and '/account/logout' not in text,'anchor')
+    return text.replace('</ul>',LOGOUT+'</ul>')+ACCOUNT_STYLE
+
+def run(c,api,asset,info):
+    def active():
+        require([x['id'] for x in api(c,'GET','themes.json')['themes'] if x.get('role')=='main']==[THEME],'theme')
+    def put(key,text):
+        r=c.put(BASE+f'themes/{THEME}/assets.json',json={'asset':dict(key=key,value=text)})
+        require(r.status_code in (200,201),'write')
+    job=json.loads(Path(__file__).with_name('portal_release.json').read_text())
+    valid=0<job.get('store_until',0)-time.time()<3600
+    for key,name in ((ACCOUNT,'store_account'),(CART,'store_cart')):
+        try:
+            read=lambda:asset(c,THEME,key)
+            before=read()
+            after=updated(key,before)
+            if digest(before)!=digest(after):
+                require(valid,'window')
+                active()
+                require(digest(read())==digest(before),'edit')
+                put(key,after)
+                require(digest(read())==digest(after),'readback')
+            info[name]='verified'
+        except Exception as ex:
+            info[name]=ex.reason if isinstance(ex,Stop) else type(ex).__name__
