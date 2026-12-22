@@ -3,6 +3,8 @@ Only fixed capability flags leave this module. No IDs, amounts or API responses.
 """
 import re
 import json
+import httpx
+from scm_identity import require
 from scm_evidence import canonical_id,instant,vnd
 
 METHOD='7665769'
@@ -65,25 +67,80 @@ def shape(o,r):
         closed='closed_on' not in o or o['closed_on'] is not None,
         has_line_shipping=bool(o.get('line_items') and 'requires_shipping' in o['line_items'][0]))
 
-def profile(sapo):
-    """Check only the shape of up to three recent web receipts. Never count one as a deposit."""
-    signals=[]
-    with sapo.client() as client:
-        orders=sapo._find_orders(client,20,1,'id,source_name,financial_status,cancelled_on')
-        ids=[canonical_id(o.get('id')) for o in orders if o.get('source_name')=='web' and
-             o.get('financial_status')=='paid' and o.get('cancelled_on') is None]
-        for oid in [i for i in ids if i][:3]:
-            path='orders/'+oid
-            rows=sapo.read(client,path+'/transactions.json')['transactions']
-            if not isinstance(rows,list) or not all(isinstance(r,dict) for r in rows):continue
-            if any(r.get('kind') in ('refund','void') for r in rows):continue
-            paid=[r for r in rows if r.get('kind') in ('sale','capture') and r.get('status')=='success']
-            if len(paid)!=1:continue
-            r=paid[0]
-            if canonical_id(r.get('order_id'))!=oid or r.get('test'):continue
-            if 'qr' not in str(r.get('gateway')).lower() and canonical_id(r.get('payment_method_id'))!=METHOD:continue
-            order=sapo.read(client,path+'.json')['order']
-            if canonical_id(order.get('id'))!=oid:continue
-            signature=shape(order,r)
-            if signature not in signals:signals.append(signature)
-    return signals
+
+def paid_list(sapo,c):
+    """A projection can be accepted but incomplete on some Web releases."""
+    cols='id,name,order_number,financial_status,source_name,cancelled_on'
+    filters={'financial_status':'paid','status':'any'}
+    for params in ({**filters,'fields':cols},filters,{'financial_status':'paid'},{}):
+        try:
+            values=sapo.read(c,'orders.json',limit=100,page=1,**params)['orders']
+        except httpx.HTTPStatusError as exc:
+            if not params or exc.response.status_code not in (400,422):raise
+            continue
+        require(type(values) is list,'order_list')
+        result=[{k:v for k,v in o.items() if k in cols.split(',')} for o in values if type(o) is dict]
+        if not params or any(eligible(r) for r in result):return result
+    return []
+
+def eligible(o):
+    return bool(canonical_id(o.get('id')) and o.get('financial_status')=='paid' and
+                o.get('source_name')=='web' and o.get('cancelled_on') is None)
+
+def single(rows):
+    if type(rows) is not list or not all(type(r) is dict for r in rows):return None
+    if any(r.get('kind') in ('refund','void') for r in rows):return None
+    matches=[r for r in rows if r.get('kind') in ('sale','capture') and r.get('status') in ('pending','success')]
+    return matches[0] if len(matches)==1 and matches[0]['status']=='success' else None
+
+def matches_number(meta,number):
+    return number in (str(meta.get('order_number','')),str(meta.get('name','')).lstrip('#').upper(),str(meta.get('id','')))
+
+def inspect_order(sapo,c,oid):
+    oid=canonical_id(oid)
+    require(oid,'invalid')
+    path='orders/'+oid
+    o=sapo.read(c,path+'.json')['order']
+    require(type(o) is dict and canonical_id(o.get('id'))==oid,'order')
+    rows=sapo.read(c,path+'/transactions.json')['transactions']
+    return o,rows
+
+def sample(sapo,number='',private=False):
+    """Find an existing QR payment without using a retail receipt to credit a bidder."""
+    if number:
+        require(private and isinstance(number,str) and re.fullmatch(r'#[A-Za-z0-9_-]{1,24}|[A-Za-z0-9_-]{1,24}',number),'invalid')
+        number=number.upper().lstrip('#')
+    report=dict(result='no_orders',signals=[])
+    with sapo.client() as c:
+        orders=paid_list(sapo,c)
+        if orders:report['result']='no_paid_web'
+        candidates=[o for o in orders if eligible(o) and (not number or matches_number(o,number))]
+        if number and not candidates:
+            if not canonical_id(number) or len(number)<7:return dict(result='not_found')
+            candidates=[{'id':number}]
+        for item in candidates[:5]:
+            oid=canonical_id(item['id'])
+            report['result']='no_qr' if not report['signals'] else 'observed'
+            try:
+                o,rows=inspect_order(sapo,c,oid)
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code!=404:raise
+                if number:return dict(result='not_found')
+                continue
+            if not eligible(o) or o.get('test') or (number and not matches_number(o,number)):
+                if number:return dict(result='not_paid_web')
+                continue
+            r=single(rows)
+            if not r or canonical_id(r.get('order_id'))!=oid or r.get('test'):continue
+            if 'qr' not in str(r.get('gateway')).lower() and not any(canonical_id(d.get('payment_method_id'))==METHOD for d in (o,r)):continue
+            sig=shape(o,r)
+            sig.update(receipt_id=bool(canonical_id(r.get('id'))),vnd=r.get('currency')==o.get('currency')=='VND',
+                       matches_time=instant(r.get('created_on'))>=instant(o.get('created_on'))>0)
+            if sig not in report['signals']:report['signals'].append(sig)
+            report['result']='observed'
+            if private:
+                report['order']=str(o.get('name') or o.get('order_number') or oid)[:30]
+                report['status']='matched' if sig['matches_total'] and sig['receipt_id'] and sig['vnd'] and sig['matches_time'] else 'review'
+                return report
+            if len(report['signals'])>=2:break
+    return report

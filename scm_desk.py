@@ -359,6 +359,10 @@ def handle(secret,engine,info,data):
     if op=='customer':
         throttle('lookup:'+cid,25)
         return customer(engine,data)
+    if op=='qrCheck':
+        from scm_qr import sample
+        throttle('qr-check:'+cid,5)
+        return sample(engine.provider,string(data.get('number',''),25,True),True)
     throttle('edit:'+cid,30)
     return mutate(engine,cid,data)
 

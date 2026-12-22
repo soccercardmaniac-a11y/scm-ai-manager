@@ -259,12 +259,33 @@ export async function mount(host,ticket){
   </div>`)
  }
 
+ function qrPanel(){
+  return `<div class="panel pad stack">
+    <div class="bar between"><h2>Đối chiếu QR Sapo</h2>${badge(data.live?'open':'draft').replace('Bản nháp','Chưa thu cọc').replace('Đang đấu','Đã bật thu cọc')}</div>
+    <p class="muted">Kiểm tra biên nhận của một đơn web đã thanh toán. Để trống để tìm giao dịch QR gần đây. Việc kiểm tra không tạo đơn hoặc cộng tiền vào ví.</p>
+    <div class="bar"><input id="order-number" placeholder="Mã đơn hoặc ID Sapo" aria-label="Mã đơn hoặc ID Sapo" maxlength="25" style="max-width:320px">${btn('qrCheck','Kiểm tra QR','primary','','search')}</div>
+    <div id="qr-result" class="note" role="status" hidden></div></div>`
+ }
+ async function checkQR(){
+  const out=$('#qr-result');out.hidden=false;out.textContent='Đang đọc giao dịch từ Sapo…';
+  try{
+   const d=await api('qrCheck',{number:$('#order-number').value.trim()},true);
+   if(d.result!=='observed'){
+    out.textContent=({not_found:'Chưa tìm thấy đơn này. Thử nhập ID số trên đường dẫn quản trị đơn Sapo.',not_paid_web:'Đơn chưa thanh toán, đã hủy hoặc không thuộc kênh website.',no_paid_web:'Chưa thấy đơn web đã thanh toán gần đây.',no_orders:'Chưa thấy đơn hàng để đối chiếu.'})[d.result]||'Chưa tìm thấy giao dịch QR thu tiền thành công, không bị hoàn hoặc hủy. Kiểm tra lại mã đơn trên Sapo.';
+    return
+   }
+   const r=d.signals[0];
+   const fields=[['Biên nhận',r.receipt_id?'Có mã giao dịch':'Cần kiểm tra'],['Tổng tiền',r.matches_total&&r.vnd?'Khớp VND':'Cần kiểm tra'],['Thời điểm',r.matches_time?'Khớp đơn':'Cần kiểm tra'],['Liên kết khách',r.has_customer?'Có mã khách':'Thiếu mã khách']];
+   out.innerHTML=`<b>Đơn ${esc(d.order)} · ${d.status==='matched'?'Khớp giao dịch QR':'Cần kiểm tra thêm'}</b><div class="stats">${fields.map(row=>stat(...row)).join('')}</div><p>Đây là đối chiếu đơn bán hàng. Cọc đấu giá chỉ được ghi nhận cho đúng mã phiên và người tham gia.</p>`
+  }catch(e){out.textContent='Chưa đọc được biên nhận từ Sapo. Hãy thử lại sau.';throw e}
+ }
  function paymentList(){
   const wins=data.items.filter(i=>i.status==='won');
   const due=wins.filter(i=>!i.paid).reduce((total,i)=>total+i.due,0);
   const lot=i=>btn('detail',i.title,'link',i.id);
   $('#pane').innerHTML=`<div class="stack"><section class="panel">${wins.length?`<div class="bar between pad"><h2>Thanh toán sau đấu giá</h2><b>Chờ thu ${cash(due)}</b></div>${grid(['Phiên','Người thắng','Giá thắng','Sau trừ cọc','Trạng thái'],wins.map(i=>[lot(i),who(i.leader),cash(i.price),cash(i.due),badge(i.paid?'paid':'unpaid')]))}`:noItems('Chưa có phiên thắng','Khi chốt phiên, hệ thống sẽ trừ 20.000₫ tiền cọc vào giá thắng.')}</section>
    ${data.review.length?`<section class="panel"><h2 class="pad">Giao dịch cần đối soát</h2>${grid(['Phiên','Khách hàng','Đơn Sapo','Mã đối soát','Số tiền'],data.review.map(o=>[btn('detail',o.lot,'link',o.lot),who(o.cid),esc(o.oid||'—'),esc(o.code),cash(o.amount)]))}<p class="pad">Kiểm tra đơn và chứng từ trong Sapo. Hệ thống chưa tự ghi nhận các khoản này.</p></section>`:''}</div>`
+  $('#pane .stack').insertAdjacentHTML('afterbegin',qrPanel())
  }
  function withdrawals(){
   function options(w){
@@ -304,6 +325,7 @@ export async function mount(host,ticket){
  async function doAction(action,id){
   if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;
   switch(action){
+   case 'qrCheck':return checkQR();
    case 'add':return editor();
    case 'edit':return editor(current.item);
    case 'list':case 'refresh':
