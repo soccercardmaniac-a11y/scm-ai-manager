@@ -291,14 +291,16 @@ async def health(request):
     return JSONResponse({'status':'ok'})
 
 def check_auction_support():
-    """Read-only evidence plus an expiring repository-approved release. No visitor-triggered calls."""
-    if not KEY or not SECRET:
-        return
-    from auction_support import probe
-    from auction_release import release
-    with httpx.Client(auth=(KEY,SECRET), timeout=16, follow_redirects=False, trust_env=False) as client:
-        probe(client, api, get_asset, digest, theme_info.setdefault('auction',{}))
-        release(client, api, get_asset, digest, theme_info.setdefault('auction_release',{}))
+    """Guest readback only. No order access or writes by the auction module."""
+    from auction_release import check_page
+    report=theme_info.setdefault('auction_release',{'state':'checking','mode':'practice_only','money':False,'tag':'audit1'})
+    try:
+        code,rendered,guest,navigation,_=check_page('verify')
+        ok=code==200 and rendered and guest and navigation
+        report.update(state='live_verified' if ok else 'review',public_http=code,
+                      rendered=rendered,guest_verified=guest,nav_visible=navigation)
+    except Exception:
+        report.update(state='unavailable')
 
 if __name__=='__main__':
     Thread(target=startup, daemon=True).start()
