@@ -584,7 +584,7 @@ export async function mount(host,ticket){
    case 'zoom':$('.mainphoto').src=photos[+id].src;return;
    case 'customer':{
     const c=await api('customer',{customer:id},true);
-    return ask('Khách #'+id,[c.last_name+' '+c.first_name,c.verifiedPhone?'SĐT đấu giá đã xác thực · '+c.verifiedPhone:(c.phone||'Chưa có số điện thoại'),c.email||'Chưa có email'].join('\n'),'Đóng')
+    return ask('Khách #'+id,[c.last_name+' '+c.first_name,c.verifiedPhone?'SĐT đấu giá đã xác thực · '+c.verifiedPhone:(c.phone||'Chưa có số điện thoại'),c.emailSource==='auction'?'Email đấu giá · '+c.email:(c.email||'Chưa có email')].join('\n'),'Đóng')
    }
    case 'approved':case 'sent':case 'rejected':return withdraw(action,id);
    default:return move(action,id)

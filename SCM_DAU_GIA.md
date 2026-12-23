@@ -29,7 +29,7 @@ Quy tắc chặn đăng ký áp dụng cho biểu mẫu của giao diện Sapo n
 
 ## Xác thực trước khi trả giá trong thời gian chờ kết nối eOTP
 
-1. Khách đăng nhập bằng tài khoản Sapo rồi mở [Xác minh số điện thoại](https://scmhobbystore.com/dau-gia?xac-minh=1). Khách nhập số di động Việt Nam của mình, bắt đầu bằng 0 hoặc +84. Yêu cầu chờ cấp mã có hiệu lực 24 giờ.
+1. Trước khi đặt giá, khách cần có email hợp lệ và số điện thoại đã xác minh, áp dụng với mọi cách đăng nhập. Mở [Thông tin đấu giá](https://scmhobbystore.com/dau-gia?xac-minh=1). Nếu tài khoản Sapo thiếu email, khách bổ sung email liên hệ tại đây. Email này chỉ dùng cho đấu giá và không thay đổi thông tin đăng nhập Sapo. Khách nhập số di động Việt Nam của mình, bắt đầu bằng 0 hoặc +84. Yêu cầu chờ cấp mã có hiệu lực 24 giờ.
 2. Chủ cửa hàng mở [Xác thực SĐT](https://scmhobbystore.com/dau-gia?quan-tri=1&muc=xac-minh). Danh sách cập nhật mỗi 20 giây khi mở mục này. Chọn **Cấp mã** khi có thể gọi hoặc nhắn SMS ngay. Mã chỉ hiển thị một lần. Cửa hàng tự liên hệ đúng số hiện cùng mã. Không cung cấp mã qua email, tin nhắn mạng xã hội hay cuộc gọi đến.
 3. Khách nhập đủ 6 chữ số trên chính tài khoản đã yêu cầu trong vòng 5 phút từ lúc cấp mã. Sau 5 lần nhập sai hoặc khi hết hạn, khách cần gửi yêu cầu mới. Mỗi số chỉ liên kết với một tài khoản đấu giá. Cho phép tối đa 6 yêu cầu trong 24 giờ, mỗi lần cách nhau ít nhất 60 giây.
 4. Máy chủ kiểm tra trạng thái xác thực khi nhận từng mức giá. Khi khách đã xác thực, chủ cửa hàng có thể xem số trong chi tiết khách ở phiên có người đó tham gia. SCM lưu số theo mã khách Sapo trong hệ thống đấu giá và giữ nguyên thông tin giao hàng bên Sapo. Khách có thể xem phiên, thanh toán món đã thắng và rút số dư cũ trong lúc chờ xác thực.
@@ -38,7 +38,7 @@ Quy tắc chặn đăng ký áp dụng cho biểu mẫu của giao diện Sapo n
 
 Khách dùng tài khoản mua hàng Sapo tại [Đấu giá](https://scmhobbystore.com/dau-gia). Không nạp ví, đặt cọc hoặc trừ tiền tự động. Mức tối đa chỉ hiển thị cho chính người đặt. Cùng mức tối đa thì ưu tiên người gửi thành công trước.
 
-Một người tham gia chỉ trả giá khởi điểm. Khi có cạnh tranh, hệ thống tính giá theo mức tối đa cao thứ hai của một người khác cộng một bước, giới hạn ở mức tối đa của người thắng. Người đang dẫn đầu có thể tăng trần riêng mà không đẩy giá công khai. Xem **Bảng bước giá** trên website để tra các mức bằng đồng Việt Nam. Máy chủ quyết định thời điểm nhận giá. Đóng phiên đúng giờ, không tự gia hạn.
+Khi chỉ có một người tham gia, giá chốt bằng giá khởi điểm. Với phiên khởi điểm 0đ, giá chốt khi có một người trả giá là 1.000đ, bằng bước giá đầu tiên. Khi có cạnh tranh, hệ thống tính giá theo mức tối đa cao thứ hai của một người khác cộng một bước, giới hạn ở mức tối đa của người thắng. Người đang dẫn đầu có thể tăng trần riêng mà không đẩy giá công khai. Xem **Bảng bước giá** trên website để tra các mức bằng đồng Việt Nam. Máy chủ quyết định thời điểm nhận giá. Đóng phiên đúng giờ, không tự gia hạn.
 
 ## Thanh toán và giữ hàng
 

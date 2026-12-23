@@ -295,7 +295,7 @@ async def health(request):
 
 import scm_identity,scm_portal,scm_ledger,scm_hold,scm_desk,logging
 logging.getLogger("httpx").setLevel(logging.WARNING)
-auction_status=theme_info['auction_release']={'tag':'scm-bid-41','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+auction_status=theme_info['auction_release']={'tag':'scm-bid-43','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
 import scm_sms_preflight
 # Free sandbox verification for a newly configured project, never a live OTP.
 if os.getenv('SCM_EOTP_ENABLED')!='1':
@@ -308,6 +308,11 @@ scm_desk.install(mcp,SECRET,auction_engine,auction_status)
 def check_auction_support():
     scm_portal.start(KEY,SECRET,api,get_asset,auction_status)
     if auction_status['state']=='live_verified':
+        try:
+            import scm_listing_revision
+            auction_status['listing_copy']=scm_listing_revision.publish(auction_engine)
+        except Exception as exc:
+            auction_status['listing_copy']=type(exc).__name__
         with httpx.Client(auth=(KEY,SECRET),timeout=22,follow_redirects=False,trust_env=False) as c:
             scm_hold.run(c,api,listing,auction_status)
             from scm_store_actions import run

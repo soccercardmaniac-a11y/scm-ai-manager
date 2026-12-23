@@ -149,7 +149,7 @@ def install(mcp,key,secret,info,engine):
             from scm_signup import action as signup
             require(engine and engine.ready() and getattr(engine.db,'bid_mode',False),'sms_unavailable',503)
             return signup(engine.db,secret,data)
-        require(type(action) is str and action in ('phoneRequest','phoneConfirm','offer','winCheckout','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
+        require(type(action) is str and action in ('emailSave','phoneRequest','phoneConfirm','offer','winCheckout','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
             return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))
@@ -158,8 +158,13 @@ def install(mcp,key,secret,info,engine):
         if action not in ('view','open'):throttle('change:'+cid,15)
         info['signed_member_verified']=True
         manager=is_manager(secret,cid)
-        require(not manager or action not in ('bid','offer','winCheckout'),'owner_bid',403)
+        require(not manager or action not in ('emailSave','bid','offer','winCheckout'),'owner_bid',403)
         if engine and engine.ready():
+            email=None
+            if action=='emailSave':
+                require(getattr(engine.db,'bid_mode',False),'offline')
+                from scm_contact import save
+                return save(engine,cid,data.get('email'))
             if getattr(engine.db,'bid_mode',False):
                 from scm_signup import action as auto_phone, claim
                 import scm_sms
@@ -171,6 +176,9 @@ def install(mcp,key,secret,info,engine):
                     if scm_sms.ready():return auto_phone(engine.db,secret,data,cid)
                     return member(engine.db,secret,cid,data)
                 require(action in ('view','withdraw','revoke','offer','winCheckout'),'offline')
+                if not manager and action in ('view','withdraw','revoke'):
+                    from scm_contact import status
+                    email=status(engine,cid)
             if action=='directQR' and data.get('preview') is True:
                 require(manager,'forbidden',403)
                 from scm_checkout import inspect_expired
@@ -191,6 +199,7 @@ def install(mcp,key,secret,info,engine):
                            AND (oid IS NOT NULL OR lot=?)""",data['code'],cid,PRIVATE),'offline')
             result=engine.handle(cid,data)
             result['manager']=manager
+            if email is not None:result['email']=email
             if manager:result.pop('phone',None)
             if action=='view' and data.get('desk') is True and not os.environ.get('SCM_AUCTION_OWNER_REF'):
                 result['accountRef']=account_ref(secret,cid)

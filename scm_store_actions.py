@@ -57,8 +57,11 @@ update();
 
 WINS=TOPUP.replace('scm-topup','scm-wins').replace('/dau-gia?nap-vi=1','/cart#scm-wins').replace('Nạp tiền vào ví SCM','Giỏ thắng đấu giá')
 WINS_STYLE=TOPUP_STYLE.replace('scm-topup','scm-wins').replace('scm-account-topup','scm-account-wins')
-PHONE="""{% if customer %}<li class="scm-phone-row"><a href="/dau-gia?xac-minh=1">Xác thực số điện thoại đấu giá</a></li>{% endif %}
+OLD_PHONE="""{% if customer %}<li class="scm-phone-row"><a href="/dau-gia?xac-minh=1">Xác thực số điện thoại đấu giá</a></li>{% endif %}
                     """
+
+
+PHONE=OLD_PHONE.replace('Xác thực số điện thoại đấu giá','Email và số điện thoại đấu giá')
 
 
 def cart_block():
@@ -83,7 +86,7 @@ def original(key,text):
         return body
     if key==ACCOUNT:
         current=text.replace('\r\n','\n').rstrip('\r\n')
-        for row,style in ((PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(TOPUP+LOGOUT,ACCOUNT_STYLE+TOPUP_STYLE),(LOGOUT,ACCOUNT_STYLE)):
+        for row,style in ((PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(OLD_PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(TOPUP+LOGOUT,ACCOUNT_STYLE+TOPUP_STYLE),(LOGOUT,ACCOUNT_STYLE)):
             if current.endswith(style) and current.count(row+'</ul>')==1:
                 return current[:-len(style)].replace(row+'</ul>','</ul>',1)
     return text

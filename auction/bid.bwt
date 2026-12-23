@@ -21,7 +21,7 @@
 <div class="sl-layout">
 <section class="sl-feed" aria-label="Danh sách phiên">
 <div id="sl-alerts"></div>
-<section id="sl-phone" class="sl-panel" aria-label="Xác minh số điện thoại" hidden></section>
+<section id="sl-phone" class="sl-panel" aria-label="Thông tin liên hệ đấu giá" hidden></section>
 <div class="sl-head sl-bar">
 <div id="sl-filters" role="group" aria-label="Lọc phiên"></div>
 <button id="sl-refresh" type="button" class="sl-link" aria-label="Cập nhật phiên"><svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg> <span>Cập nhật</span></button>
@@ -34,7 +34,7 @@
 <section class="sl-panel sl-rules">
 <h2>Cách tham gia</h2>
 <ol>
-<li><strong>Đăng nhập SCM</strong><p>Dùng tài khoản mua hàng của bạn và xác minh số điện thoại trước khi đặt giá. Không cần đặt cọc.</p></li>
+<li><strong>Hoàn tất thông tin liên hệ</strong><p>Dù đăng nhập bằng cách nào, bạn cần có email liên hệ và xác minh số điện thoại trước khi đặt giá. Không cần đặt cọc.</p></li>
 <li><strong>Đặt giá tối đa</strong><p>SCM thay bạn tăng giá vừa đủ để dẫn đầu, trong giới hạn bạn chọn. Nếu hai mức tối đa bằng nhau, người đặt trước dẫn đầu.</p>
 <button id="sl-steps" class="sl-link" type="button">Xem bảng bước giá <span aria-hidden="true">↗</span></button></li>
 <li><strong>Thanh toán trong 12 giờ</strong><p>Khi bạn thắng, món hàng tự vào giỏ. Bạn có 12 giờ từ lúc phiên chốt để thanh toán. Với các phiên đã chốt trước khi thay đổi, hạn trong giỏ vẫn giữ nguyên.</p></li>

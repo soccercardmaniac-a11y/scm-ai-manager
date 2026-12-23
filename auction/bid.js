@@ -8,6 +8,9 @@ const vnd=n=>Number(n).toLocaleString('vi-VN')+'₫';
 const when=t=>new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'medium'});
 
 const msg={
+ email_required:'Bổ sung email liên hệ trước khi đặt giá.',
+ email_invalid:'Nhập địa chỉ email hợp lệ, ví dụ ban@example.com.',
+ email_unavailable:'SCM chưa kiểm tra được email của bạn. Vui lòng thử lại.',
  phone_required:'Hãy xác minh số điện thoại trước khi đặt giá.',
  sms_unavailable:'Chưa kết nối được dịch vụ xác minh SMS. Hãy thử lại sau.',
  phone_invalid:'Nhập số di động Việt Nam bắt đầu bằng 0 hoặc +84.',
@@ -159,21 +162,23 @@ function priceGuide(){
   const label=(i?'Từ '+vnd(steps[i-1][0]):'')+(limit===Infinity?'':(i?' đến dưới ':'Dưới ')+vnd(limit));
   const row=rows.insertRow();row.append(make('td',label),make('td',vnd(amount)))
  });
- show('Bảng bước giá',p('Lượt đầu bắt đầu từ giá khởi điểm. Các lượt cạnh tranh tiếp theo cần đạt giá hiện tại cộng một bước.'),table,p('Bạn có thể nhập mức tối đa cao hơn bất kỳ, tính theo đồng. Nếu đang dẫn đầu, bạn có thể nâng mức tối đa mà giá công khai vẫn giữ nguyên.'))
+ show('Bảng bước giá',p('Lượt đầu tối thiểu bằng giá khởi điểm. Với phiên khởi điểm 0₫, lượt đầu từ 1.000₫. Các lượt cạnh tranh tiếp theo cần đạt giá hiện tại cộng một bước.'),table,p('Bạn có thể nhập mức tối đa cao hơn bất kỳ, tính theo đồng. Nếu đang dẫn đầu, bạn có thể nâng mức tối đa mà giá công khai vẫn giữ nguyên.'))
 }
 function link(text,href,cls='sl-btn'){const a=make('a',text,cls);a.href=href;return a}
 const verifyPath='/dau-gia?xac-minh=1';
 const verifyVisit=new URLSearchParams(location.search).get('xac-minh')==='1';
 const loginPath='/account/login?returnUrl='+(verifyVisit?encodeURIComponent(verifyPath):'/dau-gia');
 const login=label=>link(label,loginPath);
-const needsPhone=()=>phoneBlocked||!!state?.phone?.required&&state.phone.verified!==true;
+const needsPhone=()=>phoneBlocked||state?.phone?.verified!==true;
+const needsEmail=()=>state?.email?.present!==true;
+const needsProfile=()=>needsPhone()||needsEmail();
 const sale=i=>i.sale===true&&!i.practice;
 const active=i=>sale(i)&&i.status==='open'&&i.end>clock();
 const payable=i=>sale(i)&&i.winner&&i.status==='won'&&i.deadline>clock();
 const owned=i=>sale(i)&&i.winner;
 const watch=i=>sale(i)&&(i.myMax||i.winner);
 const opened=i=>active(i)&&i.proxy&&i.deposit===0&&!i.readOnly&&i.next>=1&&i.next<=cap;
-const allowed=i=>logged&&state?.verified&&state.live&&!state.manager&&!needsPhone()&&opened(i);
+const allowed=i=>logged&&state?.verified&&state.live&&!state.manager&&!needsProfile()&&opened(i);
 const timeValue=n=>String(n).padStart(2,'0');
 function timeLeft(t){
  const s=Math.max(0,t-clock()),d=Math.floor(s/86400);
@@ -205,7 +210,7 @@ function tick(){
 }
 function clearPersonal(){
  state=null;proof=null;last=0;renderKey='';readSequence++;
- phoneScreen='';phoneSignature='';
+ phoneScreen='';phoneSignature='';phoneBlocked=false;
  for(const id of ['manager','badge','legacy','wins','phone'])pick(id).hidden=true;
  for(const id of ['badge','legacy','wins','lots','alerts','body','phone'])pick(id).replaceChildren();
  modal.close()
@@ -214,23 +219,30 @@ function clearPersonal(){
 let verifyStart=verifyVisit,phoneScreen='',phoneSignature='',phoneBlocked=false;
 const phonePolling=()=>modal.open&&['queued','sent'].includes(phoneScreen);
 function phoneStage(){
- if(!state||state.manager||(!state.phone&&!phoneBlocked))return '';
- if(state.phone?.verified===true&&!phoneBlocked)return 'verified';
- if(!needsPhone())return '';
+ if(!logged||!state||state.manager)return '';
  const pending=state.phone?.pending;
+ // A short-lived code already issued to this member takes priority.
+ if(needsPhone()&&pending?.stage==='sent'&&pending.expires>clock())return 'sent';
+ if(needsEmail())return state.email?.source==='missing'?'email':'unavailable';
+ if(!state.phone)return 'unavailable';
+ if(!needsPhone())return 'verified';
  if(!pending)return 'request';
  if(!Number.isFinite(pending.expires)||pending.expires<=clock())return 'expired';
  return pending.stage==='sent'?'sent':'queued'
 }
 function phoneKey(){
  const phone=state?.phone,q=phone?.pending;
- return [phoneStage(),phone?.mode,phone?.masked,q?.id,q?.expires,q?.masked].join('|')
+ return [phoneStage(),phone?.mode,phone?.masked,phone?.verified,q?.id,q?.expires,q?.masked,state?.email?.present,state?.email?.masked].join('|')
 }
 function maskedPhone(){
  const phone=state.phone;
- const raw=phoneStage()==='verified'?phone?.masked:phone?.pending?.masked;
+ const raw=!needsPhone()?phone?.masked:phone?.pending?.masked;
  const tail=String(raw||'').match(/\d{3}$/);
  return tail?'•••'+tail[0]:''
+}
+function emailLabel(){
+ const mask=state.email?.masked;
+ return /^.\u2022{3}@.\u2022{3}\.[a-z0-9-]{2,63}$/i.test(mask)?'Email '+mask:'Email đã cập nhật'
 }
 function phonePanel(){
  const panel=pick('phone'),stage=phoneStage();
@@ -245,19 +257,27 @@ function phonePanel(){
  }
  if(!logged){
   if(!verifyVisit)return;
-  panel.hidden=false;panel.append(make('h2','Xác minh số điện thoại'),login('Đăng nhập để xác minh'));return
+  panel.hidden=false;panel.append(make('h2','Thông tin liên hệ đấu giá'),p('Bạn cần có email và xác minh số điện thoại trước khi đặt giá.'),login('Đăng nhập để xác minh'));return
  }
  if(!stage)return;
  panel.hidden=false;panel.classList.toggle('sl-verified',stage==='verified');
  const copy=make('div'),mask=maskedPhone();
+ if(stage==='unavailable'){
+  copy.append(make('h2','Kiểm tra thông tin liên hệ'),p(needsEmail()?msg.email_unavailable:msg.service));
+  panel.append(copy,button('Kiểm tra lại',()=>reload(true)));return
+ }
+ if(stage==='email'){
+  copy.append(make('h2','Bổ sung email liên hệ'),p(needsPhone()?'Bạn cần thêm email và xác minh số điện thoại trước khi đặt giá.':'Số điện thoại '+mask+' đã xác minh. Thêm email để đặt giá.'));
+  panel.append(copy,button('Thêm email',()=>openPhone()));return
+ }
  if(stage==='verified'){
-  copy.append(make('h2','Đã xác minh số điện thoại '+mask),p('Bạn có thể đặt giá. Để đổi số, hãy liên hệ SCM.'));
+  copy.append(make('h2','Đã đủ thông tin để đặt giá'),p(emailLabel()+' · Số điện thoại '+mask+' đã xác minh.'));
   panel.append(copy);return
  }
  const sms=state.phone?.mode==='sms';
  const title=stage==='sent'?'Nhập mã xác minh '+mask:stage==='queued'?'Đang chờ mã xác minh '+mask:'Xác minh số điện thoại';
  const text=stage==='queued'?(sms?'SCM đang gửi mã qua SMS.':'SCM đã nhận yêu cầu. Nhân viên sẽ nhắn tin hoặc gọi cho bạn.'):
-  stage==='sent'?'Mã có hiệu lực 5 phút từ lúc cấp.':stage==='expired'?msg.phone_expired:'Xác minh một lần trước khi đặt giá. Bạn vẫn có thể thanh toán các món đã thắng.';
+  stage==='sent'?'Mã có hiệu lực 5 phút từ lúc cấp.':stage==='expired'?msg.phone_expired:emailLabel()+'. Xác minh số điện thoại để đặt giá.';
  copy.append(make('h2',title),p(text));
  const action=stage==='sent'?'Nhập mã':stage==='queued'?'Xem yêu cầu':stage==='expired'?'Yêu cầu mã mới':'Xác minh ngay';
  panel.append(copy,button(action,()=>openPhone()))
@@ -266,20 +286,46 @@ function syncPhone(){
  if(!phoneScreen||!modal.open||busy)return;
  if(phoneStage()==='verified'||(phonePolling()&&phoneSignature!==phoneKey()))openPhone()
 }
+function emailForm(){
+ const form=make('form',undefined,'sl-phone-form'),input=make('input');
+ const label=make('label','Email liên hệ đấu giá'),save=make('button',needsPhone()?'Lưu và tiếp tục':'Lưu email','sl-btn');
+ input.id='sl-email';label.htmlFor=input.id;
+ input.type='email';input.inputMode='email';input.autocomplete='email';input.spellcheck=false;
+ input.required=true;input.maxLength=254;input.placeholder='ban@example.com';
+ input.setAttribute('aria-describedby','sl-email-help sl-error');
+ input.addEventListener('input',()=>{pick('error').textContent=''});
+ const help=make('p','SCM chỉ lưu địa chỉ này để liên hệ về các phiên đấu giá. Email đăng nhập của bạn vẫn giữ nguyên.','sl-consent');
+ help.id='sl-email-help';save.type='submit';form.noValidate=true;
+ form.append(label,input,help,save);
+ form.onsubmit=e=>{
+  e.preventDefault();
+  const email=input.value.trim();
+  if(!input.validity.valid||!/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email)){
+   pick('error').textContent=msg.email_invalid;input.focus();return
+  }
+  profileAction('emailSave',{email})
+ };
+ show('Bổ sung email',p(needsPhone()?'Thêm email, sau đó xác minh số điện thoại để đặt giá.':'Bạn đã xác minh số điện thoại. Thêm email để hoàn tất thông tin đấu giá.'),form);
+ input.focus({preventScroll:true})
+}
 function openPhone(edit=false){
  if(!logged||!state||state.manager||busy)return;
  const stage=phoneStage();
  if(!stage){modal.close();return}
  editing=null;
- phoneScreen=edit&&stage!=='verified'?'edit':stage;
+ phoneScreen=edit&&['queued','sent','expired'].includes(stage)?'edit':stage;
  phoneSignature=phoneKey();
  const q=state.phone?.pending,sms=state.phone?.mode==='sms',mask=maskedPhone();
  const secondary=(label,fn)=>button(label,fn,'sl-link sl-phone-action');
  const refresh=()=>secondary('Kiểm tra trạng thái',()=>reload(true));
  const change=()=>secondary('Sửa số điện thoại',()=>openPhone(true));
  const focus=el=>{el.focus({preventScroll:true});modal.scrollTop=0};
+ if(phoneScreen==='email'){emailForm();return}
+ if(phoneScreen==='unavailable'){
+  show('Kiểm tra thông tin liên hệ',p(needsEmail()?msg.email_unavailable:msg.service),button('Kiểm tra lại',()=>{modal.close();reload(true)}));return
+ }
  if(phoneScreen==='verified'){
-  show('Xác minh thành công',p('Số điện thoại '+mask+' đã được xác minh. Bạn có thể đặt giá ngay. Muốn thay đổi số, vui lòng liên hệ SCM.'),button('Quay lại đấu giá',()=>modal.close()));return
+  show('Thông tin đấu giá',p(emailLabel()),p('Số điện thoại '+mask+' đã xác minh. Bạn có thể đặt giá ngay. Nếu cần thay đổi thông tin, hãy liên hệ SCM.'),button('Quay lại đấu giá',()=>modal.close()));return
  }
  if(phoneScreen==='queued'){
   show('Đang chờ mã xác minh',make('h3','Số nhận mã '+mask),
@@ -311,11 +357,11 @@ function openPhone(edit=false){
    if(phoneStage()!=='sent'||phoneSignature!==phoneKey()){openPhone();return}
    const code=input.value.trim();
    if(!/^\d{6}$/.test(code)){pick('error').textContent='Nhập đủ 6 chữ số.';focus(input);return}
-   phoneAction('phoneConfirm',{id:q.id,code})
+   profileAction('phoneConfirm',{id:q.id,code})
   }else{
    const phone=input.value.trim().replace(/[\s().-]/g,'');
    if(!/^(?:0|\+84)[35789]\d{8}$/.test(phone)){pick('error').textContent=msg.phone_invalid;focus(input);return}
-   phoneAction('phoneRequest',{phone})
+   profileAction('phoneRequest',{phone})
   }
  };
  if(sent){
@@ -328,19 +374,22 @@ function openPhone(edit=false){
  }
  focus(input)
 }
-async function phoneAction(op,data){
- if(!modal.open||!phoneScreen||busy||!needsPhone()||state?.manager)return;
- const confirm=op==='phoneConfirm';
+async function profileAction(op,data){
+ const email=op==='emailSave',confirm=op==='phoneConfirm';
+ if(!modal.open||!phoneScreen||busy||!state||state.manager||(email?!needsEmail():!needsPhone()))return;
  busy=true;readSequence++;lastReload=Date.now();
  const controls=Array.from(modal.querySelectorAll('input,button'));
  controls.forEach(el=>el.disabled=true);
- pick('error').textContent=confirm?'Đang kiểm tra mã…':'Đang gửi yêu cầu…';
+ pick('error').textContent=email?'Đang lưu email…':confirm?'Đang kiểm tra mã…':'Đang gửi yêu cầu…';
  try{
   const reply=await ask(op,data,true);
-  if(!state||!reply.phone||!Number.isFinite(reply.now))throw Error('service');
-  paint({...state,now:reply.now,phone:reply.phone});
+  if(!state||!Number.isFinite(reply.now)||(email?reply.email?.present!==true:!reply.phone))throw Error('service');
+  paint({...state,now:reply.now,...(email?{email:reply.email}:{phone:reply.phone})});
   busy=false;
-  if(modal.open)openPhone()
+  if(modal.open){
+   openPhone();
+   if(confirm&&phoneScreen==='verified')pick('dialog-title').textContent='Xác minh thành công'
+  }
  }catch(e){
   if(e.message==='session'){problem(e);return}
   const code=pick('code');
@@ -445,7 +494,10 @@ function actions(i,box){
  if(!state.live||!opened(i)){box.append(p(i.next>cap?'Đã đạt mức giới hạn.':'Tạm dừng nhận giá.'));return}
  box.append(pair(i.leading?'Có thể nâng từ':'Đặt từ',vnd(i.next)));
  if(!logged){box.append(login('Đăng nhập để đặt giá'));return}
- if(needsPhone()){box.append(button('Xác minh để đặt giá',()=>openPhone()));return}
+ if(needsProfile()){
+  const stage=phoneStage();
+  box.append(button(stage==='email'?'Bổ sung email để đặt giá':stage==='unavailable'?'Kiểm tra thông tin':'Xác minh để đặt giá',()=>openPhone()));return
+ }
  if(allowed(i))box.append(button(i.leading?'Nâng giá tối đa':'Đặt giá tối đa',()=>bid(i)))
 }
 function lot(i){
@@ -458,7 +510,11 @@ function lot(i){
  if(i.status==='upcoming'&&i.start>clock())head.append(countdown('Mở sau',i.start));
  else if(i.status==='open'&&i.end>clock())head.append(countdown('Còn',i.end));
  info.append(head,make('h2',labelOf(i)));
- if(i.description){const desc=p(i.description);desc.className='sl-description';info.append(desc)}
+ if(i.description){
+  const desc=make('div',undefined,'sl-description');
+  for(const paragraph of i.description.trim().split(/\r?\n(?:[ \t]*\r?\n)+/))desc.append(p(paragraph));
+  info.append(desc)
+ }
  const price=make('div',undefined,'sl-price');
  price.append(p(!i.bids?'Giá khởi điểm':i.status==='open'?'Giá hiện tại':'Giá chốt'),make('strong',vnd(i.price??i.opening)));
  const stats=make('div',undefined,'sl-stats');
@@ -564,7 +620,7 @@ function paint(data){
  state=data;
  if(state.phone?.verified===true)phoneBlocked=false;
  render();tick();syncPhone();
- if(verifyStart&&state.phone&&!state.manager&&logged&&!modal.open){
+ if(verifyStart&&phoneStage()&&!modal.open){
   verifyStart=false;openPhone()
  }
 }
@@ -583,7 +639,7 @@ function problem(e){
 }
 async function submit(op,data){
  if(busy)return;
- if(op==='offer'&&needsPhone()){openPhone();return}
+ if(op==='offer'&&needsProfile()){openPhone();return}
  busy=true;readSequence++;
  const intent=JSON.stringify({op,...data});
  const lock=()=>{for(const b of modal.querySelectorAll('button,input'))b.disabled=busy};
@@ -598,8 +654,10 @@ async function submit(op,data){
    message(result,!!i?.leading)
   }else message(op==='revoke'?'Đã hủy yêu cầu rút.':'Đã gửi yêu cầu rút.',true)
  }catch(e){
-  if(op==='offer'&&e.message==='phone_required'){
-   phoneBlocked=true;editing=null;operation=null;
+  if(op==='offer'&&['phone_required','email_required','email_unavailable'].includes(e.message)){
+   if(e.message==='phone_required')phoneBlocked=true;
+   else state.email={present:false,source:e.message==='email_required'?'missing':'unavailable'};
+   editing=null;operation=null;
    render();
    try{paint(await ask('view',{},true))}
    catch(failure){if(failure.message==='session'){problem(failure);return}}

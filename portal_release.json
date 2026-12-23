@@ -1,8 +1,16 @@
 {
-  "previous": "e4f32e5526613b860d92a7e737bc3fe2a4632d8b0a2316fa17d539e62fdd37b5",
-  "next": "d814e237b481677ccf9f4f46bca0ed4d9d8b2aa322098db8ac3bf310a316c2ec",
-  "expires": 1798004816,
-  "account_until": 1798004816,
+  "previous": "d814e237b481677ccf9f4f46bca0ed4d9d8b2aa322098db8ac3bf310a316c2ec",
+  "next": "44ba243996acf32bf203c2e4d4570f605adffd5c787a383cc35f7545f61b3650",
+  "expires": 1798020927,
+  "account_until": 1798020927,
   "store_until": 1798004816,
-  "auction_cart": true
+  "auction_cart": true,
+  "listing": {
+    "lot": "SCM-86B46D8C34A0",
+    "title": "1 Box DAKA FC Barcelona Final Whistle 2025–26",
+    "opening": 0,
+    "end": 1798034400,
+    "before": "Đấu giá 01 hộp thẻ bóng đá DAKA FC Barcelona Final Whistle mùa 2025–26. Khởi điểm 0đ, lượt đầu từ 1.000đ. Chốt lúc 21h ngày 23/12/2026 (giờ Việt Nam). Người thắng có 12 giờ để thanh toán và chọn giao hàng hoặc Keep Stack miễn phí tại SCM.",
+    "after": "Từ Lionel Messi đến Lamine Yamal, Final Whistle 2025–26 quy tụ nhiều thế hệ cầu thủ Barça. Bộ sưu tập có các mẫu thẻ chữ ký đơn, chữ ký đôi và thẻ gắn mảnh áo.\n\nPhiên đấu giá gồm 1 hộp. Thẻ trong hộp được phân bổ ngẫu nhiên, không bảo đảm có cầu thủ hay mẫu thẻ cụ thể."
+  }
 }

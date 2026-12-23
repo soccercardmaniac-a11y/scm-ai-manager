@@ -36,6 +36,9 @@ class Fake:
         return SimpleNamespace(raise_for_status=lambda:None)
     def _find_orders(self,c,n,page,fields):return deepcopy(self.orders)
     def read(self,c,path,**params):
+        if path.startswith('customers/') and path.endswith('.json'):
+            cid=path.split('/')[1].split('.')[0]
+            return dict(customer=dict(id=cid,email='bidder'+cid+'@example.net'))
         if path=='orders.json':return dict(orders=deepcopy(self.orders))
         if path=='products/10.json':return dict(product=deepcopy(self.p))
         if path=='orders/501.json':return dict(order=deepcopy(self.orders[0]))

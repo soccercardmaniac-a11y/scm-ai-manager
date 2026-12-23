@@ -35,6 +35,13 @@ class AccountAction(TestCase):
         self.assertEqual(new.count('href="/dau-gia?xac-minh=1"'),1)
         self.assertEqual(shop.sale_updated(shop.ACCOUNT,new),new)
 
+    def test_contact_link_upgrades_phone_only_label(self):
+        previous=BASE.replace('</ul>',shop.OLD_PHONE+shop.WINS+shop.LOGOUT+'</ul>')+shop.ACCOUNT_STYLE+shop.WINS_STYLE
+        new=shop.sale_updated(shop.ACCOUNT,previous)
+        self.assertEqual(new,previous.replace(shop.OLD_PHONE,shop.PHONE))
+        self.assertEqual(new.count('Email và số điện thoại đấu giá'),1)
+        self.assertEqual(shop.sale_updated(shop.ACCOUNT,new),new)
+
     def publish(self,deadline=1200,*,edit=False,save=True):
         def api(c,method,path):
             if edit:self.files[shop.ACCOUNT]+='<!-- concurrent change -->'

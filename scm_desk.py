@@ -358,8 +358,8 @@ def customer(engine,data):
     result={k:obj.get(k) or '' for k in ('first_name','last_name','email','phone')}
     if getattr(engine.db,'bid_mode',False):
         with engine.db.tx() as tx:
-            row=tx.one('SELECT phone FROM scma_phone WHERE cid=?',cid)
-            if row:result['verifiedPhone']=row['phone']
+            import scm_contact
+            scm_contact.owner_contact(tx,cid,result)
     return result
 
 
