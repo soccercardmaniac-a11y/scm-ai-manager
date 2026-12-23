@@ -1,0 +1,234 @@
+"""One-piece, no-deposit auctions for authenticated Sapo customers.
+
+Caller owns a serialized Ledger transaction (including role/identity checks).
+Only the sale's public price can enter the winner's private cart. No payment,
+withdrawal or inventory change is triggered by a bid, settlement or expiry.
+"""
+import json
+import re
+
+from scm_identity import require
+
+
+DAY = 86400
+LIMIT = 10_000_000_000
+# Exclusive upper boundaries in VND. These are local price bands, not FX rates.
+BANDS = (
+    (20_000, 1_000),
+    (100_000, 5_000),
+    (500_000, 10_000),
+    (2_000_000, 20_000),
+    (5_000_000, 50_000),
+    (10_000_000, 100_000),
+    (20_000_000, 200_000),
+    (50_000_000, 500_000),
+    (100_000_000, 1_000_000),
+)
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS scma_sale(
+    lot TEXT PRIMARY KEY REFERENCES scma_item(id),
+    start BIGINT NOT NULL,
+    stop BIGINT NOT NULL CHECK(stop>start),
+    opening BIGINT NOT NULL CHECK(opening>=1),
+    status TEXT NOT NULL CHECK(status IN ('open','won','empty','expired','paid','cancelled')),
+    leader TEXT,
+    price BIGINT NOT NULL CHECK(price>=opening),
+    bids BIGINT NOT NULL DEFAULT 0 CHECK(bids>=0),
+    deadline BIGINT,
+    CHECK((leader IS NULL AND bids=0) OR (leader IS NOT NULL AND bids>0)),
+    CHECK((status IN ('open','empty','cancelled') AND deadline IS NULL) OR
+          (status IN ('won','expired','paid') AND leader IS NOT NULL
+           AND deadline IS NOT NULL AND deadline=stop+86400))
+);
+CREATE INDEX IF NOT EXISTS scma_sale_close ON scma_sale(status,stop);
+CREATE INDEX IF NOT EXISTS scma_sale_expiry ON scma_sale(status,deadline);
+CREATE INDEX IF NOT EXISTS scma_sale_owner ON scma_sale(leader,status);
+CREATE TABLE IF NOT EXISTS scma_sale_offer(
+    lot TEXT NOT NULL REFERENCES scma_sale(lot),
+    seq BIGINT NOT NULL,
+    cid TEXT NOT NULL,
+    ceiling BIGINT NOT NULL CHECK(ceiling>0),
+    at BIGINT NOT NULL,
+    opid TEXT NOT NULL,
+    version BIGINT NOT NULL,
+    PRIMARY KEY(lot,seq),
+    UNIQUE(cid,opid)
+);
+CREATE INDEX IF NOT EXISTS scma_sale_rank ON scma_sale_offer(lot,ceiling DESC,seq);
+CREATE INDEX IF NOT EXISTS scma_sale_member ON scma_sale_offer(lot,cid,ceiling DESC);
+CREATE TABLE IF NOT EXISTS scma_sale_bid(
+    lot TEXT NOT NULL REFERENCES scma_sale(lot),
+    n BIGINT NOT NULL,
+    cid TEXT NOT NULL,
+    price BIGINT NOT NULL CHECK(price>0),
+    at BIGINT NOT NULL,
+    PRIMARY KEY(lot,n)
+);
+"""
+
+
+def increment(price):
+    for upper, step in BANDS:
+        if price < upper:
+            return step
+    return 2_000_000
+
+
+def publish(tx, item, t):
+    """Publish a saved draft. The caller flips its phase in this transaction."""
+    key = item['id']
+    require(isinstance(key, str) and re.fullmatch(r'[A-Za-z0-9_-]{3,48}', key), 'invalid')
+    row = tx.one('SELECT * FROM scma_item WHERE id=?', key)
+    require(row and row['phase'] in ('draft', 'preview'), 'locked')
+    require(all(item.get(k) == row[k] for k in ('opening', 'start', 'stop')), 'changed')
+    start, stop, opening = row['start'], row['stop'], row['opening']
+    require(type(start) is int and type(stop) is int and t <= start < stop <= 10**10, 'time')
+    require(type(opening) is int and 1 <= opening <= LIMIT, 'minimum')
+    photos = json.loads(row['photos'])
+    require(isinstance(photos, list) and 1 <= len(photos) <= 4 and
+            all(isinstance(p, str) and re.fullmatch('[a-f0-9]{64}', p) for p in photos), 'photo_required')
+    require(not tx.one('SELECT lot FROM scma_sale WHERE lot=?', key), 'duplicate')
+    tx.do("""INSERT INTO scma_sale(lot,start,stop,opening,status,price)
+             VALUES(?,?,?,?,'open',?)""", key, start, stop, opening, opening)
+    return key
+
+
+def advance(tx, t):
+    # A restart must never extend the payment window. Even a sweep delayed by
+    # more than a day finalizes the lot and immediately expires its unpaid win.
+    tx.do("""UPDATE scma_sale SET
+             status=CASE WHEN leader IS NULL THEN 'empty' ELSE 'won' END,
+             deadline=CASE WHEN leader IS NULL THEN NULL ELSE stop+86400 END
+             WHERE status='open' AND stop<=?""", t)
+    tx.do("UPDATE scma_sale SET status='expired' WHERE status='won' AND deadline<=?", t)
+
+
+def _people(tx, key):
+    return tx.one('SELECT COUNT(DISTINCT cid) AS n FROM scma_sale_offer WHERE lot=?', key)['n']
+
+
+def cancel(tx, id, bids, participants, t):
+    """Cancel only the still-open revision reviewed by the shop owner."""
+    require(type(id) is str and type(bids) is int and type(participants) is int, 'invalid')
+    require(_people(tx, id) == participants, 'changed')
+    require(tx.do("""UPDATE scma_sale SET status='cancelled'
+                     WHERE lot=? AND status='open' AND stop>? AND bids=?""",
+                  id, t, bids).rowcount == 1, 'changed')
+    return id
+
+
+def _own(tx, lot, cid):
+    if not cid or not lot['bids']:
+        return None
+    row = tx.one("""SELECT ceiling FROM scma_sale_offer WHERE lot=? AND cid=?
+                    ORDER BY ceiling DESC LIMIT 1""", lot['lot'], cid)
+    return row['ceiling'] if row else None
+
+
+def _floor(lot, cid, mine):
+    if not lot['bids']:
+        return lot['opening']
+    if cid and cid == lot['leader']:
+        # Raising your private ceiling by even one dong is allowed, and never
+        # changes the amount owed unless another human places a competing bid.
+        return mine + 1
+    return lot['price'] + increment(lot['price'])
+
+
+def place(tx, cid, request, t):
+    """Commit one authenticated maximum, or replay the same accepted operation."""
+    require(type(cid) is str and re.fullmatch('[1-9][0-9]{0,18}', cid), 'session', 401)
+    require(isinstance(request, dict), 'invalid')
+    key, opid = request.get('lot'), request.get('key')
+    price, version = request.get('price'), request.get('version')
+    require(type(key) is str and re.fullmatch('[A-Za-z0-9_-]{3,48}', key), 'invalid')
+    require(type(opid) is str and re.fullmatch(
+        r'[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}', opid), 'invalid')
+    opid = opid.lower()
+    require(type(version) is int and type(price) is int and 0 < price <= LIMIT, 'price')
+    old = tx.one('SELECT lot,ceiling,version FROM scma_sale_offer WHERE cid=? AND opid=?', cid, opid)
+    if old:
+        require((old['lot'], old['ceiling'], old['version']) == (key, price, version), 'duplicate')
+        return
+    lot = tx.one("""SELECT s.* FROM scma_sale s JOIN scma_item i ON s.lot=i.id
+                    WHERE s.lot=? AND i.phase='listed' AND s.status='open' AND s.start<=? AND s.stop>?""",
+                 key, t, t)
+    require(lot, 'closed')
+    mine = _own(tx, lot, cid)
+    require(version == lot['bids'] and price >= _floor(lot, cid, mine)
+            and (mine is None or price > mine), 'price')
+    seq = tx.one('SELECT COALESCE(MAX(seq),0)+1 AS n FROM scma_sale_offer WHERE lot=?', key)['n']
+    tx.do("""INSERT INTO scma_sale_offer(lot,seq,cid,ceiling,at,opid,version)
+             VALUES(?,?,?,?,?,?,?)""", key, seq, cid, price, t, opid, version)
+    if lot['leader'] == cid:
+        return
+    # Break ties by acceptance sequence, including two offers in the same second.
+    # The runner-up must be a different person, not a winner's earlier maximum.
+    first = tx.one("""SELECT cid,ceiling FROM scma_sale_offer WHERE lot=?
+                      ORDER BY ceiling DESC,seq LIMIT 1""", key)
+    second = tx.one("""SELECT ceiling FROM scma_sale_offer WHERE lot=? AND cid<>?
+                       ORDER BY ceiling DESC,seq LIMIT 1""", key, first['cid'])
+    standing = lot['opening']
+    if second:
+        other = second['ceiling']
+        standing = min(first['ceiling'], other + increment(other))
+    require(lot['price'] <= standing <= first['ceiling'], 'price')
+    tx.do("""INSERT INTO scma_sale_bid(lot,n,cid,price,at) VALUES(?,?,?,?,?)""",
+          key, lot['bids'] + 1, first['cid'], standing, t)
+    require(tx.do("""UPDATE scma_sale SET leader=?,price=?,bids=bids+1
+                     WHERE lot=? AND status='open' AND bids=? AND stop>?""",
+                  first['cid'], standing, key, version, t).rowcount == 1, 'price')
+
+
+def _status(row, t):
+    return 'upcoming' if row['status'] == 'open' and row['start'] > t else row['status']
+
+
+def public(tx, cid, t):
+    """Sale cards and the authenticated winner's cart. No customer identifiers."""
+    from scm_desk import photo_url
+    advance(tx, t)
+    rows = tx.rows("""SELECT s.*,i.title,i.photos FROM scma_sale s JOIN scma_item i ON i.id=s.lot
+                    WHERE i.phase='listed' AND s.status<>'cancelled'
+                      AND (s.status='open' OR s.stop>? OR s.leader=?)
+                    ORDER BY s.start DESC, s.lot""", t - DAY, cid)
+    result = []
+    for row in rows:
+        key = row['lot']
+        mine = _own(tx, row, cid)
+        status = _status(row, t)
+        winner = bool(cid and row['leader'] == cid and status in ('won', 'paid', 'expired'))
+        recent = tx.rows('SELECT cid,price,at FROM scma_sale_bid WHERE lot=? ORDER BY n DESC LIMIT 8', key)
+        item = dict(id=key, title=row['title'], image=photo_url(key, json.loads(row['photos'])[0]),
+                    start=row['start'], end=row['stop'], price=row['price'], opening=row['opening'],
+                    step=increment(row['price']), bids=row['bids'], deposit=0, sale=True, proxy=True,
+                    status='won' if not winner and status in ('paid', 'expired') else status,
+                    next=_floor(row, cid, mine), participants=_people(tx, key),
+                    recentBids=[dict(price=b['price'], at=b['at'], mine=b['cid'] == cid) for b in recent])
+        if cid:
+            item.update(leading=row['leader'] == cid, myMax=mine)
+        if winner:
+            item.update(winner=True, deadline=row['deadline'], due=row['price'], paid=status == 'paid')
+        result.append(item)
+    return result
+
+
+def admin(tx, t):
+    """Private management summary. The owner's view never exposes secret maxima."""
+    advance(tx, t)
+    rows = tx.rows("""SELECT s.*,COALESCE(tot.n,0) AS participants FROM scma_sale s
+                      LEFT JOIN (SELECT lot,COUNT(DISTINCT cid) AS n FROM scma_sale_offer GROUP BY lot)
+                      tot ON tot.lot=s.lot""")
+    result = {}
+    for row in rows:
+        status = _status(row, t)
+        row.update(status=status, sale=True, deposit=0, proxy=True, step=increment(row['price']),
+                   due=row['price'] if status in ('won', 'paid', 'expired') else None,
+                   paid=status == 'paid')
+        result[row['lot']] = row
+    return result
+
+
+def history(tx, id):
+    """Public standing prices with leader IDs, for authenticated shop staff only."""
+    return tx.rows('SELECT n,cid,price,at FROM scma_sale_bid WHERE lot=? ORDER BY n DESC', id)

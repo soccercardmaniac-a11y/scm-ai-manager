@@ -1,0 +1,34 @@
+#scm-wins{box-sizing:border-box;max-width:1160px;margin:20px auto;padding:18px 22px;background:#fff;color:#112842;border:1px solid #d8e3ed;border-radius:16px;font:15px/1.5 system-ui,sans-serif;overflow-wrap:anywhere;clear:both;text-align:left}
+#scm-wins *{box-sizing:border-box}
+#scm-wins h2,#scm-wins h3{font-family:inherit;color:inherit;letter-spacing:normal;text-transform:none}
+#scm-wins h2{font-weight:750;font-size:21px;line-height:1.35;margin:0 0 8px}
+#scm-wins h3{font-weight:700;font-size:16px;line-height:1.4;margin:0}
+#scm-wins p{margin:3px 0;font:inherit;color:#496179}
+#scm-wins .sw-row{display:flex;flex-wrap:wrap;align-items:center;gap:12px 16px;padding:16px 0;border-top:1px solid #e4ebf0}
+#scm-wins img{width:74px;height:74px;object-fit:contain;border-radius:10px;background:#f4f7fa}
+#scm-wins .sw-info{flex:1 1 210px;min-width:0}
+#scm-wins .sw-price{display:inline-block;font-size:18px;font-weight:700;margin-top:3px}
+#scm-wins .sw-status{display:grid;gap:8px;text-align:right;justify-items:end}
+#scm-wins time{font-size:15px;font-weight:700;font-variant-numeric:tabular-nums}
+#scm-wins .sw-help{padding:12px 14px;background:#f0f6ff;border-radius:10px;color:#304b6a}
+#scm-wins .sw-nav{display:flex;flex-wrap:wrap;justify-content:space-between;align-items:center;gap:4px 12px;margin-top:4px}
+#scm-wins .sw-link,#scm-wins .sw-pay{display:inline-flex;align-items:center;justify-content:center;cursor:pointer;min-height:44px;height:auto;padding:6px 0;background:none;border:0;color:#0056bd;font:inherit;font-weight:650;text-decoration:none;text-transform:none}
+#scm-wins .sw-link:hover{text-decoration:underline}
+#scm-wins .sw-pay{background:#075eca;color:white;padding:11px 18px;border-radius:10px;white-space:normal}
+#scm-wins .sw-pay:hover{background:#004ba5}
+#scm-wins button:disabled{opacity:.58;cursor:wait}
+#scm-wins :focus-visible{outline:3px solid #3892fd;outline-offset:3px}
+#scm-wins .sw-check{color:#935007}
+#scm-wins .sw-soon,#scm-wins .sw-notice:not(:empty){color:#ab2c23}
+#scm-wins .sw-notice:empty{display:none}
+#scm-wins .sw-end{color:#61728a}
+#scm-wins .sw-paid{color:#007057}
+#scm-wins summary{padding:12px 0;cursor:pointer;font-weight:650;color:#183650}
+@media(max-width:640px){
+ #scm-wins{margin:14px auto;padding:14px;font-size:14px}
+ #scm-wins h2{font-size:19px}
+ #scm-wins .sw-info{flex-basis:calc(100% - 80px)}
+ #scm-wins .sw-row{align-items:flex-start;gap:10px}
+ #scm-wins img{width:62px;height:62px}
+ #scm-wins .sw-status,#scm-wins .sw-pay{width:100%;justify-items:stretch;text-align:left}
+}

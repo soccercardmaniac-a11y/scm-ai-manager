@@ -145,7 +145,7 @@ def install(mcp,key,secret,info,engine):
     def handle(data):
         action=data.get('op')
         if action=='challenge':return challenge(time.time())
-        require(type(action) is str and action in ('view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
+        require(type(action) is str and action in ('offer','winCheckout','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
             return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))
@@ -154,8 +154,10 @@ def install(mcp,key,secret,info,engine):
         if action not in ('view','open'):throttle('change:'+cid,15)
         info['signed_member_verified']=True
         manager=is_manager(secret,cid)
-        require(not manager or action!='bid','owner_bid',403)
+        require(not manager or action not in ('bid','offer','winCheckout'),'owner_bid',403)
         if engine and engine.ready():
+            if getattr(engine.db,'bid_mode',False):
+                require(action in ('view','withdraw','revoke','offer','winCheckout'),'offline')
             if action=='directQR' and data.get('preview') is True:
                 require(manager,'forbidden',403)
                 from scm_checkout import inspect_expired
@@ -179,7 +181,7 @@ def install(mcp,key,secret,info,engine):
             if action=='view' and data.get('desk') is True and not os.environ.get('SCM_AUCTION_OWNER_REF'):
                 result['accountRef']=account_ref(secret,cid)
             return result
-        require(action in ('open','view'),'offline',503)
+        require(action=='view','offline',503)
         with httpx.Client(auth=(key,secret),timeout=8,trust_env=False,follow_redirects=False) as c:
             since=load_member(c,cid,action=='open')
         info['member_storage']='available'

@@ -20,11 +20,13 @@ from scm_qr_trial import SCHEMA as QR_TRIAL_SCHEMA, summary as qr_summary
 from scm_public import PILOT,PRIVATE,WALLET,SCHEMA as CHECKOUT_SCHEMA,launch,preflight
 import scm_exercise
 import scm_checkout
+import scm_auctions
 
 ROOT = Path(__file__).resolve().parent
 SERVICE = 'https://scm-ai-manager.onrender.com/scm/auction'
 IMAGE_LIMIT = 560 * 1024
 MAX_BODY = 3200000
+LEGACY_STARTS = ('publish','openPilot','exercise','testQr','privateQR')
 DB_SCHEMA = (
     QR_TRIAL_SCHEMA,
     CHECKOUT_SCHEMA,
@@ -60,6 +62,8 @@ def decorate(tx, out):
         if row['phase']=='preview' and photos and (not row['stop'] or row['stop']>out['now']):
             item=dict(id=lot, title=row['title'], image=photos[0], start=row['start'], end=row['stop'],
                       price=row['opening'], step=row['step'], status='preview', bids=0)
+            if out.get('saleMode'):
+                item.update(step=scm_auctions.increment(row['opening']),deposit=0,proxy=True)
             out['lots'].append(item)
         elif lot in visible:
             item=visible[lot]
@@ -175,10 +179,16 @@ def photo_bytes(db,lot,key,public):
             if item['phase']=='preview':
                 require(not item['stop'] or item['stop']>db.now(),'missing',404)
             else:
-                require(item['phase']=='listed' and tx.one(
+                require(item['phase']=='listed','missing',404)
+                listed=tx.one(
                     """SELECT id FROM scma_lot WHERE id=? AND (status IN ('open','won') OR
                         (status='empty' AND stop>? AND id IN (SELECT lot FROM scma_exercise)))""",
-                    lot,db.now()-300),'missing',404)
+                    lot,db.now()-300)
+                if not listed and getattr(db,'bid_mode',False):
+                    listed=tx.one("""SELECT lot FROM scma_sale WHERE lot=? AND
+                        (status IN ('open','won','expired','paid') OR (status='empty' AND stop>?))""",
+                        lot,db.now()-scm_auctions.DAY)
+                require(listed,'missing',404)
     path=folder(db)/(key+'.jpg')
     require(path.is_file() and not path.is_symlink(),'missing',404)
     return path.read_bytes()
@@ -197,26 +207,35 @@ def string(value,limit,allow_blank=False):
     return value
 
 
-def lots(tx,now):
+def lots(tx,now,sale_mode=False):
     items=tx.rows("SELECT * FROM scma_item ORDER BY updated DESC,id")
     active={l['id']:l for l in tx.rows('SELECT * FROM scma_lot ORDER BY start DESC')}
+    sales=scm_auctions.admin(tx,now) if sale_mode else {}
     for item in items:
         item['photos']=json.loads(item['photos'])
         item['status']=item['phase']
         item['bids']=item['participants']=0
         item['price']=item['opening']
-        if item['phase']=='listed':
+        if item['phase']=='listed' and item['id'] in sales:
+            import scm_winpay
+            item.update(sales[item['id']])
+            item.update(scm_winpay.admin(tx,item['id']))
+        elif item['phase']=='listed':
             l=active.pop(item['id'])
             item.update(l)
+        elif sale_mode:
+            item.update(step=scm_auctions.increment(item['opening']),deposit=0,proxy=True)
         if item['phase']=='preview' and item['stop'] and item['stop']<=now:
             item['status']='expired'
     for l in active.values():
         if l['id'] in (PRIVATE,WALLET):continue
         items.append(dict(**l,photos=[],description='',phase='listed',rev=0))
     for item in items:
+        if item.get('sale'):continue
         if item['id']==PILOT:
             item.update(pilot=True,description='Thử cọc thật trong 30 phút. Không bán thẻ. Hoàn toàn bộ tiền cọc về ví SCM khi kết thúc.')
         if item['phase']=='listed':
+            item.setdefault('deposit',HOLD)
             item['participants']=scm_exercise.people(tx,item['id'])
             demo=tx.one("""SELECT e.deposit,d.lot AS through_day FROM scma_exercise e
                            LEFT JOIN scma_exercise_day d ON d.lot=e.lot WHERE e.lot=?""",item['id'])
@@ -239,8 +258,9 @@ def save(db,tx,data,t):
     require(not old or old['phase']=='draft','locked')
     title=string(data.get('title'),155)
     description=string(data.get('description',''),2400,True)
-    opening=integer(data.get('opening'),1,10**9)
-    step=integer(data.get('step'),1,10**8)
+    sale_mode=getattr(db,'bid_mode',False)
+    opening=integer(data.get('opening'),1,scm_auctions.LIMIT if sale_mode else 10**9)
+    step=scm_auctions.increment(opening) if sale_mode else integer(data.get('step'),1,10**8)
     start,stop=data.get('start'),data.get('stop')
     for stamp in (start,stop):
         if stamp is not None:integer(stamp,1,10**10)
@@ -279,14 +299,22 @@ def ready(engine):
 
 def overview(engine):
     db=engine.db
+    sale_mode=getattr(db,'bid_mode',False)
     with db.tx() as tx:
         t=db.now()
         db.advance(tx,t)
-        return dict(now=t,items=lots(tx,t),live=ready(engine),hold=HOLD,minimum=1000000,
-            privateQR=tx.one('SELECT status,expires FROM scma_intent WHERE lot=?',PRIVATE),
-            qrTest=qr_summary(tx,t),retailVerified=engine.info.get('qr_metadata')=='verified_retail_receipt',
+        out=dict(now=t,items=lots(tx,t,sale_mode),saleMode=sale_mode,
+            live=ready(engine) and (not sale_mode or engine.provider is not None),
+            hold=0 if sale_mode else HOLD,minimum=1 if sale_mode else 1000000,
             withdrawals=tx.rows("SELECT id,cid,amount,at,status,payout FROM scma_withdrawal ORDER BY CASE WHEN status IN ('pending','approved') THEN 0 ELSE 1 END,at DESC"),
             review=tx.rows("SELECT lot,cid,oid,amount,code,kind,created FROM scma_intent WHERE status='review' ORDER BY created DESC"))
+        if sale_mode:
+            out.update(maximum=scm_auctions.LIMIT,
+                       bands=(*scm_auctions.BANDS,(scm_auctions.LIMIT+1,scm_auctions.increment(scm_auctions.LIMIT))))
+        else:
+            out.update(privateQR=tx.one('SELECT status,expires FROM scma_intent WHERE lot=?',PRIVATE),
+                       qrTest=qr_summary(tx,t),retailVerified=engine.info.get('qr_metadata')=='verified_retail_receipt')
+        return out
 
 
 def detail(db,data):
@@ -294,22 +322,27 @@ def detail(db,data):
     with db.tx() as tx:
         t=db.now()
         db.advance(tx,t)
-        item=next((it for it in lots(tx,t) if it['id']==lot),None)
+        item=next((it for it in lots(tx,t,getattr(db,'bid_mode',False)) if it['id']==lot),None)
         require(item,'missing',404)
+        history=tx.rows('SELECT action,at FROM scma_staff_log WHERE subject=? ORDER BY at DESC,rowid DESC LIMIT 30',lot)
+        if item.get('sale'):
+            return dict(now=t,item=item,holds=[],bids=scm_auctions.history(tx,lot),orders=[],history=history)
         return dict(now=t,item=item,
             holds=tx.rows('SELECT cid,source,status FROM scma_hold WHERE lot=? ORDER BY cid',lot),
             bids=tx.rows("""SELECT n,cid,price,at FROM scma_bid WHERE lot=?
                          UNION ALL SELECT n,cid,price,at FROM scma_free_bid WHERE lot=? ORDER BY n DESC""",lot,lot),
             orders=tx.rows('SELECT cid,oid,amount,status,kind,created FROM scma_intent WHERE lot=? ORDER BY created DESC',lot),
-            history=tx.rows('SELECT action,at FROM scma_staff_log WHERE subject=? ORDER BY at DESC,rowid DESC LIMIT 30',lot))
+            history=history)
 
 
 def customer(engine,data):
     cid=canonical_id(data.get('customer'))
     require(cid,'invalid')
     with engine.db.tx() as tx:
+        tables=('scma_hold','scma_withdrawal','scma_intent','scma_free_bid')
+        if getattr(engine.db,'bid_mode',False):tables+=('scma_sale_offer',)
         require(any(tx.one('SELECT 1 FROM '+table+' WHERE cid=? LIMIT 1',cid)
-                for table in ('scma_hold','scma_withdrawal','scma_intent','scma_free_bid')),'missing',404)
+                for table in tables),'missing',404)
     with engine.provider.client() as c:
         obj=engine.provider.read(c,'customers/'+cid+'.json',fields='id,first_name,last_name,email,phone')['customer']
     require(canonical_id(obj.get('id'))==cid,'account')
@@ -343,6 +376,7 @@ def check_product(engine,op,data):
 
 def write(engine,tx,data,t,op,checked,cid):
     db=engine.db
+    sale_mode=getattr(db,'bid_mode',False)
     if op=='save':
         return save(db,tx,data,t)
     if op=='exercise':
@@ -361,6 +395,17 @@ def write(engine,tx,data,t,op,checked,cid):
             payout=string(data.get('receipt'),80)
             require(not tx.one("SELECT id FROM scma_withdrawal WHERE payout=?",payout),'duplicate')
         db.resolve(tx,w,op,t,payout)
+    elif op=='collected':
+        import scm_winpay
+        winner=tx.one("SELECT leader FROM scma_sale WHERE lot=? AND status='paid'",id_)
+        require(winner and winner['leader']==data.get('customer'),'changed')
+        payment=scm_winpay.admin(tx,id_)
+        require(payment.get('fulfillment')=='stack' and payment.get('checkoutStatus')=='paid' and
+                not payment.get('collectedAt') and
+                payment.get('orderId') and payment['orderId']==data.get('orderId'),'changed')
+        scm_winpay.collected(tx,id_,t)
+    elif op=='cancel' and sale_mode and tx.one("SELECT lot FROM scma_sale WHERE lot=?",id_):
+        scm_auctions.cancel(tx,id_,data.get('bids'),data.get('participants'),t)
     elif op=='cancel':
         l=tx.one("SELECT * FROM scma_lot WHERE id=? AND status='open'",id_)
         count=scm_exercise.people(tx,id_)
@@ -376,16 +421,21 @@ def write(engine,tx,data,t,op,checked,cid):
     else:
         transitions={'preview':(('draft',),'preview'),'hide':(('preview',),'draft'),
                      'publish':(('draft','preview'),'listed'),'archive':(('draft',),'archived'),
+                     'publishSale':(('draft','preview'),'listed'),
                      'restore':(('archived',),'draft')}
         require(op in transitions,'invalid')
         item=revision(tx,data)
         phases,phase=transitions[op]
         require(item['phase'] in phases,'locked')
-        if op in ('preview','publish'):
+        if op in ('preview','publish','publishSale'):
             pics=json.loads(item['photos'])
-            require(pics and all((folder(db)/(p+'.jpg')).is_file() for p in pics),'photo_required')
+            paths=[folder(db)/(p+'.jpg') for p in pics]
+            require(paths and all(p.is_file() and not p.is_symlink() for p in paths),'photo_required')
             require(not item['stop'] or item['stop']>t,'time')
-        if op=='publish':
+        if op=='publishSale':
+            require(ready(engine) and engine.provider is not None,'offline')
+            scm_auctions.publish(tx,item,t)
+        elif op=='publish':
             require(ready(engine),'offline')
             require(item['start'] and item['stop'] and item['start']>=t,'time')
             require(item['opening']>=1000000,'minimum')
@@ -400,6 +450,10 @@ def mutate(engine,cid,data):
     require(not trial(),'offline')
     db=engine.db
     op=data['op']
+    if getattr(db,'bid_mode',False):
+        require(op not in LEGACY_STARTS,'offline')
+    else:
+        require(op not in ('publishSale','collected'),'offline')
     key=string(data.get('key'),64)
     require(re.fullmatch('[a-f0-9-]{32,64}',key),'invalid')
     content={k:v for k,v in data.items() if k!='proof'}
@@ -433,6 +487,7 @@ def handle(secret,engine,info,data):
     throttle('desk:'+cid,160)
     op=data.get('op')
     require(type(op) is str,'invalid')
+    if getattr(engine.db,'bid_mode',False):require(op not in LEGACY_STARTS,'offline')
     if op=='overview':
         result=overview(engine)
         info['desk_verified']=True

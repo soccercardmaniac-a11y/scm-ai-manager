@@ -54,6 +54,10 @@ class Public(unittest.TestCase):
         self.engine.info.update(state='live_verified',scheduler='ready',qr_checkout='ready',manager_configured=True)
         self.engine.provider=self.api
         self.db=self.engine.db
+        # These historical fixtures exercise pre-migration deposits only.
+        # The live engine rejects these operations (see test_scm_winpay).
+        self.assertTrue(self.db.bid_mode)
+        self.db.bid_mode=False
         self.db.now=lambda:self.t
         self.assertTrue(self.db.live)
 

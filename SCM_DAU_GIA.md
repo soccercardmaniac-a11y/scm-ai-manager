@@ -1,3 +1,34 @@
+# Đấu giá không cọc trên SCM Hobby Store
+
+## Đăng một món bán thật
+
+1. Mở [Quản lý đấu giá](https://scmhobbystore.com/dau-gia?quan-tri=1) bằng tài khoản chủ cửa hàng. Chọn **Tạo phiên**. Nhập tên, tình trạng, giá khởi điểm theo đồng, giờ mở và giờ chốt theo giờ Việt Nam. Chọn tối đa 4 ảnh, đặt ảnh bìa ở đầu.
+2. Chọn **Lưu nháp** và xem lại. **Đăng giới thiệu** chỉ để khách xem. Chọn **Lên lịch đấu giá** rồi xác nhận để nhận giá. Đặt giờ mở ở tương lai. Sau khi lên lịch, thông tin được khóa. Dành riêng một món cho mỗi phiên vì lịch đấu giá không tự trừ tồn kho bán lẻ.
+3. Theo dõi người dẫn đầu và lịch sử giá công khai. Chủ cửa hàng không được tham gia. Nếu hủy phiên đang mở, kiểm tra lại số lượt và số người trước khi xác nhận.
+
+## Trả giá và chốt
+
+Khách dùng tài khoản mua hàng Sapo tại [Đấu giá](https://scmhobbystore.com/dau-gia). Không nạp ví, đặt cọc hoặc trừ tiền tự động. Mức tối đa chỉ hiển thị cho chính người đặt. Cùng mức tối đa thì ưu tiên người gửi thành công trước.
+
+Một người tham gia chỉ trả giá khởi điểm. Khi có cạnh tranh, hệ thống tính giá theo mức tối đa cao thứ hai của một người khác cộng một bước, giới hạn ở mức tối đa của người thắng. Người đang dẫn đầu có thể tăng trần riêng mà không đẩy giá công khai. Xem **Bảng bước giá** trên website để tra các mức bằng đồng Việt Nam. Máy chủ quyết định thời điểm nhận giá. Đóng phiên đúng giờ, không tự gia hạn.
+
+## Thanh toán và giữ hàng
+
+- Khi chốt, món thắng tự vào [Giỏ thắng đấu giá](https://scmhobbystore.com/cart#scm-wins) của tài khoản thắng. Hạn thanh toán bằng giờ chốt cộng 24 giờ tính cả thời gian ngoại tuyến. Quá hạn, dừng nhận thanh toán. Chủ cửa hàng kiểm tra đơn phát sinh và trạng thái đối soát trước khi đăng lại.
+- Khách chọn **Thanh toán** từng món thắng. Nếu còn hàng mua thường, giỏ hỏi trước khi gộp. Giá thắng không áp dụng thêm mã ưu đãi. Khách chọn giao hàng hoặc Keep Stack trên trang thanh toán Sapo, xác nhận đặt hàng và thanh toán QR. Hạn của từng QR do Sapo quy định riêng.
+- Giỏ thắng là dữ liệu riêng của tài khoản trên máy chủ. Sapo chỉ nhận mặt hàng thanh toán khi người thắng bấm nút. Mỗi phiên có một mã SCM-WIN riêng, tồn tối đa một. Mã này có thể hiển thị tạm trong danh mục khi khách mở thanh toán. Máy chủ thu hồi sau khi phát hiện đơn hoặc sau 15 phút, tối đa đến hạn mua. Khách có thể quay lại giỏ trong 24 giờ. Không tự sửa giá, tồn kho hay trạng thái hiển thị của mã này.
+- Tại [Thanh toán](https://scmhobbystore.com/dau-gia?quan-tri=1&muc=thanh-toan), đối chiếu đơn trước khi giao. Kiểm tra tài khoản, mã phiên, thời điểm và số tiền nếu thấy yêu cầu đối soát. Không yêu cầu khách chuyển lại khi đã chuyển. Đơn sai tài khoản không xác lập quyền nhận hàng. Không có thao tác đánh dấu thanh toán bằng tay từ trình duyệt.
+- Tại [Keep Stack](https://scmhobbystore.com/dau-gia?quan-tri=1&muc=keep-stack), giữ riêng hàng đã trả tiền theo khách. Không tính phí lưu giữ và không tự hết hạn. Sau khi giao thực tế chọn **Xác nhận đã giao**. Đơn giao hàng bình thường xử lý qua Sapo.
+
+## Chuyển đổi
+
+Giữ nguyên dữ liệu giao dịch cũ. Phiên thử cọc trước đây chỉ để xem, không bán hàng và hoàn cọc về số dư cũ khi chốt. Khách còn số dư được yêu cầu rút. Chủ cửa hàng xử lý tại mục **Rút tiền cũ**. Hướng dẫn cũ bên dưới chỉ dùng để đối chiếu lịch sử hệ thống. Các thao tác thu cọc, nạp tiền và lập phiên bằng lệnh cũ đã được thay thế trên website.
+
+Máy chủ hiện dùng SQLite trên ổ bền vững của Render. Giữ nguyên dữ liệu, khóa Sapo, quyền chủ cửa hàng và sao lưu khi nâng cấp. Không chuyển sang cấu hình PostgreSQL cũ vì chưa có lộ trình di chuyển dữ liệu phiên mới.
+
+<details>
+<summary>Tài liệu lưu trữ của các phiên bản dùng ví</summary>
+
 # Vận hành đấu giá SCM
 
 Khách vào [Đấu giá thẻ](https://scmhobbystore.com/dau-gia) bằng tài khoản cửa hàng. Mục tập trả giá dùng số liệu riêng. Không nhập số dư thử vào sổ thật.
@@ -92,3 +123,5 @@ Các lệnh bảo trì dưới đây chạy trong phiên quản trị riêng c�
 ## Kiểm thử không thu tiền
 
 Chạy `python -m unittest test_scm_identity test_scm_ledger test_scm_ops test_scm_storage`, `python test_auction_release.py` và `node --test auction/tests/sapo.test.mjs`. Các bài thử dùng hồ sơ giả lập hoặc cơ sở dữ liệu tạm. Kết quả đạt không thay cho xác nhận ngân hàng thật.
+
+</details>

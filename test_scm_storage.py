@@ -84,12 +84,11 @@ class Storage(unittest.TestCase):
             self.assertFalse(report['money'])
             self.assertFalse(engine.db.live)
             self.assertEqual(report['audit'], 'balanced')
-            with patch('scm_ledger.load_member',return_value=T):
-                w=engine.handle('12',{'op':'open'})['wallet']
-                self.assertEqual(w['free']+w['held']+w['wait'],0)
+            self.assertTrue(engine.db.bid_mode)
+            self.assertIsNone(engine.handle('12',{'op':'view'})['wallet'])
             second = Engine('', '', {})
-            self.assertEqual(second.handle('12',{'op':'view'})['wallet'], w)
-            for op in ('bid','pay','withdraw','revoke'):
+            self.assertIsNone(second.handle('12',{'op':'view'})['wallet'])
+            for op in ('open','offer','winCheckout','topup','bid','pay','withdraw','revoke'):
                 with self.assertRaisesRegex(Stop,'offline'):
                     second.handle('12',{'op':op})
 

@@ -54,12 +54,26 @@ update();
 })();
 </script>"""
 
+WINS=TOPUP.replace('scm-topup','scm-wins').replace('/dau-gia?nap-vi=1','/cart#scm-wins').replace('Nạp tiền vào ví SCM','Giỏ thắng đấu giá')
+WINS_STYLE=TOPUP_STYLE.replace('scm-topup','scm-wins').replace('scm-account-topup','scm-account-wins')
+
+
+def cart_block():
+    root=Path(__file__).parent/'auction'
+    css,js=((root/name).read_text(encoding='utf-8') for name in ('wins.css','wins.js'))
+    require(not any(s in css+js for s in ('{{','{%','</script','</style','localStorage','sessionStorage','document.cookie')),'unsafe')
+    return ('{% if customer %}<section id="scm-wins" data-account="{{ customer.id }}"><h2>Giỏ thắng đấu giá</h2><div id="sw-list" aria-live="polite">Đang kiểm tra phiên thắng…</div>'
+            +'<style>'+css+'</style><script>'+js+'</script></section>{% endif %}\n')
+
+
 def original(key,text):
     if key==CART and text.rstrip('\r\n').endswith(REMOVE):
-        return text.rstrip('\r\n')[:-len(REMOVE)]
+        body=text.rstrip('\r\n')[:-len(REMOVE)]
+        if 'id="scm-wins"' in body:body=body.removeprefix(cart_block())
+        return body
     if key==ACCOUNT:
         current=text.replace('\r\n','\n').rstrip('\r\n')
-        for row,style in ((TOPUP+LOGOUT,ACCOUNT_STYLE+TOPUP_STYLE),(LOGOUT,ACCOUNT_STYLE)):
+        for row,style in ((WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(TOPUP+LOGOUT,ACCOUNT_STYLE+TOPUP_STYLE),(LOGOUT,ACCOUNT_STYLE)):
             if current.endswith(style) and current.count(row+'</ul>')==1:
                 return current[:-len(style)].replace(row+'</ul>','</ul>',1)
     return text
@@ -72,6 +86,15 @@ def updated(key,text):
     require(base.count('</ul>')==1 and '/account/logout' not in base and 'scm-topup' not in base,'anchor')
     return base.replace('</ul>',TOPUP+LOGOUT+'</ul>')+ACCOUNT_STYLE+TOPUP_STYLE
 
+def sale_updated(key,text):
+    base=original(key,text.replace('\r\n','\n'))
+    require(digest(base)==BASELINES[key],'conflict')
+    if key==CART:
+        return cart_block()+base+REMOVE
+    require(base.count('</ul>')==1 and '/account/logout' not in base and 'scm-wins' not in base,'anchor')
+    return base.replace('</ul>',WINS+LOGOUT+'</ul>')+ACCOUNT_STYLE+WINS_STYLE
+
+
 def run(c,api,asset,info):
     def active():
         require([x['id'] for x in api(c,'GET','themes.json')['themes'] if x.get('role')=='main']==[THEME],'theme')
@@ -83,7 +106,7 @@ def run(c,api,asset,info):
         try:
             read=lambda:asset(c,THEME,key)
             before=read()
-            after=updated(key,before)
+            after=(sale_updated if job.get("auction_cart") is True else updated)(key,before)
             if digest(before)!=digest(after):
                 deadline=job.get('account_until' if key==ACCOUNT else 'store_until',0)
                 require(0<deadline-time.time()<3600,'window')

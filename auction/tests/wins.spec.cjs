@@ -1,0 +1,171 @@
+// node --test auction/tests/wins.spec.cjs. Local routes only; no live credentials or orders.
+const {test,before,after}=require('node:test');
+const assert=require('node:assert/strict');
+const {readFileSync}=require('node:fs');
+const {join}=require('node:path');
+const {chromium}=require('playwright');
+const js=readFileSync(join(__dirname,'../wins.js'),'utf8');
+const css=readFileSync(join(__dirname,'../wins.css'),'utf8');
+const shop='https://shop.test',api='https://scm-ai-manager.onrender.com/scm/auction/v1';
+const now=1850000000,id='SCM-112233445566',sku='SCM-WIN-'+'B'.repeat(24),variant='123456789';
+const win={id,title:'DAKA <script>alert(1)</script>',sale:true,winner:true,status:'won',price:111000,due:111000,end:now-15,deadline:now+86385};
+const lease={verified:true,sku,variant,amount:win.price,expires:win.deadline};
+const line={sku,variant_id:Number(variant),quantity:1,price:win.price,line_price:win.price};
+const retail={sku:'TOPLOADER',variant_id:58585,quantity:2,price:35000,line_price:70000};
+const cartOf=(...items)=>({currency:'VND',note:'Giữ nguyên ghi chú',item_count:items.reduce((n,l)=>n+l.quantity,0),
+ total_price:items.reduce((n,l)=>n+l.line_price,0),items});
+const pages=[123456789,709876543],challenge='c'.repeat(48);
+const signature=n=>'111.'+n+'.'+'a'.repeat(64);
+const html='<!doctype html><html lang="vi"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
+ '<section id="scm-wins" data-account="111"><h2>Giỏ thắng đấu giá</h2><div id="sw-list" aria-live="polite">Đang kiểm tra phiên thắng…</div>'+
+ '<style>'+css+'</style><script>'+js+'</script></section></html>';
+let browser;
+before(async()=>{browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined})});
+after(async()=>{if(browser)await browser.close()});
+async function mount(t,options={}){
+ const page=await browser.newPage({viewport:{width:340,height:720},serviceWorkers:'block'});
+ const f={page,views:0,tickets:0,adds:0,reads:0,navigated:0,errors:[],confirm:[],cart:cartOf(),lots:[win],now,...options};
+ page.setDefaultTimeout(3000);
+ page.on('pageerror',err=>f.errors.push(String(err)));
+ page.on('dialog',async d=>{f.confirm.push(d.message());if(f.accept)await d.accept();else await d.dismiss()});
+ await page.route('**/*',async route=>{
+  const req=route.request(),url=new URL(req.url());
+  const json=data=>route.fulfill({json:data,headers:{'Access-Control-Allow-Origin':shop}});
+  try{
+   if(url.href===api){
+    if(req.method()==='OPTIONS')return route.fulfill({status:204,headers:{
+      'Access-Control-Allow-Origin':shop,'Access-Control-Allow-Methods':'POST','Access-Control-Allow-Headers':'content-type'}});
+    assert.equal(req.method(),'POST');
+    const body=req.postDataJSON();
+    if(body.op==='challenge')return json({challenge,pages});
+    assert.deepEqual(body.proof,{challenge,responses:pages.map(signature)});
+    if(body.op==='view'){f.views++;return json({verified:true,lots:f.lots,now:f.now})}
+    assert.equal(body.op,'winCheckout');assert.equal(body.lot,id);f.tickets++;
+    return json(f.ticket||lease)
+   }
+   assert.equal(url.origin,shop);
+   if(req.method()==='GET'){
+    if(url.pathname==='/cart')return route.fulfill({contentType:'text/html',body:html});
+    if(url.pathname==='/dau-gia'){
+     const n=Number(url.searchParams.get('page'));assert.ok(pages.includes(n));
+     const token=f.wrong?signature(n).replace('111.','222.'):signature(n);
+     return route.fulfill({contentType:'text/html',body:'<template id="sl-proof">'+token+'</template>'})
+    }
+    if(url.pathname==='/cart.js'){f.reads++;return json(f.cart)}
+    if(url.pathname==='/checkout'){
+     f.navigated++;return route.fulfill({contentType:'text/html',body:'<p>Test checkout</p>'})
+    }
+   }
+   if(req.method()==='POST'&&url.pathname==='/cart/add.js'){
+    assert.deepEqual(Object.fromEntries(new URLSearchParams(req.postData())),{variantId:variant,quantity:'1'});
+    f.adds++;
+    f.cart=f.added||cartOf(...(f.cart.items||[]),line);
+    return json(line)
+   }
+   throw Error('Unexpected '+req.method()+' '+url.pathname)
+  }catch(e){f.errors.push(String(e));return route.abort()}
+ });
+ t.after(async()=>{await page.close();assert.deepEqual(f.errors,[])});
+ if(f.mockTime)await page.clock.install();
+ await page.goto(shop+'/cart');
+ await page.waitForFunction(()=>!document.getElementById('sw-list').textContent.includes('Đang kiểm tra phiên thắng'));
+ f.pay=()=>page.locator('.sw-pay').click();
+ f.status=()=>page.locator('#sw-list').innerText();
+ f.error=()=>page.waitForFunction(()=>{const s=document.querySelector('.sw-notice')?.textContent;return s&&!s.startsWith('Đang xác minh')});
+ return f
+}
+test('Liquid-safe inline script, authenticated wins only, mobile countdown and no writes on load',async t=>{
+ assert.doesNotMatch(js+css,/\{\{|\{%|<\/script|innerHTML|\/cart\/update|\/cart\/change/);
+ const f=await mount(t,{lots:[win,{...win,winner:false,title:'Losing item'},{...win,sale:false,title:'Old deposit'}]});
+ assert.match(await f.status(),/DAKA <script>alert\(1\)<\/script>/);
+ assert.doesNotMatch(await f.status(),/Losing|deposit/);
+ assert.equal(await f.page.locator('#sw-list script').count(),0);
+ assert.match(await f.status(),/Còn 23:59:\d\d/);
+ assert.match(await f.status(),/Keep Stack/);
+ assert.equal(await f.page.evaluate(()=>document.body.scrollWidth<=window.innerWidth),true);
+ assert.deepEqual([f.views,f.tickets,f.adds,f.reads],[1,0,0,0])
+});
+test('empty view has auction link and verifies identity again after BFCache restoration',async t=>{
+ const f=await mount(t,{lots:[]});
+ assert.equal(await f.page.locator('#sw-list a').getAttribute('href'),'/dau-gia');
+ f.lots=[win];
+ await f.page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
+ await f.page.locator('.sw-pay').waitFor();
+ f.wrong=true;
+ await f.page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ await f.page.getByText('Tải lại trang',{exact:true}).waitFor();
+ assert.doesNotMatch(await f.status(),/DAKA/);
+ assert.equal(f.tickets,0)
+});
+test('one explicit payment click, double click guarded, native checkout with exact verified variant',async t=>{
+ const f=await mount(t,{cart:{items:null,item_count:'0',total_price:'0.0',note:'Giữ nguyên ghi chú'}});
+ await f.page.evaluate(()=>{const b=document.querySelector('.sw-pay');b.click();b.click()});
+ await f.page.waitForURL(shop+'/checkout');
+ assert.deepEqual([f.tickets,f.adds,f.navigated,f.confirm.length],[1,1,1,0]);
+ assert.equal(f.cart.note,'Giữ nguyên ghi chú')
+});
+test('retail requires explicit opt-in and displays combined amount',async t=>{
+ const f=await mount(t,{cart:cartOf(retail)});
+ await f.pay();await f.error();
+ assert.deepEqual([f.adds,f.navigated],[0,0]);
+ assert.match(f.confirm[0],/181\.000/);
+ f.accept=true;await f.pay();await f.page.waitForURL(shop+'/checkout');
+ assert.deepEqual(f.cart,cartOf(retail,line));
+ assert.deepEqual([f.adds,f.navigated],[1,1])
+});
+test('existing winning line is reused without adding a duplicate',async t=>{
+ const f=await mount(t,{cart:cartOf(line)});
+ await f.pay();await f.page.waitForURL(shop+'/checkout');
+ assert.deepEqual([f.tickets,f.adds,f.navigated],[1,0,1])
+});
+test('pending, review, preparing, expired, paid and collected lines never initiate payment',async t=>{
+ const f=await mount(t,{lots:[
+  {...win,checkoutStatus:'pending',orderId:'40501'},{...win,checkoutStatus:'review'},
+  {...win,checkoutStatus:'preparing'},{...win,status:'expired',deadline:now-10},
+  {...win,status:'paid',fulfillment:'stack'},{...win,status:'paid',fulfillment:'stack',collectedAt:now-20}
+ ]});
+ await f.page.locator('summary').click();
+ for(const label of ['40501','Chờ Sapo xác nhận','đối soát','Đang chuẩn bị','Đã hết hạn','SCM giữ miễn phí','Đã nhận hàng'])assert.ok((await f.status()).includes(label));
+ assert.equal(await f.page.locator('.sw-pay').count(),0);
+ assert.equal(f.tickets,0)
+});
+test('timer expires on server clock and polls after 30 seconds',async t=>{
+ const f=await mount(t,{lots:[{...win,deadline:now+2}],mockTime:true});
+ f.now+=3;f.lots=[{...win,status:'expired',deadline:now+2}];
+ await f.page.clock.fastForward(3100);
+ await f.page.getByText('Đã hết hạn thanh toán').waitFor();
+ assert.equal(await f.page.locator('.sw-pay').count(),0);
+ const count=f.views;
+ f.lots=[];await f.page.clock.fastForward(31000);
+ await f.page.getByText('Bạn chưa có món thắng đấu giá.').waitFor();
+ assert.ok(f.views>count)
+});
+test('pending result after click removes the stale payment button',async t=>{
+ const f=await mount(t,{ticket:{error:'pending'}});
+ await f.pay();await f.page.getByText('Kiểm tra lại',{exact:true}).waitFor();
+ assert.match(await f.status(),/đừng chuyển lại/);
+ assert.equal(await f.page.locator('.sw-pay').count(),0);
+ assert.deepEqual([f.adds,f.navigated],[0,0])
+});
+for(const [name,options] of Object.entries({
+ 'different winner SKU':{cart:cartOf({...line,variant_id:321})},
+ 'different winner without SKU':{cart:cartOf({...line,sku:null,variant_id:321,title:'SCM · Thanh toán phiên SCM-123 (chỉ người thắng)'})},
+ 'non-shippable item':{cart:cartOf({...line,requires_shipping:false})},
+ 'old deposit':{cart:cartOf({...line,sku:null,variant_id:244307329})},
+ 'discount':{cart:{...cartOf(retail),total_discount:2000}},
+ 'foreign currency':{cart:{...cartOf(),currency:'USD'}},
+ 'wrong quantity':{cart:cartOf({...line,quantity:2})},
+ 'wrong verified price':{ticket:{...lease,amount:1}},
+ 'mismatched sku':{cart:cartOf({...line,sku:'OTHER'})},
+ 'expired authorization':{ticket:{...lease,expires:now-1}},
+ 'changed retail after addition':{cart:cartOf(retail),added:cartOf({...retail,variant_id:99},line),accept:true},
+ 'incorrect total after addition':{added:{...cartOf(line),total_price:150000}},
+ 'note changed after addition':{added:{...cartOf(line),note:'Altered'}}
+})){
+ test('blocks '+name,async t=>{
+  const f=await mount(t,options);
+  await f.pay();await f.error();
+  assert.equal(f.navigated,0);
+  assert.equal(f.adds,options.added?1:0)
+ })
+}

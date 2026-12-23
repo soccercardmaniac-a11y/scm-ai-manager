@@ -1,0 +1,50 @@
+{% comment %}SCM customer portal. The store renders the short-lived proof. Keep it out of URLs and browser storage.{% endcomment %}
+<section id="scm-live" data-version="__PORTAL_VERSION__" aria-labelledby="sl-title">
+<style>/*SCM_PORTAL_CSS*/</style>
+{% assign scm_page = current_page | plus: 0 %}
+{% if customer %}
+{% capture scm_payload %}scm-wallet-member-v2.{{ customer.id }}.{{ scm_page }}{% endcapture %}
+<template id="sl-proof">{{ customer.id }}.{{ scm_page }}.{{ scm_payload | hmac_sha256: '__SERVER_ONLY__' }}</template>
+{% else %}
+<span hidden id="sl-page">{{ scm_page }}</span>
+{% endif %}
+<div class="sl-wrap">
+<main id="scm-auction">
+<header class="sl-top">
+<div><div class="sl-kicker">SCM HOBBY STORE</div><h1 id="sl-title">Đấu giá</h1></div>
+<nav aria-label="Điều hướng đấu giá">
+<a id="sl-manager" class="sl-link" href="/dau-gia?quan-tri=1" hidden>Quản lý phiên</a>
+{% if customer %}<a class="sl-link" data-scm-account="member" href="/account">Tài khoản</a>{% else %}<a class="sl-link" data-scm-account="guest" href="/account/login?returnUrl=/dau-gia">Đăng nhập</a>{% endif %}
+<a id="sl-cart" class="sl-cart" href="/cart"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M2 3h3l3 13h11l3-9H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/></svg> Giỏ thắng đấu giá <span id="sl-badge" hidden></span></a>
+</nav>
+</header>
+<div class="sl-layout">
+<section class="sl-feed" aria-label="Danh sách phiên">
+<div id="sl-alerts"></div>
+<div class="sl-head sl-bar">
+<div id="sl-filters" role="group" aria-label="Lọc phiên"></div>
+<button id="sl-refresh" type="button" class="sl-link" aria-label="Cập nhật phiên"><svg width="18" height="18" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg> <span>Cập nhật</span></button>
+</div>
+<p id="sl-notice" role="status"></p>
+<div id="sl-lots"><div class="sl-panel sl-empty"><p>Đang tải các phiên đấu giá…</p></div></div>
+</section>
+<aside class="sl-side" aria-label="Hướng dẫn">
+<section id="sl-wins" class="sl-panel" hidden></section>
+<section class="sl-panel sl-rules">
+<h2>Cách tham gia</h2>
+<ol>
+<li><strong>Đăng nhập SCM</strong><p>Dùng tài khoản mua hàng của bạn. Không cần đặt cọc.</p></li>
+<li><strong>Đặt giá tối đa</strong><p>SCM thay bạn tăng giá vừa đủ để dẫn đầu, trong giới hạn bạn chọn. Nếu hai mức tối đa bằng nhau, người đặt trước dẫn đầu.</p>
+<button id="sl-steps" class="sl-link" type="button">Xem bảng bước giá <span aria-hidden="true">↗</span></button></li>
+<li><strong>Thanh toán trong 24 giờ</strong><p>Khi bạn thắng, món hàng tự vào giỏ. Quá 24 giờ từ lúc chốt, quyền mua hết hạn nếu chưa thanh toán.</p></li>
+<li><strong>Giao ngay hoặc Keep Stack</strong><p>Chọn Keep Stack khi thanh toán để SCM giữ hàng miễn phí dài hạn tại cửa hàng. Bạn có thể gom nhiều món rồi nhận sau.</p></li>
+</ol>
+</section>
+<section class="sl-panel" id="sl-legacy" hidden></section>
+</aside>
+</div>
+</main>
+<dialog id="sl-modal" aria-labelledby="sl-dialog-title"><div class="sl-head"><h2 id="sl-dialog-title"></h2><button type="button" data-sl="close" class="sl-link">Đóng</button></div><div id="sl-body"></div><p role="status" id="sl-error"></p></dialog>
+</div>
+<script>/*SCM_PORTAL_JS*/</script>
+</section>

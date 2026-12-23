@@ -8,6 +8,7 @@ from scm_public import PILOT,PRIVATE,WALLET,VARIANT,verified
 import scm_topup
 import scm_exercise
 import scm_proxy
+import scm_auctions,scm_winpay
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS scma_member(cid TEXT PRIMARY KEY,created BIGINT NOT NULL,free BIGINT DEFAULT 0 NOT NULL CHECK(free>=0),held BIGINT DEFAULT 0 NOT NULL CHECK(held>=0),wait BIGINT DEFAULT 0 NOT NULL CHECK(wait>=0));
 CREATE TABLE IF NOT EXISTS scma_lot(id TEXT PRIMARY KEY,title TEXT NOT NULL,image TEXT NOT NULL,start BIGINT NOT NULL,stop BIGINT NOT NULL,opening BIGINT NOT NULL CHECK(opening>=1000000),step BIGINT NOT NULL CHECK(step>0),status TEXT NOT NULL,leader TEXT,price BIGINT NOT NULL,bids BIGINT NOT NULL DEFAULT 0,due BIGINT,paid INTEGER NOT NULL DEFAULT 0,variant TEXT,sku TEXT);
@@ -93,12 +94,16 @@ class Ledger:
         self.live=bool(accept and self.variant and norm(gateway)==norm(GATEWAY))
         self.now=lambda:int(clock())
         self.desk=not self.pg
+        self.bid_mode=False
         with self.tx() as tx:
             for cmd in SCHEMA.split(';'):
                 if cmd.strip():tx.do(cmd)
             if self.desk:
                 from scm_desk import DB_SCHEMA
                 for cmd in DB_SCHEMA:tx.do(cmd)
+                for schema in (scm_auctions.SCHEMA,scm_winpay.SCHEMA):
+                    for cmd in schema.split(';'):
+                        if cmd.strip():tx.do(cmd)
     @contextmanager
     def tx(self):
         if self.pg:
@@ -169,6 +174,7 @@ class Ledger:
               'expired' if test else 'review',lot)
 
     def advance(self,tx,t):
+        if getattr(self,'bid_mode',False):scm_auctions.advance(tx,t)
         for lot in tx.rows("SELECT * FROM scma_lot WHERE status='open' AND stop<=?",t):self.settle(tx,lot,t)
         if getattr(self,'desk',False):
             # No-sale exercises may discover an on-time transfer after QR
@@ -325,6 +331,7 @@ class Ledger:
 
     def idle(self):
         with self.tx() as tx:
+            if self.bid_mode and tx.one("SELECT 1 FROM scma_sale WHERE status IN ('open','won') LIMIT 1"):return False
             return not (tx.one("SELECT 1 FROM scma_lot WHERE status='open' LIMIT 1") or
                         tx.one("SELECT 1 FROM scma_intent WHERE status IN ('created','waiting') OR "
                                "(status='expired' AND expires>?) LIMIT 1",self.now()-DISCOVERY))
@@ -384,6 +391,7 @@ class Ledger:
             if tx.one('SELECT code FROM scma_intent WHERE receipt=?',result):return review()
             ref=bank_id(order,rows)
             if not ref or tx.one('SELECT code FROM scma_bank WHERE reference_hash=?',ref):return review()
+            if getattr(self,'bid_mode',False) and tx.one('SELECT 1 FROM scma_winpay WHERE ref=? OR oid=? OR receipt=?',ref,oid,result):return review()
             if getattr(self,'desk',False) and tx.one('SELECT 1 FROM scma_qr_test WHERE reference_hash=? OR oid=? OR receipt=?',ref,oid,result):return review()
             l=tx.one("SELECT * FROM scma_lot WHERE id=?",q['lot'])
             cid=q['cid']
@@ -470,6 +478,19 @@ class Ledger:
             if getattr(self,'desk',False):
                 from scm_desk import decorate
                 scm_exercise.attach(self,tx,out,cid)
+                if getattr(self,'bid_mode',False):
+                    out['saleMode']=True
+                    out.pop('pilot',None)
+                    if out.get('wallet'):
+                        w=out['wallet']
+                        w.pop('topup',None)
+                        if not any(w[k] for k in ('held','wait','free','pending')):out['wallet']=None
+                    for lot in out['lots']:
+                        lot.update(qrReady=False,topupReady=False,readOnly=True)
+                        lot.pop('intent',None)
+                    for lot in scm_auctions.public(tx,cid,t):
+                        if lot.get('winner'):lot.update(scm_winpay.admin(tx,lot['id']))
+                        out['lots'].append(lot)
                 decorate(tx,out)
             return out
 
@@ -530,11 +551,11 @@ class Engine:
                 from scm_disk import check_existing,backup,isolated_test
                 reopened=check_existing(self.path)
             candidate=Ledger(self.path,self.provider.gateway,os.getenv('SCM_HOLD_VARIANT',''),enabled())
+            candidate.bid_mode=candidate.desk
             candidate.validate()
-            if candidate.live and candidate.desk:
-                from scm_public import verified,VARIANT
+            if candidate.bid_mode:
                 with candidate.tx() as tx:
-                    candidate.live=bool(reopened and candidate.variant==VARIANT and verified(tx) and
+                    candidate.live=bool(reopened and enabled() and norm(self.provider.gateway)==norm(GATEWAY) and verified(tx) and
                                         re.fullmatch('[0-9a-f]{24}',os.getenv('SCM_AUCTION_OWNER_REF','')))
             if candidate.pg:
                 from scm_pgcheck import check
@@ -550,6 +571,12 @@ class Engine:
             self.info.update(ledger='attached',mode='auction_live' if candidate.live else 'wallet_only',
                              money=candidate.live,storage='postgres' if candidate.pg else 'disk',
                              audit='balanced',member_storage='available')
+            self.info.update(bid_mode=candidate.bid_mode,winner_cart='active' if candidate.bid_mode else 'offline')
+            if candidate.bid_mode:
+                self.info.update(mode='no_deposit',new_deposits=False,payment_hours=24)
+                with candidate.tx() as tx:
+                    self.info['legacy_holds']=tx.one("SELECT count(*) n FROM scma_hold WHERE status='held'")['n']
+                    self.info['legacy_open_sales']=tx.one("SELECT count(*) n FROM scma_lot WHERE status='open' AND id NOT IN (SELECT lot FROM scma_exercise) AND id NOT IN (?,?)",PILOT,PRIVATE)['n']
             self.db=candidate
         except Exception as ex:
             self.db=None
@@ -571,6 +598,20 @@ class Engine:
     def handle(self,cid,data):
         op=data.get('op')
         require(not trial() or op in ('open','view'),'offline',503)
+        if getattr(self.db,'bid_mode',False):
+            # Keep withdrawals and settlement for historical balances. Even a
+            # cached storefront must never be able to start a new deposit.
+            require(op in ('view','withdraw','revoke','offer','winCheckout'),'offline')
+            if op=='view':return self.db.snapshot(cid)
+            if op in ('offer','winCheckout'):
+                from scm_desk import ready
+                require(ready(self),'offline',503)
+                if op=='winCheckout':return scm_winpay.prepare(self,cid,data)
+                with self.db.tx() as tx:
+                    t=self.db.now()
+                    self.db.advance(tx,t)
+                    scm_auctions.place(tx,cid,data,t)
+                return self.db.snapshot(cid)
         if op=='directQR':
             from scm_checkout import transaction
             return transaction(self,cid,data.get('code'),data.get('province'),refresh_only=data.get('refreshOnly',False))
@@ -622,6 +663,7 @@ class Engine:
             from threading import Thread
             from scm_qr_trial import worker
             Thread(target=self.copies,daemon=True).start()
+            if self.db.bid_mode:Thread(target=scm_winpay.worker,args=(self,),daemon=True).start()
             Thread(target=worker,args=(self,),daemon=True).start()
         last_audit=0
         last_read=0

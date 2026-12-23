@@ -16,7 +16,7 @@ class TestMember(unittest.TestCase):
     def test_portal(self):
         t=template()
         self.assertEqual(t.count('__SERVER_ONLY__'),1)
-        self.assertIn('hidden id="scm-auction"',t)
+        self.assertIn('id="scm-auction"',t)
         self.assertNotIn(self.secret,t)
         self.assertIn("hmac_sha256: '__SERVER_ONLY__'",t)
     def test_storefront_challenge(self):
