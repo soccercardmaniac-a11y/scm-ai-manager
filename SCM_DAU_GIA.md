@@ -162,3 +162,10 @@ Các lệnh bảo trì dưới đây chạy trong phiên quản trị riêng c�
 Chạy `python -m unittest test_scm_identity test_scm_ledger test_scm_ops test_scm_storage`, `python test_auction_release.py` và `node --test auction/tests/sapo.test.mjs`. Các bài thử dùng hồ sơ giả lập hoặc cơ sở dữ liệu tạm. Kết quả đạt không thay cho xác nhận ngân hàng thật.
 
 </details>
+
+### Chia sẻ phiên công khai
+
+- Nút **Chia sẻ** ở cả dạng lưới và danh sách mở đường dẫn cố định của phiên. Người nhận có thể đăng nhập rồi quay lại đúng phiên. Khi phiên ngừng hiển thị công khai, đường dẫn đưa ra lựa chọn xem phiên khác.
+- Mỗi mã chia sẻ được lưu riêng trong SQLite. Trang `/dau-gia?page=N` dùng dải 10001–99999999, tách biệt với các trang ký xác thực đăng nhập. Chỉ phiên được xem công khai mới có ảnh xem trước. Trang chung dùng ảnh thương hiệu SCM.
+- Thiết lập Open Graph nằm trong nhánh riêng của bố cục Sapo. Khi sửa, kiểm tra cả trang chung và trang của một phiên bằng yêu cầu ẩn danh. Ảnh xem trước có thể được mạng xã hội lưu tạm.
+- Thông tin thanh toán và nhận hàng của người thắng nằm trong mục **Đã thắng** và giỏ riêng. Mức tối đa chỉ hiển thị cho chính người đặt khi mở hộp thoại đặt giá.

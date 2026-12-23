@@ -108,6 +108,27 @@ class Payment(TestCase):
         self.assertEqual(self.won()['status'],'expired')
         self.assertFalse(self.db.snapshot('333')['lots'])
 
+    def test_payment_cannot_change_public_or_other_bidders_lot(self):
+        def visible_lots():
+            return [self.db.snapshot()['lots'][0], self.db.snapshot('333')['lots'][0]]
+
+        before = visible_lots()
+        for lot in before:
+            self.assertEqual(lot['status'], 'won')
+            self.assertEqual(lot['price'], 110000)
+            self.assertTrue({'winner', 'paid', 'deadline', 'due', 'orderId', 'checkoutStatus',
+                             'fulfillment', 'collectedAt', 'leader', 'cid'}.isdisjoint(lot))
+        self.assertNotIn('myMax', before[0])
+        self.assertEqual(before[1]['myMax'], 100000)
+        self.rows(stack=True)
+        pay.sweep(self.engine)
+        self.assertEqual(self.won()['status'], 'paid')
+        self.assertEqual(self.won()['fulfillment'], 'stack')
+        self.assertEqual(visible_lots(), before)
+        seller.Desk.write(self,'collected',id=self.lot,customer='222',orderId='501')
+        self.assertEqual(self.won()['collectedAt'], self.t)
+        self.assertEqual(visible_lots(), before)
+
     def test_stack_and_handover(self):
         o,rows=self.rows(True,35000)
         self.api.rows=[]

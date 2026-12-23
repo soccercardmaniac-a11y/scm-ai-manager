@@ -25,7 +25,7 @@ async function shop(t,{logged=true,manager=false,lots=[{...lot}],wallet=null,pho
  await page.route('**/*',async route=>{
   const request=route.request(),url=new URL(request.url());
   if(request.method()==='OPTIONS')return route.fulfill({status:204,headers});
-  if(url.pathname==='/dau-gia')return route.fulfill({contentType:'text/html',body:url.searchParams.has('page')?proof(url.searchParams.get('page'),session.account):'<!doctype html><meta charset="UTF-8"><body style="margin:0">'+html});
+  if(url.pathname==='/dau-gia')return route.fulfill({contentType:'text/html',body:request.resourceType()!=='document'&&url.searchParams.has('page')?proof(url.searchParams.get('page'),session.account):'<!doctype html><meta charset="UTF-8"><body style="margin:0">'+html});
   if(url.pathname==='/img')return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="210" height="210"></svg>'});
   if(url.pathname==='/scm/auction/desk.js'&&url.search==='?v=10')return route.fulfill({contentType:'application/javascript',headers,body:'export function mount(h,t){if(typeof t==="function")h.textContent="desk mount ok"}'});
   if(url.pathname==='/scm/auction/v1'){
@@ -74,8 +74,13 @@ test('signed-in customer without wallet submits private maximum only after expli
  await click('Xác nhận đặt giá');await page.waitForSelector('#sl-modal',{state:'hidden'});
  const req=calls.find(r=>r.op==='offer');assert.deepEqual(Object.keys(req).sort(),['key','lot','op','price','proof','terms','version']);assert.equal(req.terms,'responsibility-v1');
  assert.equal(req.price,32783);assert.equal(req.version,3);assert.equal(req.lot,lot.id);assert.match(req.key,/^[0-9a-f-]{36}$/);assert.equal(req.proof.responses.length,2);
- assert.match(await page.locator('#sl-lots').innerText(),/Bạn đang dẫn đầu/);
- await click('Nâng giá tối đa');assert.equal(await field.inputValue(),'32.784')
+ assert.match(await page.locator('#sl-notice').innerText(),/Bạn đang dẫn đầu/);
+ for(const mode of ['Tất cả','Của tôi','Lưới','Đang mở']){
+  await click(mode);
+  assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/dẫn đầu|32\.78[34]/)
+ }
+ await click('Đặt giá tối đa');assert.equal(await field.inputValue(),'32.784');
+ assert.match(await page.locator('#sl-body').innerText(),/32\.783/)
 });
 test('version conflict refreshes minimum and requires a new choice before sending another bid',async t=>{
  const {page,click,calls}=await shop(t,{change:(_,s)=>{Object.assign(s.lots[0],{price:30000,bids:4,next:35000});return {error:'price'}}});
@@ -84,15 +89,44 @@ test('version conflict refreshes minimum and requires a new choice before sendin
  assert.match(await page.locator('#sl-bound').innerText(),/35.000/);
  assert.equal(calls.filter(r=>r.op==='offer').length,1)
 });
-test('only winner sees valid payment deadline, expired and paid Keep Stack never offer another checkout',async t=>{
+test('public cards never show order details even to the winner, who can still pay privately',async t=>{
  const win={...lot,winner:true,status:'won',paymentHours:12,deadline:now+41800,end:now-1400,due:20000};
- const {page,click}=await shop(t,{lots:[win,{...win,id:'paid',status:'paid',fulfillment:'stack'},{...win,id:'expired',status:'expired',deadline:now-1},{...win,id:'other',winner:false}]});
- assert.equal(await page.locator('#sl-badge').textContent(),'1');assert.equal(await page.locator('#sl-lots a[href="/cart"]').count(),1);
+ const {page,click}=await shop(t,{lots:[win,{...win,id:'paid',status:'paid',fulfillment:'stack'},
+  {...win,id:'ship',status:'paid',fulfillment:'ship',collectedAt:now-20},
+  {...win,id:'expired',status:'expired',deadline:now-1},{...win,id:'other',winner:false,myMax:93855}]});
+ assert.equal(await page.locator('#sl-badge').textContent(),'1');
+ assert.equal(await page.locator('#sl-wins a[href="/cart"]').count(),1);
+ assert.equal(await page.locator('#sl-alerts a[href="/cart"]').count(),1);
+ const checkCards=async()=>{
+  assert.equal(await page.locator('.sl-lot').count(),5);
+  assert.equal(await page.locator('#sl-lots a[href="/cart"],#sl-lots time').count(),0);
+  assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/thanh toán|Keep Stack|bàn giao|giữ món|chưa thắng|đã thắng|93\.855/i);
+  assert.doesNotMatch(await page.locator('#sl-wins').textContent(),/Keep Stack|bàn giao|hết hạn/i);
+  assert.match(await page.locator('[data-lot="paid"]').textContent(),/Đã kết thúc.+Giá chốt20\.000₫3 lượt đặt2 người/)
+ };
+ await checkCards();await click('Lưới');await checkCards();await click('Của tôi');await checkCards();
+ await page.getByRole('searchbox').fill('Daka');await checkCards();
+ await click('Đã thắng');assert.equal(await page.locator('.sl-lot').count(),4);
+ assert.equal(await page.locator('#sl-lots a[href="/cart"]').count(),1);
  assert.match(await page.locator('[data-lot="box"] time').textContent(),/^11:36:/);
  assert.match(await page.locator('[data-lot="paid"]').innerText(),/Keep Stack/);
  assert.match(await page.locator('[data-lot="expired"]').innerText(),/hết hạn/);
- await click('Đã thắng');assert.equal(await page.locator('.sl-lot').count(),3);
+ assert.match(await page.locator('[data-lot="ship"]').innerText(),/Đã bàn giao vận chuyển/);
+ await click('Tất cả');await checkCards();
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+});
+test('opening a shared link as its winner never surfaces private order, wallet or other lot details',async t=>{
+ const paid={...lot,shareCode:45670102,status:'paid',winner:true,paid:true,checkoutStatus:'paid',fulfillment:'stack',orderId:'SCM999',myMax:83129,end:now-1500,deadline:now+41700};
+ const unpaid={...paid,id:'other',title:'Một món riêng khác',shareCode:45670103,status:'won',paid:false,checkoutStatus:'pending'};
+ const {page,click,calls}=await shop(t,{path:'/dau-gia?page=45670102',width:320,lots:[paid,unpaid],wallet:{free:55555}});
+ assert.equal(await page.locator('.sl-lot').count(),1);
+ assert.match(await page.locator('#sl-lots').textContent(),/Đã kết thúc.+Giá chốt20\.000₫/);
+ assert.equal(await page.locator('#sl-wins:visible,#sl-legacy:visible,#sl-alerts a,#sl-badge:visible,#sl-lots a[href="/cart"]').count(),0);
+ assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/thanh toán|Keep Stack|giữ món|83\.129|SCM999|Một món riêng khác/i);
+ await click('Chia sẻ');
+ assert.equal(await page.getByLabel('Liên kết phiên đấu giá').inputValue(),'https://scmhobbystore.com/dau-gia?page=45670102');
+ assert.doesNotMatch(await page.locator('#sl-modal').textContent(),/thanh toán|Keep Stack|SCM999|83\.129|55\.555|Một món riêng khác/i);
+ assert.ok(calls.every(c=>['challenge','view'].includes(c.op)))
 });
 test('manager cannot bid and can open signed in administration',async t=>{
  const {page}=await shop(t,{manager:true,width:1280});assert.equal(await page.isVisible('#sl-manager'),true);
@@ -117,7 +151,8 @@ test('fresh challenge detects a new account and clears personal details',async t
 });
 
 test('prior winners keep their original 24 hour deadline',async t=>{
- const {page}=await shop(t,{lots:[{...lot,winner:true,status:'won',deadline:now+85000,end:now-1400,due:20000}]});
+ const {page,click}=await shop(t,{lots:[{...lot,winner:true,status:'won',deadline:now+85000,end:now-1400,due:20000}]});
+ await click('Đã thắng');
  assert.match(await page.locator('.sl-lot').innerText(),/24 giờ từ lúc thắng/);
  assert.match(await page.locator('.sl-lot time').textContent(),/^23:36:/)
 });
@@ -144,7 +179,7 @@ test('email form uses a fresh signed session and never submits an offer or repea
   assert.equal(r.op,'emailSave');
   s.email={...emailOnFile,source:'auction'};return {verified:true,now,email:s.email}
  }});
- assert.equal(await page.locator('[data-lot="older"] a[href="/cart"]').count(),1);
+ assert.equal(await page.locator('#sl-wins a[href="/cart"]').count(),1);
  assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0);
  await click('Bổ sung email để đặt giá');
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -231,7 +266,7 @@ test('customer must verify before offering, older wins stay payable without a ph
  const win={...lot,id:'older',winner:true,status:'won',deadline:now+85000,end:now-1400,due:20000};
  const {page,calls,click}=await shop(t,{lots:[lot,win],phone:unverified});
  assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0);
- assert.equal(await page.locator('[data-lot="older"] a[href="/cart"]').count(),1);
+ assert.equal(await page.locator('#sl-wins a[href="/cart"]').count(),1);
  assert.match(await page.locator('#sl-phone').innerText(),/Xác minh số điện thoại/);
  await click('Xác minh để đặt giá');
  await page.fill('#sl-number','1234');await click('Gửi yêu cầu xác minh');
@@ -339,6 +374,6 @@ test('auction ban updates in place and does not hide existing wins',async t=>{
  await page.locator('#sl-refresh').click();
  await page.locator('#sl-phone').getByText(/khóa vĩnh viễn/).waitFor();
  assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0);
- assert.equal(await page.locator('[data-lot=alreadywon] a[href="/cart"]').count(),1);
+ assert.equal(await page.locator('#sl-wins a[href="/cart"]').count(),1);
  assert.equal(calls.filter(o=>o.op==='offer').length,0)
 });

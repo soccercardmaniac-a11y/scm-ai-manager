@@ -186,3 +186,8 @@
  #scm-live .sl-grid :is(.sl-muted,.sl-live,.sl-count){font-size:12px}
 }
 @media(max-width:309px){#scm-live .sl-grid{grid-template-columns:minmax(0,1fr)}}
+
+#scm-live .sl-stats .sl-share{display:inline-flex;align-items:center;gap:5px;margin-left:auto;min-height:36px;padding:5px 9px;background:#eff6ff;border-radius:9px}
+#scm-live .sl-share:hover{background:#daeaff}
+#scm-live .sl-grid .sl-share{margin-left:0}
+#sl-body input[readonly]{width:100%;font-size:16px;color:#223d63;background:#f6f9ff;padding:10px;border:1px solid #ccdaeb;border-radius:9px}

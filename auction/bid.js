@@ -171,7 +171,12 @@ function priceGuide(){
 function link(text,href,cls='sl-btn'){const a=make('a',text,cls);a.href=href;return a}
 const verifyPath='/dau-gia?xac-minh=1';
 const verifyVisit=new URLSearchParams(location.search).get('xac-minh')==='1';
-const loginPath='/account/login?returnUrl='+(verifyVisit?encodeURIComponent(verifyPath):'/dau-gia');
+const sharePath=n=>'/dau-gia?page='+n;
+const validCode=n=>Number.isInteger(n)&&n>10000&&n<100000000;
+const pageNumber=new URLSearchParams(location.search).get('page');
+const target=/^[1-9]\d{4,7}$/.test(pageNumber)?Number(pageNumber):0;
+const direct=validCode(target);
+const loginPath='/account/login?returnUrl='+(direct?encodeURIComponent(sharePath(target)):verifyVisit?encodeURIComponent(verifyPath):'/dau-gia');
 const login=label=>link(label,loginPath);
 const contactOnly=()=>state?.phone?.mode==='contact';
 const phoneOK=()=>state?.phone?.verified===true||contactOnly()&&state.phone.present===true;
@@ -457,7 +462,7 @@ function paymentLabel(i){
  return payable(i)?'Bạn đã thắng':'Đang cập nhật kết quả'
 }
 function renderWins(all){
- const wins=all.filter(owned).sort((a,b)=>Number(payable(b))-Number(payable(a))||b.end-a.end);
+ const wins=logged&&state.verified?all.filter(owned):[];
  const unpaid=wins.filter(payable).sort((a,b)=>a.deadline-b.deadline);
  const alerts=pick('alerts'),section=pick('wins'),badge=pick('badge');
  alerts.replaceChildren();section.replaceChildren();section.hidden=!wins.length;
@@ -469,12 +474,7 @@ function renderWins(all){
   banner.append(text,make('span','Mở giỏ →'));alerts.append(banner)
  }
  section.append(make('h2','Món bạn thắng'));
- for(const i of wins.slice(0,4)){
-  const r=make('div',undefined,'sl-win');
-  r.append(make('strong',labelOf(i)),p(paymentLabel(i)+' · '+vnd(i.due??i.price)));
-  if(payable(i))r.append(countdown('Còn',i.deadline));
-  section.append(r)
- }
+ if(unpaid.length)section.append(link('Mở giỏ thắng đấu giá','/cart'));
  section.append(button('Xem tất cả món thắng',()=>choose('wins',true),'sl-link'))
 }
 function winnerInfo(i,box){
@@ -495,26 +495,19 @@ function actions(i,box){
   box.append(p(i.deposit?'Chỉ xem lại. Khoản cọc cũ được hoàn khi phiên kết thúc.':'Phiên thử chỉ để xem lại.'));return
  }
  if(!sale(i)){box.append(p('Xem trước sản phẩm. Phiên chưa nhận giá.'));return}
- if(i.paused){box.append(p(msg.review));return}
- if(i.winner){winnerInfo(i,box);return}
+ if(i.paused){if(filter==='wins')box.append(p(msg.review));return}
+ if(i.winner){if(filter==='wins'&&logged&&state.verified)winnerInfo(i,box);return}
  if(i.status==='upcoming'){box.append(p('Bắt đầu lúc '+when(i.start)));return}
- if(!active(i)){
-  if(i.myMax&&i.status==='won')box.append(p('Bạn chưa thắng phiên này.'));
-  return
- }
- if(i.myMax){
-  box.append(make('div',i.leading?'Bạn đang dẫn đầu':'Bạn đã bị vượt giá','sl-state'+(i.leading?'':' sl-out')),pair('Mức tối đa của bạn',vnd(i.myMax)))
- }
- if(state.manager){box.append(p('Tài khoản cửa hàng chỉ xem và quản lý phiên.'));return}
- if(state.auctionBanned){box.append(p('Đã khóa quyền đấu giá.'));return}
+ if(!active(i)||state.manager||state.auctionBanned)return;
  if(!state.live||!opened(i)){box.append(p(i.next>cap?'Đã đạt mức giới hạn.':'Tạm dừng nhận giá.'));return}
- box.append(pair(i.leading?'Có thể nâng từ':'Đặt từ',vnd(i.next)));
+ // The leader's private minimum is their ceiling plus one. Only show it in the bid dialog.
+ if(!i.leading)box.append(pair('Đặt từ',vnd(i.next)));
  if(!logged){box.append(login('Đăng nhập để đặt giá'));return}
  if(needsProfile()){
   const stage=phoneStage();
   box.append(button(stage==='email'?'Bổ sung email để đặt giá':stage==='contact'?'Bổ sung số để đặt giá':stage==='unavailable'?'Kiểm tra thông tin':'Xác minh để đặt giá',()=>openPhone()));return
  }
- if(allowed(i))box.append(button(i.leading?'Nâng giá tối đa':'Đặt giá tối đa',()=>bid(i)))
+ if(allowed(i))box.append(button('Đặt giá tối đa',()=>bid(i)))
 }
 // Auction catalogue. Keep inputs mounted during live price refreshes.
 const kinds={box:'Box',pack:'Pack',single:'Thẻ lẻ',supplies:'Supplies',other:'Khác'};
@@ -574,6 +567,31 @@ tools.append(order,kind,priceButton,views);line.append(count,clear,query);notice
 function resetSearch(){
  low=high=null;kind.value=query.value='';order.value='default';refreshList()
 }
+function shareButton(i){
+ const url='https://scmhobbystore.com'+sharePath(i.shareCode);
+ const title=labelOf(i)+' | SCM Hobby Store';
+ const b=button('Chia sẻ',()=>{
+  const field=make('input'),result=p('');
+  field.readOnly=true;field.value=url;field.setAttribute('aria-label','Liên kết phiên đấu giá');
+  field.onclick=()=>field.select();
+  result.setAttribute('role','status');
+  const copy=button('Sao chép liên kết',async()=>{
+   try{
+    await navigator.clipboard.writeText(url);
+    result.textContent='Đã sao chép liên kết.'
+   }catch{
+    field.focus();field.select();result.textContent='Hãy sao chép đường dẫn đã chọn.'
+   }
+  });
+  show('Chia sẻ phiên đấu giá',make('h3',labelOf(i)),field,copy,result);
+  if(navigator.share)copy.after(button('Chia sẻ qua ứng dụng',async()=>{
+   try{await navigator.share({title,text:labelOf(i),url})}
+   catch(e){if(e.name!=='AbortError')result.textContent='Bạn có thể sao chép liên kết ở trên.'}
+  },'sl-btn sl-alt'))
+ },'sl-share');
+ b.insertAdjacentHTML('afterbegin','<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.5l6.8-4m-6.8 7 6.8 4"/></svg>');
+ return b
+}
 function lot(i){
  const article=make('article',undefined,'sl-panel sl-lot');
  article.dataset.lot=i.id;
@@ -598,6 +616,7 @@ function lot(i){
  if(i.bids)stats.append(button(i.bids+' lượt đặt',()=>recent(i),'sl-link'));
  else stats.append(make('span','Chưa có lượt đặt'));
  if(i.participants)stats.append(make('span',i.participants+' người'));
+ if(validCode(i.shareCode))stats.append(shareButton(i));
  info.append(price,stats);
  if(i.end)more.append(pair('Kết thúc',when(i.end)));
  if(active(i))more.append(pair('Bước giá hiện tại',vnd(i.step||stepFor(i.price))));
@@ -608,6 +627,10 @@ const filters=[['all','Tất cả'],['open','Đang mở'],['mine','Của tôi'],
 for(const [id,title] of filters){
  const b=button(title,()=>choose(id),'sl-tab');
  b.dataset.filter=id;b.setAttribute('aria-pressed',String(id===filter));pick('filters').append(b)
+}
+if(direct){
+ grid=false;tools.hidden=line.hidden=pick('filters').hidden=true;
+ pick('filters').before(link('← Tất cả phiên đấu giá','/dau-gia','sl-link'))
 }
 function choose(id,scroll=false){
  filter=id;
@@ -660,14 +683,20 @@ function render(){
  if(key===renderKey)return;
  renderKey=key;
  pick('manager').hidden=!state.manager;
- renderWins(all);legacy();phonePanel();
- const list=catalogue(all,q);
+ if(!direct){renderWins(all);legacy()}
+ phonePanel();
+ const list=direct?all.filter(i=>i.shareCode===target):catalogue(all,q);
+ if(direct)document.title=(list.length?labelOf(list[0]):'Đấu giá')+' | SCM Hobby Store';
  const previous=document.activeElement;
  const row=previous?.closest('[data-lot]')?.dataset.lot;
  const open=new Set(Array.from(lots.querySelectorAll('details[open]'),d=>d.closest('[data-lot]').dataset.lot));
  const nodes=list.map(lot);
  for(const node of nodes)if(open.has(node.dataset.lot))node.querySelector('details')?.setAttribute('open','');
- if(!nodes.length||(clear.hidden&&filter==='all'&&list.every(i=>i.practice)))nodes.unshift(blank(!clear.hidden));
+ if(direct&&!nodes.length){
+  const empty=make('div',undefined,'sl-panel sl-empty');
+  empty.append(make('h2','Phiên này không còn hiển thị'),link('Xem các phiên khác','/dau-gia'));
+  nodes.push(empty)
+ }else if(!nodes.length||(!direct&&clear.hidden&&filter==='all'&&list.every(i=>i.practice)))nodes.unshift(blank(!clear.hidden));
  lots.replaceChildren(...nodes);
  if(row){
   const current=nodes.find(n=>n.dataset.lot===row);
@@ -814,7 +843,7 @@ root.querySelector('[data-sl="close"]').onclick=()=>{if(!busy)modal.close()};
 modal.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
 modal.addEventListener('close',()=>{phoneScreen='';phoneSignature='';editing=null;body.replaceChildren();pick('error').textContent='';if(!busy&&Date.now()-lastReload>3000)reload()});
 if(new URLSearchParams(location.search).get('quan-tri')==='1'){management();return}
-if(!logged&&verifyVisit)root.querySelector('[data-scm-account="guest"]').href=loginPath;
+if(!logged&&(verifyVisit||direct))root.querySelector('[data-scm-account="guest"]').href=loginPath;
 pick('refresh').onclick=()=>reload(true);
 pick('steps').onclick=priceGuide;
 window.addEventListener('pageshow',e=>{if(e.persisted){clearPersonal();reload(true)}});

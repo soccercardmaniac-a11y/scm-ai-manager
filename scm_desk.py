@@ -1,5 +1,6 @@
 """SCM auction management. All data and mutations require verified Sapo owner identity."""
 import base64
+from contextlib import closing
 import hashlib
 import json
 import os
@@ -44,6 +45,18 @@ DB_SCHEMA = (
        opid TEXT PRIMARY KEY, cid TEXT NOT NULL, digest TEXT NOT NULL, at BIGINT NOT NULL,
        action TEXT NOT NULL, subject TEXT NOT NULL)""",
     "CREATE INDEX IF NOT EXISTS scma_item_by_phase ON scma_item(phase,updated)",
+    # A published item keeps its link across restarts, preview -> sale, and
+    # VACUUM. A relist has its own lot and cannot inherit an old link.
+    """CREATE TABLE IF NOT EXISTS scma_share(
+       id INTEGER PRIMARY KEY AUTOINCREMENT,
+       lot TEXT UNIQUE NOT NULL REFERENCES scma_item(id))""",
+    """INSERT INTO scma_share(lot) SELECT i.id FROM scma_item i
+       WHERE i.phase IN ('preview','listed') AND NOT EXISTS
+             (SELECT 1 FROM scma_share WHERE lot=i.id)
+       ORDER BY i.updated,i.id""",
+    """CREATE TRIGGER IF NOT EXISTS scma_share_on_publish AFTER UPDATE OF phase ON scma_item
+       WHEN NEW.phase IN ('preview','listed') AND NOT EXISTS (SELECT 1 FROM scma_share WHERE lot=NEW.id)
+       BEGIN INSERT INTO scma_share(lot) VALUES(NEW.id); END""",
     scm_exercise.SCHEMA,
     scm_exercise.FREE_BIDS,
     scm_exercise.DAY_SCHEMA,
@@ -56,10 +69,71 @@ def photo_url(item, photo):
     return SERVICE + '/media/' + item + '/' + photo + '.jpg'
 
 
+# Sapo's current_page also carries short-lived login challenges >= 100000000.
+# A share number is public and must never be interpreted as proof of identity.
+SHARE_OFFSET = 10000
+SHARE_LIMIT = 100000000
+
+
+def _share_code(row, now, sales):
+    """Mirror the anonymous window of scm_auctions.public without running advance."""
+    n=row['share_id']
+    if n is None or not 0<n<SHARE_LIMIT-SHARE_OFFSET:
+        return None
+    if row['phase']=='preview':
+        if row['stop'] and row['stop']<=now:return None
+    elif sales and row['phase']=='listed' and row['sale_status'] in ('open','won','empty','expired','paid'):
+        # Crawlers may arrive before the scheduler has closed a stale open lot.
+        until=row['sale_deadline'] or row['sale_stop']+(
+            scm_auctions.PAYMENT_SECONDS if row['sale_bids'] else scm_auctions.DAY)
+        if until<=now:return None
+    else:
+        return None
+    return SHARE_OFFSET+n
+
+
+SHARE_FIELDS = """h.id AS share_id,s.status AS sale_status,s.deadline AS sale_deadline,
+                  s.stop AS sale_stop,s.bids AS sale_bids"""
+
+
+def _read_share(db,sql,*args):
+    # No writer lock, order settlement or member lookup on social crawler GETs.
+    path=Path(db.path).resolve().as_uri()+'?mode=ro'
+    with closing(sqlite3.connect(path,uri=True,timeout=3)) as con:
+        con.row_factory=sqlite3.Row
+        return con.execute(sql,args).fetchone()
+
+
+def example(db):
+    """A public open sale number for storefront release verification."""
+    if not getattr(db,'bid_mode',False):return None
+    now=db.now()
+    row=_read_share(db,"""SELECT h.id FROM scma_share h JOIN scma_item i ON i.id=h.lot
+                       JOIN scma_sale s ON s.lot=i.id WHERE i.phase='listed' AND s.status='open'
+                       AND s.start<=? AND s.stop>? AND h.id BETWEEN 1 AND ?
+                       ORDER BY s.start DESC,h.id DESC LIMIT 1""",now,now,SHARE_LIMIT-SHARE_OFFSET-1)
+    return SHARE_OFFSET+row['id'] if row else None
+
+
+def public_cover(db,code):
+    require(type(code) in (int,str) and re.fullmatch('[1-9][0-9]{4,7}',str(code))
+            and SHARE_OFFSET<int(code)<SHARE_LIMIT,'missing',404)
+    row=_read_share(db,f"""SELECT i.phase,i.stop,i.photos,{SHARE_FIELDS}
+                        FROM scma_share h JOIN scma_item i ON i.id=h.lot
+                        LEFT JOIN scma_sale s ON s.lot=h.lot WHERE h.id=?""",int(code)-SHARE_OFFSET)
+    require(row and _share_code(row,db.now(),getattr(db,'bid_mode',False))==int(code),'missing',404)
+    photos=json.loads(row['photos'])
+    require(photos and re.fullmatch('[a-f0-9]{64}',photos[0]),'missing',404)
+    path=Path(db.path).parent/'scm-auction-media'/(photos[0]+'.jpg')
+    require(not path.parent.is_symlink() and path.is_file() and not path.is_symlink(),'missing',404)
+    return path.read_bytes()
+
+
 def decorate(tx, out):
     """Only public metadata. A preview never participates in bidding or payments."""
     visible = {item['id']:item for item in out['lots']}
-    rows=tx.rows("""SELECT i.*,c.category,r.source FROM scma_item i LEFT JOIN scma_category c ON c.lot=i.id
+    rows=tx.rows(f"""SELECT i.*,c.category,r.source,{SHARE_FIELDS} FROM scma_item i LEFT JOIN scma_category c ON c.lot=i.id
+                    LEFT JOIN scma_share h ON h.lot=i.id LEFT JOIN scma_sale s ON s.lot=i.id
                     LEFT JOIN scma_relist r ON r.child=i.id
                     WHERE i.phase IN ('listed','preview') ORDER BY i.updated DESC""")
     for row in rows:
@@ -77,6 +151,8 @@ def decorate(tx, out):
             item=visible[lot]
         else:
             continue
+        code=_share_code(row,out['now'],out.get('saleMode'))
+        if code and photos:item['shareCode']=code
         if row['source'] and item['status'] in ('open','upcoming','preview','won') and scm_nonpayment.conflict(tx,lot):
             item.update(readOnly=True,paused=True)
             if item.get('winner'):item['checkoutStatus']='review'
@@ -607,6 +683,20 @@ def install(mcp,secret,engine,info):
             args=request.path_params
             raw=await run_in_threadpool(photo_bytes,engine.db,args['lot'],args['key'],True)
             return Response(raw,headers={**common,'Content-Security-Policy':"default-src 'none'"},media_type='image/jpeg')
+        except Exception:
+            return Response(status_code=404,headers=common)
+
+    @mcp.custom_route('/scm/auction/share/{code}.jpg',methods=['GET','HEAD'])
+    async def cover(request):
+        try:
+            code=request.path_params['code']
+            if code=='store':
+                raw=await run_in_threadpool((ROOT/'auction'/'share.jpg').read_bytes)
+            else:
+                raw=await run_in_threadpool(public_cover,engine.db,code)
+            return Response(raw,headers={'Cache-Control':'public, max-age=120',
+                          'X-Content-Type-Options':'nosniff','Content-Security-Policy':"default-src 'none'"},
+                          media_type='image/jpeg')
         except Exception:
             return Response(status_code=404,headers=common)
 

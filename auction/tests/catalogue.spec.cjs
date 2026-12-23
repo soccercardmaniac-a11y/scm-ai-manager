@@ -18,7 +18,7 @@ async function shop(t,width=375){
   ['pack','SCM 2025/26',75000,290,8],
   ['supplies','SCM Toploader 35PT',35000,700,2],
   ['other','SCM',14000,-50,6]
- ].map(([category,title,price,delta,bids],k)=>({sale:true,proxy:true,deposit:0,id:category,title,category,image:'/img',description:'Chi tiết sản phẩm '+title,status:delta<0?'won':'open',opening:0,price,next:price+1000,start:now-80+k,end:now+delta,participants:bids,bids}));
+ ].map(([category,title,price,delta,bids],k)=>({sale:true,proxy:true,deposit:0,id:category,shareCode:45670101+k,title,category,image:'/img',description:'Chi tiết sản phẩm '+title,status:delta<0?'won':'open',opening:0,price,next:price+1000,start:now-80+k,end:now+delta,participants:bids,bids}));
  const page=await browser.newPage({viewport:{width,height:820}}),errors=[];
  page.on('pageerror',e=>errors.push(e.message));page.setDefaultTimeout(3500);
  const headers={'access-control-allow-origin':'*','access-control-allow-methods':'POST,OPTIONS','access-control-allow-headers':'content-type'};
@@ -40,6 +40,7 @@ async function shop(t,width=375){
 test('list and grid keep filters, square pictures, direct actions, details and live updates at mobile and desktop widths',async t=>{
  const {page,lots,ids,click}=await shop(t,320);
  assert.equal(await page.locator('.sl-grid').count(),0);
+ assert.equal(await page.locator('.sl-lot .sl-share').count(),5);
  await click('Đang mở');await click('Lưới');
  assert.equal((await ids()).length,4);
  for(const width of [320,375,430,560,980,1280]){
@@ -51,12 +52,76 @@ test('list and grid keep filters, square pictures, direct actions, details and l
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
  }
  assert.equal(await page.locator('.sl-grid .sl-btn[href*="/account/login"]').count(),4);
+ assert.equal(await page.locator('.sl-grid .sl-share').count(),4);
  await page.locator('[data-lot="box"] summary').click();
  lots[0].price=80000;lots[0].bids=1;
  await page.locator('#sl-refresh').click();await page.locator('[data-lot="box"] .sl-price').getByText('80.000₫').waitFor();
  assert.ok(await page.isVisible('[data-lot="box"] .sl-description'));
  await page.reload();await page.waitForSelector('.sl-grid .sl-lot');
  await click('Danh sách');assert.equal(await page.locator('.sl-grid').count(),0)
+});
+test('native sharing and copy give the same canonical URL without current host, tracking or private URL data',async t=>{
+ const {page,click,lots}=await shop(t,320);
+ await page.goto('https://shop.test/dau-gia?hien-thi=luoi&tracking=test&account=11#private');
+ await page.evaluate(()=>{
+  Object.defineProperty(navigator,'share',{value:async data=>{window.shared=data}});
+  Object.defineProperty(navigator,'clipboard',{value:{writeText:async url=>{window.copied=url}}})
+ });
+ const url='https://scmhobbystore.com/dau-gia?page=45670102',title=lots[1].title;
+ await page.locator('.sl-grid [data-lot="single"] .sl-share').click();
+ const field=page.getByLabel('Liên kết phiên đấu giá');
+ assert.equal(await field.inputValue(),url);assert.ok(await field.evaluate(el=>el.readOnly));
+ assert.ok(await page.locator('#sl-modal').evaluate(el=>el.scrollWidth<=el.clientWidth&&document.documentElement.scrollWidth<=innerWidth));
+ await click('Chia sẻ qua ứng dụng');
+ assert.deepEqual(await page.evaluate(()=>window.shared),{title:title+' | SCM Hobby Store',text:title,url});
+ await click('Sao chép liên kết');
+ await page.getByText('Đã sao chép liên kết.').waitFor();
+ assert.equal(await page.evaluate(()=>window.copied),url);
+ await click('Đóng');
+ await page.locator('[data-lot="box"] .sl-share').click();
+ assert.equal(await field.inputValue(),'https://scmhobbystore.com/dau-gia?page=45670101')
+});
+test('manual selection remains available with no native share and clipboard permission denied',async t=>{
+ const {page,click,lots}=await shop(t,320);
+ await page.evaluate(()=>{
+  Object.defineProperty(navigator,'share',{value:undefined});
+  Object.defineProperty(navigator,'clipboard',{value:{writeText:async()=>{throw new DOMException('Denied','NotAllowedError')}}})
+ });
+ await page.locator('[data-lot="other"] .sl-share').click();
+ assert.equal(await page.getByRole('button',{name:'Chia sẻ qua ứng dụng'}).count(),0);
+ await click('Sao chép liên kết');await page.getByText('Hãy sao chép đường dẫn đã chọn.').waitFor();
+ assert.equal(await page.getByLabel('Liên kết phiên đấu giá').evaluate(el=>el.value.slice(el.selectionStart,el.selectionEnd)),
+              'https://scmhobbystore.com/dau-gia?page=45670105');
+ await click('Đóng');
+ for(const [k,bad] of [10000,100000000,12.5,'45670102&redirect=bad',null].entries())lots[k].shareCode=bad;
+ await page.locator('#sl-refresh').click();
+ await page.locator('.sl-share').first().waitFor({state:'detached'});
+ assert.equal(await page.locator('.sl-lot').count(),5)
+});
+test('shared guest link opens one mobile lot, returns both login controls to that lot and handles expiry',async t=>{
+ const {page,ids,lots}=await shop(t,320);
+ const path='/dau-gia?page=45670103';
+ await page.goto('https://shop.test'+path+'&hien-thi=luoi&tracking=test#private');
+ await page.locator('[data-lot="pack"]').waitFor();
+ assert.deepEqual(await ids(),['pack']);
+ assert.equal(await page.title(),lots[2].title+' | SCM Hobby Store');
+ assert.equal(await page.locator('#sl-filters:visible,.sl-tools:visible,.sl-grid:visible,#sl-wins:visible').count(),0);
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ assert.equal(await page.locator('#sl-lots .sl-share').count(),1);
+ assert.equal(await page.getByRole('link',{name:/Tất cả phiên đấu giá/}).getAttribute('href'),'/dau-gia');
+ const links=await page.locator('a[href*="/account/login"]').evaluateAll(els=>els.map(el=>el.href));
+ assert.ok(links.length>=2);
+ for(const link of links)assert.equal(new URL(link).searchParams.get('returnUrl'),path);
+ lots.splice(2,1);await page.locator('#sl-refresh').click();
+ const missing=async()=>{
+  await page.getByText('Phiên này không còn hiển thị').waitFor();
+  assert.deepEqual(await ids(),[]);
+  assert.equal(await page.title(),'Đấu giá | SCM Hobby Store');
+  assert.equal(await page.locator('#sl-lots .sl-share').count(),0);
+  assert.equal(await page.getByRole('link',{name:'Xem các phiên khác'}).getAttribute('href'),'/dau-gia')
+ };
+ await missing();
+ await page.goto('https://shop.test/dau-gia?page=87654321');await missing()
 });
 test('sort and compose category, active status and accent-insensitive search filters',async t=>{
  const {page,ids,click}=await shop(t),sort=page.getByLabel('Sắp xếp'),kind=page.getByLabel('Loại sản phẩm');

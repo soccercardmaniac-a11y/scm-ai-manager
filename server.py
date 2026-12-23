@@ -134,7 +134,8 @@ def update_home_title(client):
     if [str(t['id']) for t in themes if t.get('role')=='main'] != ['1190063']:
         raise JobError('Active theme changed; no write')
     original = get_asset(client,1190063,key)
-    if title_adjustment_verified(original,expected):
+    from scm_social import original as without_social
+    if title_adjustment_verified(without_social(original),expected):
         report['state']='already_verified'
         return
     if digest(original) != expected:
@@ -166,6 +167,9 @@ def inspect_store(client):
         return
     for key,expected in meta['targets'].items():
         value = get_asset(client,1190063,key)
+        if key=='layouts/theme.bwt':
+            import scm_social
+            value=scm_social.original(value)
         if key=='templates/cart.bwt':
             from scm_store_actions import original
             value=original(key,value.replace('\r\n','\n'))
@@ -295,7 +299,7 @@ async def health(request):
 
 import scm_identity,scm_portal,scm_ledger,scm_hold,scm_desk,logging
 logging.getLogger("httpx").setLevel(logging.WARNING)
-auction_status=theme_info['auction_release']={'tag':'scm-bid-44','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+auction_status=theme_info['auction_release']={'tag':'scm-bid-45','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
 import scm_sms_preflight
 # Free sandbox verification for a newly configured project, never a live OTP.
 if os.getenv('SCM_EOTP_ENABLED')!='1':
@@ -314,6 +318,8 @@ def check_auction_support():
         except Exception as exc:
             auction_status['listing_copy']=type(exc).__name__
         with httpx.Client(auth=(KEY,SECRET),timeout=22,follow_redirects=False,trust_env=False) as c:
+            import scm_social
+            scm_social.publish(c,api,get_asset,auction_status,auction_engine,title_adjustment_verified)
             scm_hold.run(c,api,listing,auction_status)
             from scm_store_actions import run
             run(c,api,get_asset,auction_status)
