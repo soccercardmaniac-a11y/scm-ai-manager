@@ -152,11 +152,14 @@ def publish(tx, item, t):
     require(all(item.get(k) == row[k] for k in ('opening', 'start', 'stop')), 'changed')
     start, stop, opening = row['start'], row['stop'], row['opening']
     require(type(start) is int and type(stop) is int and t <= start < stop <= 10**10, 'time')
-    require(type(opening) is int and 1 <= opening <= LIMIT, 'minimum')
+    require(type(opening) is int and 0 <= opening <= LIMIT, 'minimum')
     photos = json.loads(row['photos'])
     require(isinstance(photos, list) and 1 <= len(photos) <= 4 and
             all(isinstance(p, str) and re.fullmatch('[a-f0-9]{64}', p) for p in photos), 'photo_required')
     require(not tx.one('SELECT lot FROM scma_sale WHERE lot=?', key), 'duplicate')
+    # scma_item keeps the advertised opening. The sale ledger stores the
+    # first payable price, which must be positive even for a zero start.
+    opening = opening or increment(0)
     tx.do("""INSERT INTO scma_sale(lot,start,stop,opening,status,price)
              VALUES(?,?,?,?,'open',?)""", key, start, stop, opening, opening)
     return key
@@ -287,7 +290,7 @@ def public(tx, cid, t):
     """Sale cards and the authenticated winner's cart. No customer identifiers."""
     from scm_desk import photo_url
     advance(tx, t)
-    rows = tx.rows("""SELECT s.*,i.title,i.photos FROM scma_sale s JOIN scma_item i ON i.id=s.lot
+    rows = tx.rows("""SELECT s.*,i.title,i.photos,i.opening AS advertised FROM scma_sale s JOIN scma_item i ON i.id=s.lot
                     WHERE i.phase='listed' AND s.status<>'cancelled'
                       AND (s.status='open' OR COALESCE(s.deadline,s.stop+?)>? OR s.leader=?)
                     ORDER BY s.start DESC, s.lot""", DAY, t, cid)
@@ -299,7 +302,8 @@ def public(tx, cid, t):
         winner = owns_result(row, cid)
         recent = tx.rows('SELECT cid,price,at FROM scma_sale_bid WHERE lot=? ORDER BY n DESC LIMIT 8', key)
         item = dict(id=key, title=row['title'], image=photo_url(key, json.loads(row['photos'])[0]),
-                    start=row['start'], end=row['stop'], price=row['price'], opening=row['opening'],
+                    start=row['start'], end=row['stop'], price=row['price'] if row['bids'] else row['advertised'],
+                    opening=row['advertised'],
                     step=increment(row['price']), bids=row['bids'], deposit=0, sale=True, proxy=True,
                     paymentHours=payment_hours(row),
                     status='won' if not winner and status in ('paid', 'expired') else status,

@@ -54,6 +54,19 @@ class Auctions(unittest.TestCase):
         self.assertEqual(len(rows), 1)
         return rows[0]
 
+    def test_zero_start(self):
+        self.publish(opening=0)
+        card=self.card()
+        self.assertEqual((card['opening'],card['price'],card['next']),(0,0,1000))
+        for low in (0,999):
+            with self.assertRaises(Stop): self.submit(A,offer(low,0))
+        self.submit(A,offer(50000,0))
+        self.assertEqual(self.card()['price'],1000)
+        self.assertEqual(self.card()['next'],2000)
+        self.t=self.stop
+        self.assertEqual(self.card(A)['due'],1000)
+        self.assertEqual(self.card(A)['deadline'],self.stop+43200)
+
     def test_increments(self):
         expected = [(1, 1000), (20000, 5000), (100000, 10000), (500000, 20000),
                     (2000000, 50000), (5000000, 100000), (10000000, 200000),
@@ -118,7 +131,7 @@ class Auctions(unittest.TestCase):
         self.assertEqual(self.card()['bids'], 4)
 
     def test_invalid_start_end_and_requests(self):
-        for args in (dict(opening=0), dict(opening=sales.LIMIT + 1), dict(photos=[]),
+        for args in (dict(opening=-1), dict(opening=sales.LIMIT + 1), dict(photos=[]),
                      dict(photos=['x']), dict(start=self.t-1), dict(start=self.stop)):
             with self.assertRaises(Stop):
                 self.publish(**args)

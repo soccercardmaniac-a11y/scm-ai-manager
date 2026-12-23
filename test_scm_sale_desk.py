@@ -218,7 +218,7 @@ class SaleDesk(unittest.TestCase):
         command=cmd('publishSale',id=lot,rev=2)
         self.assertEqual(desk.mutate(self.engine,OWNER,command),desk.mutate(self.engine,OWNER,command))
         out=desk.overview(self.engine)
-        self.assertEqual((out['saleMode'],out['minimum'],out['hold']),(True,1,0))
+        self.assertEqual((out['saleMode'],out['minimum'],out['hold']),(True,0,0))
         self.assertNotIn('qrTest',out)
         self.assertEqual(out['items'][0]['status'],'upcoming')
         self.assertEqual(desk.photo_bytes(self.db,lot,key,True),base64.b64decode(PHOTO))
@@ -236,8 +236,16 @@ class SaleDesk(unittest.TestCase):
         self.assertEqual(desk.photo_bytes(self.db,lot,key,False),base64.b64decode(PHOTO))
         self.assertFalse(self.db.snapshot()['lots'])
 
+    def test_zero_advertised(self):
+        lot=self.write('save',**{**self.fields,'opening':0,'start':None})
+        self.write('publishNow',id=lot,rev=1)
+        item=desk.overview(self.engine)['items'][0]
+        self.assertEqual((item['opening'],item['price']),(0,0))
+        card=self.db.snapshot()['lots'][0]
+        self.assertEqual((card['opening'],card['price'],card['next']),(0,0,1000))
+
     def test_publish_preconditions(self):
-        for opening in (0,True,-1,sale.LIMIT+1):
+        for opening in (None,True,-1,sale.LIMIT+1):
             self.assertRaises(Stop,self.write,'save',**{**self.fields,'opening':opening})
         empty=self.write('save',**{**self.fields,'photos':[]})
         self.assertRaisesRegex(Stop,'photo_required',self.write,'publishSale',id=empty,rev=1)

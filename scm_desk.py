@@ -221,7 +221,9 @@ def lots(tx,now,sale_mode=False):
         item['price']=item['opening']
         if item['phase']=='listed' and item['id'] in sales:
             import scm_winpay
-            item.update(sales[item['id']])
+            advertised=item['opening']
+            item.update(sales[item['id']],opening=advertised)
+            if not item['bids']:item['price']=advertised
             item.update(scm_winpay.admin(tx,item['id']))
         elif item['phase']=='listed':
             l=active.pop(item['id'])
@@ -263,7 +265,7 @@ def save(db,tx,data,t):
     title=string(data.get('title'),155)
     description=string(data.get('description',''),2400,True)
     sale_mode=getattr(db,'bid_mode',False)
-    opening=integer(data.get('opening'),1,scm_auctions.LIMIT if sale_mode else 10**9)
+    opening=integer(data.get('opening'),0 if sale_mode else 1,scm_auctions.LIMIT if sale_mode else 10**9)
     step=scm_auctions.increment(opening) if sale_mode else integer(data.get('step'),1,10**8)
     start,stop=data.get('start'),data.get('stop')
     for stamp in (start,stop):
@@ -309,7 +311,7 @@ def overview(engine):
         db.advance(tx,t)
         out=dict(now=t,items=lots(tx,t,sale_mode),saleMode=sale_mode,
             live=ready(engine) and (not sale_mode or engine.provider is not None),
-            hold=0 if sale_mode else HOLD,minimum=1 if sale_mode else 1000000,
+            hold=0 if sale_mode else HOLD,minimum=0 if sale_mode else 1000000,
             withdrawals=tx.rows("SELECT id,cid,amount,at,status,payout FROM scma_withdrawal ORDER BY CASE WHEN status IN ('pending','approved') THEN 0 ELSE 1 END,at DESC"),
             review=tx.rows("SELECT lot,cid,oid,amount,code,kind,created FROM scma_intent WHERE status='review' ORDER BY created DESC"))
         if sale_mode:

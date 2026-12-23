@@ -10,7 +10,7 @@ const vn=t=>t?new Date((t+25200)*1000).toISOString().slice(0,16):'';
 const stamp=s=>s?Date.parse(s+':00+07:00')/1000:null;
 const jpeg='data:image/jpeg;base64,';
 const states={oldtest:'Thử cũ · Chờ hoàn',testing:'Đang thử cọc',finished:'Đã kết thúc',draft:'Bản nháp',archived:'Lưu trữ',preview:'Đang giới thiệu',expired:'Hết hạn',open:'Đang đấu',upcoming:'Sắp mở',won:'Có người thắng',empty:'Không có giá',cancelled:'Đã hủy',pending:'Chờ duyệt',approved:'Chờ chuyển tiền',rejected:'Đã từ chối',sent:'Đã chuyển',revoked:'Khách đã hủy',held:'Đang giữ',applied:'Đã khấu trừ',returned:'Đã hoàn ví',created:'Đã tạo',waiting:'Đang chờ',review:'Cần đối soát',paid:'Đã thanh toán',unpaid:'Chờ thanh toán'};
-const errors={session:'Phiên đăng nhập đã hết. Hãy đăng nhập lại bằng tài khoản quản lý.',forbidden:'Tài khoản này không có quyền quản lý.',storage:'Chưa kết nối được ổ lưu trữ.',invalid:'Kiểm tra lại thông tin vừa nhập.',offline:'Chưa mở được phiên. Hãy kiểm tra kết nối dịch vụ đấu giá và tải lại trang.',missing:'Không tìm thấy dữ liệu. Hãy tải lại trang.',changed:'Dữ liệu đã thay đổi. Hãy cập nhật lại trước khi tiếp tục.',locked:'Hãy ẩn bản giới thiệu trước khi sửa. Phiên đã lên lịch được khóa nội dung.',photo:'Ảnh không hợp lệ. Hãy chọn ảnh JPG, PNG hoặc WebP khác.',duplicate_photo:'Đã có ảnh này. Mỗi ảnh chỉ cần tải một lần.',photo_required:'Thêm ít nhất một ảnh trước khi đăng.',disk:'Ổ lưu ảnh sắp đầy. Hãy kiểm tra dung lượng trên máy chủ.',time:'Kiểm tra giờ mở và giờ chốt. Giờ chốt phải sau giờ mở và chưa trôi qua.',minimum:'Giá khởi điểm phải từ 1₫ và nằm trong giới hạn cho phép.',duplicate:'Thao tác hoặc mã giao dịch đã được ghi nhận. Hãy cập nhật lại.',slow:'Thao tác quá nhanh. Hãy đợi một phút rồi thử lại.',variant:'Kiểm tra mã SKU, tồn kho và giá bán trên Sapo.',invalid_product:'Nhập mã sản phẩm Sapo bằng số.',not_published:'Sản phẩm thanh toán chưa hiển thị trên Sapo.',already_used:'Sản phẩm này đã dùng để thanh toán phiên khác.',payment_started:'Khách đã bắt đầu thanh toán.',service:'Chưa xác nhận được kết quả. Hãy kiểm tra lại danh sách trước khi thực hiện lại.'};
+const errors={session:'Phiên đăng nhập đã hết. Hãy đăng nhập lại bằng tài khoản quản lý.',forbidden:'Tài khoản này không có quyền quản lý.',storage:'Chưa kết nối được ổ lưu trữ.',invalid:'Kiểm tra lại thông tin vừa nhập.',offline:'Chưa mở được phiên. Hãy kiểm tra kết nối dịch vụ đấu giá và tải lại trang.',missing:'Không tìm thấy dữ liệu. Hãy tải lại trang.',changed:'Dữ liệu đã thay đổi. Hãy cập nhật lại trước khi tiếp tục.',locked:'Hãy ẩn bản giới thiệu trước khi sửa. Phiên đã lên lịch được khóa nội dung.',photo:'Ảnh không hợp lệ. Hãy chọn ảnh JPG, PNG hoặc WebP khác.',duplicate_photo:'Đã có ảnh này. Mỗi ảnh chỉ cần tải một lần.',photo_required:'Thêm ít nhất một ảnh trước khi đăng.',disk:'Ổ lưu ảnh sắp đầy. Hãy kiểm tra dung lượng trên máy chủ.',time:'Kiểm tra giờ mở và giờ chốt. Giờ chốt phải sau giờ mở và chưa trôi qua.',minimum:'Giá khởi điểm phải từ 0₫ và nằm trong giới hạn cho phép.',duplicate:'Thao tác hoặc mã giao dịch đã được ghi nhận. Hãy cập nhật lại.',slow:'Thao tác quá nhanh. Hãy đợi một phút rồi thử lại.',variant:'Kiểm tra mã SKU, tồn kho và giá bán trên Sapo.',invalid_product:'Nhập mã sản phẩm Sapo bằng số.',not_published:'Sản phẩm thanh toán chưa hiển thị trên Sapo.',already_used:'Sản phẩm này đã dùng để thanh toán phiên khác.',payment_started:'Khách đã bắt đầu thanh toán.',service:'Chưa xác nhận được kết quả. Hãy kiểm tra lại danh sách trước khi thực hiện lại.'};
 const paths={add:'M5 12h14M12 5v14',back:'m10 5-7 7 7 7M3 12h18',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6',refresh:'M21 5v6h-6M3 19v-6h6M20 10a8 8 0 0 0-15-2M4 14a8 8 0 0 0 15 2',upload:'M4 15v5h16v-5M12 16V3m-5 5 5-5 5 5',card:'M5 3h14v18H5zM8 15h8M8 18h4M8 6h8v6H8z',lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',eye:'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',next:'m9 5 7 7-7 7',check:'m4 12 5 5L20 6',close:'M6 6l12 12M6 18 18 6'};
 const icon=k=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
 const btn=(op,text,cls='',id='',ico='',disabled=false)=>`<button type="button" data-act="${esc(op)}" data-id="${esc(id)}" class="${cls}" ${disabled?'disabled':''}>${ico?icon(ico):''}${esc(text)}</button>`;
@@ -223,7 +223,7 @@ export async function mount(host,ticket){
  function editor(i={}){
   if(!i.id){current=null;photos=[]}
   dirty=false;
-  const money=(name,title,n,max)=>`<label>${title} (₫)<input name="${name}" type="number" inputmode="numeric" required min="1" step="1" max="${max}" placeholder="Nhập số tiền" value="${n||''}"><small id="hint-${name}"></small></label>`;
+  const money=(name,title,n,max)=>`<label>${title} (₫)<input name="${name}" type="number" inputmode="numeric" required min="${data.minimum??1}" step="1" max="${max}" placeholder="Nhập số tiền" value="${n??''}"><small id="hint-${name}"></small></label>`;
   const datetime=(name,label)=>`<label>${label}<input name="${name}" type="datetime-local" value="${vn(i[name])}"></label>`;
   page(head(i.id?'Sửa bản nháp':'Tạo phiên đấu giá')+`<form id="editor" autocomplete="off">
    <div class="columns"><div class="stack">
@@ -251,8 +251,8 @@ export async function mount(host,ticket){
   const hint=()=>{
    const n=f.elements.opening.valueAsNumber;
    const step=data.bands?.find(([upper])=>n<upper)?.[1];
-   $('#hint-opening').textContent=n>0?cash(n):'';
-   $('#hint-step').textContent=n>0&&step?cash(step):'Tự động'
+   $('#hint-opening').textContent=n===0?'0₫ · Lượt đầu từ '+cash(step):n>0?cash(n):'';
+   $('#hint-step').textContent=n>=0&&step?cash(step):'Tự động'
   };
   hint();f.oninput=()=>{dirty=true;hint()};
   $('#files').onchange=e=>{
