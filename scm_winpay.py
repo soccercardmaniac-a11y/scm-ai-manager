@@ -187,7 +187,7 @@ def _amount(q,o):
     matched=0
     for line in lines:
         require(isinstance(line,dict) and type(line.get('quantity')) is int and line['quantity']>0
-                and vnd(line.get('price'))>=0 and vnd(line.get('total_discount',0))==0,'review')
+                and vnd(line.get('price'))>=0 and vnd(line.get('total_discount') or 0)==0,'review')
         sku=str(line.get('sku') or '')
         if canonical_id(line.get('variant_id'))==q['variant']:
             require(sku==q['sku'] and line['quantity']==1 and line.get('requires_shipping') is True
@@ -200,7 +200,7 @@ def _amount(q,o):
     shipping=o.get('shipping_lines')
     require(isinstance(shipping,list) and len(shipping)==1 and isinstance(shipping[0],dict),'review')
     method=shipping[0]
-    label=' '.join(norm(method.get(k)) for k in ('title','name','code','shipping_method_name')).strip()
+    label=' '.join(norm(method.get(k)) for k in ('title','name','code','shipping_method_name','shipping_rate_name','service_name')).strip()
     require(label,'review')
     stack=bool(re.search(r'\bkeep[\s_-]*stack\b',label))
     fee=0 if stack or subtotal>=500000 else 20000
@@ -282,10 +282,14 @@ def _find(api,c,q,db):
     found=set()
     for page in range(1,6):
         rows=api._find_orders(c,100,page,'id,line_items,created_on')
+        if page==1 and (not rows or not any(o.get('line_items') for o in rows)):
+            # Sapo may accept the field projection but omit line items.
+            rows=api.read(c,'orders.json',limit=100,page=page)['orders']
+            require(isinstance(rows,list),'pending')
         for o in rows:
             oid=canonical_id(o.get('id'))
             if not oid or oid in skip:continue
-            if not isinstance(o.get('line_items'),list) and instant(o.get('created_on'))>=q['started']:
+            if not o.get('line_items') and (instant(o.get('created_on'))>=q['started'] or not o.get('created_on')):
                 o=api.read(c,'orders/'+oid+'.json')['order']
             if any(isinstance(i,dict) and (i.get('sku')==q['sku'] or canonical_id(i.get('variant_id'))==q['variant'])
                    for i in o.get('line_items') or []):found.add(oid)

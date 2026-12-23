@@ -100,6 +100,34 @@ class Public(unittest.TestCase):
         return cmd('exercise',id=old,rev=1,opening=0,step=10000,duration='today',
                    stop=cutoff(self.t),amount=HOLD,audience=audience)
 
+    def test_no_deposit_cutover_protects_previous_hold(self):
+        req=self.day_request('public')
+        lot=mutate(self.engine,OWNER,req)['id']
+        bid=cmd('practiceBid',lot=lot,price=10000,version=0,method='qr')
+        q=self.engine.handle(OWNER,bid)['ticket']
+        old=self.make_order(q['code'])
+        self.t+=5
+        self.db.reconcile(*old)
+        self.db.bid_mode=True
+        for viewer in (None,'22'):
+            self.assertFalse(self.db.snapshot(viewer)['lots'])
+        self.assertRaises(Stop,self.engine.handle,'22',bid)
+        held=self.engine.handle(OWNER,dict(op='view'))
+        self.assertEqual(held['wallet']['held'],HOLD)
+        self.assertTrue(held['lots'][0]['readOnly'])
+        self.assertNotIn('Cọc thật',held['lots'][0]['description'])
+        self.t=req['stop']
+        self.db.tick()
+        self.db.tick()
+        released=self.engine.handle(OWNER,dict(op='view'))
+        self.assertEqual(released['wallet']['free'],HOLD)
+        self.assertEqual(released['wallet']['held'],0)
+        self.assertFalse(released['lots'])
+        w=self.engine.handle(OWNER,cmd('withdraw',amount=HOLD))['wallet']
+        self.assertEqual(w['wait'],HOLD)
+        self.assertEqual(w['free'],0)
+        self.assertTrue(self.db.validate())
+
     def test_day_rehearsal_owner_cutoff_and_no_sale(self):
         from scm_exercise import cutoff
         req=self.day_request('owner')

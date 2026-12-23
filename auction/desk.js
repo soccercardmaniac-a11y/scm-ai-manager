@@ -9,7 +9,7 @@ const closing=i=>date(i.throughDay?i.stop-1:i.stop);
 const vn=t=>t?new Date((t+25200)*1000).toISOString().slice(0,16):'';
 const stamp=s=>s?Date.parse(s+':00+07:00')/1000:null;
 const jpeg='data:image/jpeg;base64,';
-const states={testing:'Đang thử cọc',finished:'Đã kết thúc',draft:'Bản nháp',archived:'Lưu trữ',preview:'Đang giới thiệu',expired:'Hết hạn',open:'Đang đấu',upcoming:'Sắp mở',won:'Có người thắng',empty:'Không có giá',cancelled:'Đã hủy',pending:'Chờ duyệt',approved:'Chờ chuyển tiền',rejected:'Đã từ chối',sent:'Đã chuyển',revoked:'Khách đã hủy',held:'Đang giữ',applied:'Đã khấu trừ',returned:'Đã hoàn ví',created:'Đã tạo',waiting:'Đang chờ',review:'Cần đối soát',paid:'Đã thanh toán',unpaid:'Chờ thanh toán'};
+const states={oldtest:'Thử cũ · Chờ hoàn',testing:'Đang thử cọc',finished:'Đã kết thúc',draft:'Bản nháp',archived:'Lưu trữ',preview:'Đang giới thiệu',expired:'Hết hạn',open:'Đang đấu',upcoming:'Sắp mở',won:'Có người thắng',empty:'Không có giá',cancelled:'Đã hủy',pending:'Chờ duyệt',approved:'Chờ chuyển tiền',rejected:'Đã từ chối',sent:'Đã chuyển',revoked:'Khách đã hủy',held:'Đang giữ',applied:'Đã khấu trừ',returned:'Đã hoàn ví',created:'Đã tạo',waiting:'Đang chờ',review:'Cần đối soát',paid:'Đã thanh toán',unpaid:'Chờ thanh toán'};
 const errors={session:'Phiên đăng nhập đã hết. Hãy đăng nhập lại bằng tài khoản quản lý.',forbidden:'Tài khoản này không có quyền quản lý.',storage:'Chưa kết nối được ổ lưu trữ.',invalid:'Kiểm tra lại thông tin vừa nhập.',offline:'Chưa mở được phiên. Hãy kiểm tra kết nối dịch vụ đấu giá và tải lại trang.',missing:'Không tìm thấy dữ liệu. Hãy tải lại trang.',changed:'Dữ liệu đã thay đổi. Hãy cập nhật lại trước khi tiếp tục.',locked:'Hãy ẩn bản giới thiệu trước khi sửa. Phiên đã lên lịch được khóa nội dung.',photo:'Ảnh không hợp lệ. Hãy chọn ảnh JPG, PNG hoặc WebP khác.',duplicate_photo:'Đã có ảnh này. Mỗi ảnh chỉ cần tải một lần.',photo_required:'Thêm ít nhất một ảnh trước khi đăng.',disk:'Ổ lưu ảnh sắp đầy. Hãy kiểm tra dung lượng trên máy chủ.',time:'Kiểm tra giờ mở và giờ chốt. Giờ chốt phải sau giờ mở và chưa trôi qua.',minimum:'Giá khởi điểm phải từ 1₫ và nằm trong giới hạn cho phép.',duplicate:'Thao tác hoặc mã giao dịch đã được ghi nhận. Hãy cập nhật lại.',slow:'Thao tác quá nhanh. Hãy đợi một phút rồi thử lại.',variant:'Kiểm tra mã SKU, tồn kho và giá bán trên Sapo.',invalid_product:'Nhập mã sản phẩm Sapo bằng số.',not_published:'Sản phẩm thanh toán chưa hiển thị trên Sapo.',already_used:'Sản phẩm này đã dùng để thanh toán phiên khác.',payment_started:'Khách đã bắt đầu thanh toán.',service:'Chưa xác nhận được kết quả. Hãy kiểm tra lại danh sách trước khi thực hiện lại.'};
 const paths={add:'M5 12h14M12 5v14',back:'m10 5-7 7 7 7M3 12h18',search:'M17 10a7 7 0 1 1-14 0 7 7 0 1 1 14 0ZM15 15l6 6',refresh:'M21 5v6h-6M3 19v-6h6M20 10a8 8 0 0 0-15-2M4 14a8 8 0 0 0 15 2',upload:'M4 15v5h16v-5M12 16V3m-5 5 5-5 5 5',card:'M5 3h14v18H5zM8 15h8M8 18h4M8 6h8v6H8z',lock:'M5 10h14v11H5zM8 10V7a4 4 0 0 1 8 0v3M12 14v3',eye:'M2 12Q12 -3 22 12Q12 27 2 12ZM15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',next:'m9 5 7 7-7 7',check:'m4 12 5 5L20 6',close:'M6 6l12 12M6 18 18 6'};
 const icon=k=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[k]}"/></svg>`;
@@ -99,7 +99,7 @@ export async function mount(host,ticket){
  $('style').textContent=css;
  const main=$('main'),dialog=$('dialog'),notice=$('#notice');
  const section=new URLSearchParams(location.search).get('muc');
- let data,tab=section==='thanh-toan'?'dues':section==='keep-stack'?'kept':'lots',filter='',search='',current=null,photos=[],busy=false,dirty=false,expired=false;
+ let data,tab=section==='thanh-toan'?'dues':section==='keep-stack'?'kept':section==='doi-soat-cu'?'older':'lots',filter='',search='',current=null,photos=[],busy=false,dirty=false,expired=false;
  Object.assign(errors,{
   photo_format:'Định dạng ảnh chưa được hỗ trợ. Hãy chọn JPG, PNG hoặc WebP.',
   photo_read:'Không đọc được dữ liệu ảnh. Hãy tải ảnh gốc về thiết bị rồi chọn lại.',
@@ -170,9 +170,10 @@ export async function mount(host,ticket){
  }
  function showTabs(){
   const n=data.withdrawals.filter(w=>['pending','approved'].includes(w.status)).length;
-  const d=data.items.filter(i=>i.status==='won'&&!i.paid||i.checkoutStatus==='review').length+data.review.length;
+  const d=data.items.filter(i=>i.status==='won'&&!i.paid||i.checkoutStatus==='review').length;
   const k=data.items.filter(i=>kept(i)&&!i.collectedAt).length;
   const links=[['lots','Phiên đấu giá',0],['dues','Thanh toán',d],['kept','Keep Stack',k]];
+  if(data.review.length)links.push(['older','Đối soát cũ',data.review.length]);
   if(data.withdrawals.length)links.push(['withdraw','Rút tiền cũ',n]);
   return '<nav aria-label="Mục quản lý">'+links.map(([key,t,n])=>`<button type="button" data-act="tab" data-id="${key}" aria-pressed="${key===tab}">${t}${n?' <span>'+n+'</span>':''}</button>`).join('')+'</nav>'
  }
@@ -180,6 +181,7 @@ export async function mount(host,ticket){
   current=null;photos=[];dirty=false;
   const notice=data.live&&data.saleMode?'':`<div class="info">${icon('lock')}<div><b>Tạm ngừng mở phiên mới.</b> Bạn vẫn có thể lưu nháp và đăng giới thiệu.</div></div>`;
   page(head('Quản lý đấu giá',btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+'<div id="pane"></div>');
+  if(tab==='older')return previousPayments();
   if(tab==='dues')return paymentList();
   if(tab==='kept')return keptList();
   if(tab==='withdraw'&&data.withdrawals.length)return withdrawals();
@@ -202,7 +204,7 @@ export async function mount(host,ticket){
    $('#results').innerHTML=filter||search?noItems('Không có phiên phù hợp','',btn('reset','Bỏ bộ lọc')):noItems('Tạo phiên đấu giá đầu tiên','Thêm ảnh, giá khởi điểm và thời gian đấu. SCM tự tính bước giá.',btn('add','Thêm thẻ đấu giá','primary','','add'));
    return
   }
-  $('#results').innerHTML=results.map((i,k)=>`<button type="button" class="row" data-act="detail" data-id="${esc(i.id)}"><span class="thumb" id="thumb${k}">${icon('card')}</span><span class="name"><b>${esc(i.title)}</b><small>${esc(i.id)}</small></span>${badge(i.pilot?(i.status==='open'?'testing':i.status==='empty'?'finished':i.status):i.status)}<span><small>${i.pilot?'Cọc mỗi người':i.bids?'Giá công khai':'Khởi điểm'}</small><b>${cash(i.pilot?i.deposit:i.price)}</b></span><span><small>${i.status==='upcoming'?'Giờ mở':'Giờ chốt'}</small>${i.status==='upcoming'?date(i.start):closing(i)}</span>${icon('next')}</button>`).join('');
+  $('#results').innerHTML=results.map((i,k)=>`<button type="button" class="row" data-act="detail" data-id="${esc(i.id)}"><span class="thumb" id="thumb${k}">${icon('card')}</span><span class="name"><b>${esc(i.title)}</b><small>${esc(i.id)}</small></span>${badge(i.practice&&i.status==='open'?'oldtest':i.pilot?(i.status==='open'?'testing':i.status==='empty'?'finished':i.status):i.status)}<span><small>${i.pilot?'Cọc mỗi người':i.bids?'Giá công khai':'Khởi điểm'}</small><b>${cash(i.pilot?i.deposit:i.price)}</b></span><span><small>${i.status==='upcoming'?'Giờ mở':'Giờ chốt'}</small>${i.status==='upcoming'?date(i.start):closing(i)}</span>${icon('next')}</button>`).join('');
   (async()=>{
    for(const [k,item] of results.slice(0,24).entries()){
     if(here!==seq||expired)return;
@@ -350,13 +352,13 @@ export async function mount(host,ticket){
   const pics=[];
   for(const value of i.photos)pics.push({value,src:await getPhoto(i,value)});
   current=d;photos=pics;dirty=false;
-  const publicNow=['preview','open','upcoming'].includes(i.status);
+  const publicNow=!i.practice&&['preview','open','upcoming'].includes(i.status);
   const note=i.sale?'':i.phase==='draft'?(!i.photos.length?'Thêm ảnh để đăng giới thiệu.':i.stop&&i.stop<=d.now?'Cập nhật giờ chốt trước khi đăng.':'Bản nháp riêng tư. Đăng giới thiệu để khách xem thẻ trước.') : i.status==='preview'?'Khách đã xem được thẻ. Phiên giới thiệu không tự mở nhận giá theo giờ dự kiến.':i.status==='expired'?'Đã ẩn khỏi trang khách. Chọn Ẩn để chỉnh sửa nếu muốn đổi lịch.':'';
   const box=(title,content)=>`<section class="panel"><h2 class="pad">${title}</h2>${content}</section>`;
   page(head('Chi tiết phiên',btn('refresh','Cập nhật','','','refresh'))+`<div class="stack">
   <article class="panel pad detail">
   <div class="gallery">${pics.length?`<img class="mainphoto" alt="${esc(i.title)}" src="${pics[0].src}"><div class="bar">${pics.length<2?'':pics.map((p,k)=>`<button type="button" data-act="zoom" data-id="${k}"><img src="${p.src}" alt="Xem ảnh ${k+1}"></button>`).join('')}</div>`:i.image?`<img class="mainphoto" alt="${esc(i.title)}" src="${esc(i.image)}">`:illustration}</div>
-  <div class="stack summary"><div class="bar">${badge(i.pilot?(i.status==='open'?'testing':i.status==='empty'?'finished':i.status):i.status)}<small>${esc(i.id)}</small></div>
+  <div class="stack summary"><div class="bar">${badge(i.practice&&i.status==='open'?'oldtest':i.pilot?(i.status==='open'?'testing':i.status==='empty'?'finished':i.status):i.status)}<small>${esc(i.id)}</small></div>
   <h2>${esc(i.title)}</h2>${i.description?`<p class="lines">${esc(i.description)}</p>`:''}
   <div class="stats">${i.pilot?'':stat('Giá khởi điểm',cash(i.opening))+stat(i.proxy?'Bước giá tự động':'Bước giá',cash(i.step))}${i.phase==='listed'&&!i.sale?stat('Cọc mỗi người',cash(i.deposit??data.hold)):stat('Hạn trả tiền','24 giờ sau khi chốt')}</div>
   <div class="stats">${stat('Bắt đầu · giờ VN',date(i.start))}${stat('Kết thúc · giờ VN',closing(i))}</div>
@@ -396,7 +398,11 @@ export async function mount(host,ticket){
    ${review.length?'<section class="panel"><h2 class="pad">Đơn thắng cần đối soát</h2>'+table(review)+'<p class="pad">Kiểm tra giao dịch Sapo trước khi giao hàng hoặc đăng lại.</p></section>':''}
    <section class="panel">${wins.length?`<div class="bar between pad"><h2>Chờ thanh toán · ${pending.length}</h2><b>Chờ thu ${cash(due)}</b></div>${pending.length?table(pending.sort((a,b)=>(a.deadline||0)-(b.deadline||0))):''}`:noItems('Chưa có phiên thắng','Khi chốt phiên, món hàng tự vào giỏ của người thắng. Khách có 24 giờ để thanh toán.')}</section>
    ${history.length?'<section class="panel"><h2 class="pad">Đã thanh toán và hết hạn</h2>'+table(history)+'</section>':''}
-   ${data.review.length?`<section class="panel"><h2 class="pad">Giao dịch cần đối soát</h2>${grid(['Phiên','Khách hàng','Đơn Sapo','Mã đối soát','Số tiền'],data.review.map(o=>[o.kind==='topup'?'Nạp ví':btn('detail',o.lot,'link',o.lot),who(o.cid),esc(o.oid||'—'),esc(o.code),cash(o.amount)]))}<p class="pad">Kiểm tra đơn và chứng từ trong Sapo. Hệ thống chưa tự ghi nhận các khoản này.</p></section>`:''}</div>`
+   </div>`
+ }
+ function previousPayments(){
+  $('#pane').innerHTML=`<div class="stack">
+   ${data.review.length?`<section class="panel"><h2 class="pad">Nạp tiền và cọc từ phiên cũ</h2>${grid(['Phiên','Khách hàng','Đơn Sapo','Mã đối soát','Số tiền'],data.review.map(o=>[o.kind==='topup'?'Nạp ví':btn('detail',o.lot,'link',o.lot),who(o.cid),esc(o.oid||'—'),esc(o.code),cash(o.amount)]))}<p class="pad">Đây là giao dịch từ các phiên trước khi bỏ cọc. Cần đối chiếu đơn và chứng từ Sapo trước khi xử lý.</p></section>`:''}</div>`
  }
  function withdrawals(){
   function options(w){

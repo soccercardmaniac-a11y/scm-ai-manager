@@ -485,6 +485,9 @@ class Ledger:
                         w=out['wallet']
                         w.pop('topup',None)
                         if not any(w[k] for k in ('held','wait','free','pending')):out['wallet']=None
+                    # Old no-sale rehearsals must not advertise deposits.
+                    # Only the holder can see the remaining refund timer.
+                    out['lots']=[i for i in out['lots'] if not i.get('practice') or i.get('held')]
                     for lot in out['lots']:
                         lot.update(qrReady=False,topupReady=False,readOnly=True)
                         lot.pop('intent',None)
@@ -492,6 +495,10 @@ class Ledger:
                         if lot.get('winner'):lot.update(scm_winpay.admin(tx,lot['id']))
                         out['lots'].append(lot)
                 decorate(tx,out)
+                if out.get('saleMode'):
+                    for lot in out['lots']:
+                        if lot.get('practice'):
+                            lot['description']='Phiên cũ đã ngừng nhận giá. SCM sẽ hoàn đủ tiền cọc khi chốt. Bạn có thể yêu cầu rút trong phần Số dư cũ.'
             return out
 
     def reconcile_list(self):

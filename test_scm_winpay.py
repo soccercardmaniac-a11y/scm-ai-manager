@@ -35,7 +35,8 @@ class Fake:
         self.p.update(change)
         return SimpleNamespace(raise_for_status=lambda:None)
     def _find_orders(self,c,n,page,fields):return deepcopy(self.orders)
-    def read(self,c,path):
+    def read(self,c,path,**params):
+        if path=='orders.json':return dict(orders=deepcopy(self.orders))
         if path=='products/10.json':return dict(product=deepcopy(self.p))
         if path=='orders/501.json':return dict(order=deepcopy(self.orders[0]))
         if path=='orders/501/transactions.json':return dict(transactions=deepcopy(self.rows))
@@ -134,6 +135,15 @@ class Payment(TestCase):
         self.assertEqual(self.won()['fulfillment'],'ship')
         self.assertEqual(self.won()['status'],'paid')
         with self.db.tx() as tx:self.assertRaises(Stop,pay.collected,tx,self.lot,self.t)
+
+    def test_delayed_projection_blocks_second_order(self):
+        o,rows=self.rows()
+        self.api._find_orders=lambda *_:[dict(id='501')]
+        self.assertRaisesRegex(Stop,'pending',self.start)
+        pay.sweep(self.engine)
+        self.assertEqual(self.api.calls,1)
+        self.assertEqual(self.won()['status'],'paid')
+        self.assertFalse(self.api.p['published_on'])
 
     def test_ship_free(self):
         o,rows=self.rows(False,390000)

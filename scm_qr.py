@@ -56,7 +56,12 @@ def shape(o,r):
     customer=o.get('customer')
     linked=bool(canonical_id(o.get('customer_id')) or isinstance(customer,dict) and canonical_id(customer.get('id')))
     gateway=r.get('gateway')
-    return dict(gateway=gateway_tag(gateway),tx_present=fields(r,SAFE_FIELDS),
+    lines=o.get('shipping_lines') or []
+    shipping=lines[0] if isinstance(lines,list) and len(lines)==1 and isinstance(lines[0],dict) else {}
+    method_keys=('title','name','code','shipping_method_name','shipping_rate_name','service_name')
+    return dict(delivery_price=vnd(shipping.get('price'))>=0,
+        delivery_method=any(type(shipping.get(k)) is str and bool(shipping[k].strip()) for k in method_keys),
+        gateway=gateway_tag(gateway),tx_present=fields(r,SAFE_FIELDS),
         receipt_fields=receipt_info(r.get('receipt')),method=canonical_id(r.get('payment_method_id'))==METHOD,
         on_web=r.get('source_name')=='web',staff='absent' if 'user_id' not in r else 'set' if r['user_id'] else 'empty',
         order_fields=fields(o,SAFE_FIELDS),order_method=canonical_id(o.get('payment_method_id'))==METHOD,
