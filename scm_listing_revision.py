@@ -219,10 +219,66 @@ def _boxes(db, bundle):
         return result
 
 
+def _mn15_slab_photos(db):
+    """Owner correction for #10014 only. Do not reopen, reschedule or reprice."""
+    lot = 'SCM-2FFCADC42E40'
+    before = ['6e8f7b84c6d8c1c6a9fe0d93f1bb03f664fc5e0e0a99c2f150f70a8b81a9745b',
+              '80134f213ba8b6531cdf39b56b1f8672431b0b74ed73242c7b95c0fddfaca8a0']
+    originals = [('front','344dc66060d0f7168bd376ab84e961ff262e987c9a963b7317f9ad273147414c'),
+                 ('back','830ef49bc26775bc0b7f99ee2d1ac8a9473e2278e3de01c008d6d70ebf09d628')]
+    require(db.live and db.bid_mode,'inactive')
+    pictures = []
+    for side, expected in originals:
+        source = (ROOT/'auction'/f'mn15-{side}.jpg').read_bytes()
+        require(hashlib.sha256(source).hexdigest()==expected,'asset')
+        pictures.append(scm_desk.safe_jpeg(base64.b64encode(source).decode('ascii')))
+    after = [hashlib.sha256(raw).hexdigest() for raw in pictures]
+    digest = hashlib.sha256(('/'.join([lot,'slab',*before,*after])).encode()).hexdigest()
+    with db.tx() as tx:
+        now = db.now()
+        require(1798049545 <= now < 1798051800,'expired')
+        item = tx.one("""SELECT i.title,i.photos,i.rev FROM scma_item i
+                         JOIN scma_share h ON h.lot=i.id JOIN scma_sale s ON s.lot=i.id
+                         WHERE i.id=? AND h.id=? AND i.phase='listed' AND s.status='open'
+                         AND i.start=s.start AND s.start=1798049545
+                         AND i.stop=s.stop AND s.stop=1798131600
+                         AND i.opening=0 AND s.opening=1000
+                         AND NOT EXISTS (SELECT 1 FROM scma_partner_lot p WHERE p.lot=i.id)""",
+                      lot,10014-scm_desk.SHARE_OFFSET)
+        require(item and item['title']=='Kevin De Bruyne – Topps Merlin 2023/24 Mystic Nights #MN-15 | SCM 8.5','mismatch')
+        previous = tx.one('SELECT subject,cid FROM scma_staff_log WHERE opid=?',digest)
+        if previous:
+            require(previous==dict(subject=lot,cid='release') and json.loads(item['photos'])==after,'conflict')
+        else:
+            require(item['rev']==2 and json.loads(item['photos'])==before,'conflict')
+            for key,raw in zip(after,pictures):
+                require(scm_desk.store_photo(db,raw)==key,'disk')
+                path=scm_desk.folder(db)/(key+'.jpg')
+                require(not path.is_symlink() and path.read_bytes()==raw,'disk')
+            require(tx.do("""UPDATE scma_item SET photos=?,rev=rev+1,updated=?
+                             WHERE id=? AND rev=2 AND photos=? AND phase='listed'""",
+                          json.dumps(after),now,lot,item['photos']).rowcount==1,'changed')
+            tx.do('INSERT INTO scma_staff_log(opid,cid,digest,at,action,subject) VALUES(?,?,?,?,?,?)',
+                  digest,'release',digest,now,'Cập nhật hai ảnh đầy đủ vỏ slab SCM',lot)
+        visible=dict(id=lot,status='open')
+        scm_desk.decorate(tx,dict(lots=[visible],now=now,saleMode=True))
+        require(visible.get('shareCode')==10014 and
+                visible.get('photos')==[scm_desk.photo_url(lot,k) for k in after],'details')
+    require(scm_desk.public_cover(db,10014)==pictures[0] and
+            scm_desk.photo_bytes(db,lot,after[1],True)==pictures[1],'photo')
+    return dict(state='current' if previous else 'published',verified=True,photo_count=2,shareCode=10014)
+
+
 def publish(engine):
     if engine.info.get('backup') != 'verified' or engine.info.get('audit') != 'balanced':
         return 'storage'
     config = json.loads((ROOT/'portal_release.json').read_text())
+    if (engine.db and 1798049545 <= engine.db.now() < 1798051800
+            and config.get('next')=='f7903b3571512d98a30904c8a9001f87a26cec6a1d358077a1e5caa219bf8568'):
+        try:
+            return _mn15_slab_photos(engine.db)
+        except Stop as exc:
+            return dict(state=exc.reason,verified=False,shareCode=10014)
     if config.get('reference'):
         return add_reference(engine.db,dict(config['reference'],expires=config['expires']))
     if not config.get('listing'):
