@@ -527,7 +527,7 @@ function actions(i,box){
  }
  if(allowed(i))box.append(button('Đặt giá tối đa',()=>bid(i)))
 }
-// Auction catalogue. Keep inputs mounted during live price refreshes.
+// Live catalogue
 const kinds={box:'Box',pack:'Pack',single:'Thẻ lẻ',supplies:'Supplies',other:'Khác'};
 const kindsOf=i=>Object.hasOwn(kinds,i.category)?i.category:'other';
 const amountOf=i=>i.price??i.opening??0;
@@ -535,6 +535,7 @@ const fold=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').re
 const tools=make('div',undefined,'sl-tools'),views=make('div',undefined,'sl-views'),line=make('div',undefined,'sl-result');
 const count=make('span'),clear=button('Xóa bộ lọc',resetSearch,'sl-link');
 let grid=new URLSearchParams(location.search).get('hien-thi')!=='danh-sach',low=null,high=null;
+if(grid&&!direct)lots.classList.add('sl-grid');
 function refreshList(){if(state)render()}
 function menu(name,values){
  const s=make('select');s.setAttribute('aria-label',name);
@@ -581,7 +582,9 @@ for(const [mode,label,path] of [[false,'Danh sách','M3 5h18M3 12h18M3 19h18'],[
  icon.setAttribute('d',path);svg.setAttribute('viewBox','0 0 24 24');svg.append(icon);b.append(svg);views.append(b)
 }
 count.setAttribute('role','status');clear.hidden=true;
-tools.append(order,kind,priceButton,views);line.append(count,clear,query);notice.before(tools,line);
+const bar=make('div',undefined,'sl-search');
+tools.append(order,kind,priceButton,views);line.append(count,clear,query);
+bar.append(tools,line);notice.before(bar);
 function resetSearch(){
  low=high=null;kind.value=query.value='';order.value='default';refreshList()
 }
@@ -607,6 +610,7 @@ function shareButton(i){
    catch(e){if(e.name!=='AbortError')result.textContent='Bạn có thể sao chép liên kết ở trên.'}
   },'sl-btn sl-alt'))
  },'sl-share');
+ b.title=tr('Chia sẻ');
  b.insertAdjacentHTML('afterbegin','<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.5l6.8-4m-6.8 7 6.8 4"/></svg>');
  return b
 }
@@ -704,7 +708,7 @@ for(const [id,title] of filters){
 }
 if(direct){
  root.classList.add('sl-product');
- grid=false;tools.hidden=line.hidden=pick('filters').hidden=true;
+ grid=false;bar.hidden=pick('filters').hidden=true;
  pick('filters').before(link('← Tất cả phiên đấu giá',home,'sl-link'))
 }
 function choose(id,scroll=false){

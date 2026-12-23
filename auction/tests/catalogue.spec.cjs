@@ -216,3 +216,30 @@ test('partial product details show only actual specifications, including notes f
  assert.equal(await page.locator('.sl-facts').count(),0);
  assert.ok(await page.locator('[data-lot="supplies"] .sl-stats').getByText('Supplies').isVisible())
 });
+
+test('wide grid fits more auctions, retains controls, and leaves the list and details bounded',async t=>{
+ const {page,click,lots}=await shop(t,1920);
+ for(let k=0;k<7;k++)lots.push({...lots[0],id:'extra'+k,shareCode:45670106+k});
+ await click('Cập nhật phiên');
+ await page.locator('[data-lot="extra6"]').waitFor();
+ for(const [width,cols] of [[320,2],[390,2],[768,3],[980,4],[1024,3],[1280,4],[1366,4],[1536,5],[1600,5],[1900,6],[1920,6],[2560,9],[2848,9]]){
+  await page.setViewportSize({width,height:940});
+  const layout=await page.evaluate(()=>{
+   const rect=s=>document.querySelector(s).getBoundingClientRect();
+   const top=rect('.sl-lot').top;
+   const columns=[...document.querySelectorAll('.sl-lot')].filter(el=>el.getBoundingClientRect().top===top).length;
+   const cards=[...document.querySelectorAll('.sl-lot,.sl-search,.sl-side')];
+   return {columns,fit:document.documentElement.scrollWidth<=innerWidth&&cards.every(el=>el.scrollWidth<=el.clientWidth+1),
+    margin:rect('.sl-lot').x,side:rect('.sl-side').width,aligned:Math.abs(rect('.sl-tools').top-rect('.sl-result input').top)<2}
+  });
+  assert.equal(layout.columns,cols,'columns at '+width);
+  assert.ok(layout.fit,'overflow at '+width);
+  if(width>=1280)assert.ok(layout.aligned&&layout.side<=320&&layout.margin<width*.06,'spacing at '+width)
+ }
+ await click('Danh sách');
+ assert.ok(await page.locator('.sl-wrap').evaluate(el=>el.offsetWidth<=1272));
+ await click('Lưới');
+ await page.locator('[data-lot="box"] h2 a').click();
+ await page.waitForSelector('.sl-product .sl-lot');
+ assert.ok(await page.locator('.sl-wrap').evaluate(el=>el.offsetWidth<=1272));
+});

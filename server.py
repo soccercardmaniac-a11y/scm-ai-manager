@@ -299,7 +299,7 @@ async def health(request):
 
 import scm_identity,scm_portal,scm_ledger,scm_hold,scm_desk,logging
 logging.getLogger("httpx").setLevel(logging.WARNING)
-auction_status=theme_info['auction_release']={'tag':'scm-bid-53','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+auction_status=theme_info['auction_release']={'tag':'scm-bid-54','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
 import scm_sms_preflight
 # Free sandbox verification for a newly configured project, never a live OTP.
 if os.getenv('SCM_EOTP_ENABLED')!='1':
