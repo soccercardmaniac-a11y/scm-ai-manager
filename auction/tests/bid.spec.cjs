@@ -45,7 +45,7 @@ async function shop(t,{logged=true,manager=false,lots=[{...lot}],wallet=null,pho
 test('bundle fits template and avoids legacy simulator, funding, storage and sensitive customer fields',()=>{
  // Match scm_portal.template and reserve space for the deployed proof key.
  const shipped=markup.replace(script,()=>script.replace(/^[ \t]+/gm,'')).replace('__SERVER_ONLY__','x'.repeat(64));
- assert.ok(Buffer.byteLength(shipped)<72000);
+ assert.ok(Buffer.byteLength(shipped)<78000-2048); // Sapo ceiling less a 2 KiB reserve
  assert.equal((markup.match(/__SERVER_ONLY__/g)||[]).length,1);
  assert.doesNotMatch(css+script,/\{\{|\{%|<\/script|<\/style|localStorage|sessionStorage|document\.cookie/);
  assert.doesNotMatch(markup,/customer\.(email|phone|address)|sl-demo|practice\.js|Nạp tiền|Kích hoạt ví/);
@@ -102,7 +102,7 @@ test('public cards never show order details even to the winner, who can still pa
  const checkCards=async()=>{
   assert.equal(await page.locator('.sl-lot').count(),5);
   assert.equal(await page.locator('#sl-lots a[href="/cart"],#sl-lots time').count(),0);
-  assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/thanh toán|Keep Stack|bàn giao|giữ món|chưa thắng|đã thắng|93\.855/i);
+  assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/thanh toán|Keep Stack|bàn giao|giữ món|93\.855/i);
   assert.doesNotMatch(await page.locator('#sl-wins').textContent(),/Keep Stack|bàn giao|hết hạn/i);
   assert.match(await page.locator('[data-lot="paid"]').textContent(),/Đã kết thúc.+Giá chốt20\.000₫3 lượt đặt2 người/)
  };
@@ -378,4 +378,38 @@ test('auction ban updates in place and does not hide existing wins',async t=>{
  assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0);
  assert.equal(await page.locator('#sl-wins a[href="/cart"]').count(),1);
  assert.equal(calls.filter(o=>o.op==='offer').length,0)
+});
+test('persist signed-in positions across reload, filters, being outbid and close, with no ceiling or order info',async t=>{
+ const leading={...lot,myMax:76543,leading:true,next:76544,shareCode:10006};
+ const other={...lot,id:'other',title:'Phiên hai',myMax:18901,leading:false};
+ const {page,click,calls}=await shop(t,{width:320,lots:[leading,other,{...lot,id:'new'}]});
+ const check=async()=>{
+  await page.locator('[data-lot="box"] .sl-flags').getByText('Bạn đang thắng',{exact:true}).waitFor();
+  assert.equal(await page.locator('[data-lot="other"] .sl-behind').textContent(),'Bạn đang thua');
+  assert.doesNotMatch(await page.locator('#sl-lots').innerText(),/76\.54[34]|18\.901/);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+ };
+ await check();
+ assert.equal(await page.locator('[data-lot="new"] .sl-flags span').count(),1);
+ await page.reload();await check();await click('Lưới');await click('Của tôi');await check();
+ leading.leading=false;leading.price=81000;leading.next=86000;
+ await page.locator('#sl-refresh').click();
+ await page.locator('[data-lot="box"] .sl-behind').waitFor();
+ Object.assign(leading,{status:'won',end:now-1});
+ Object.assign(other,{status:'paid',end:now-1,winner:true,paid:true,fulfillment:'stack'});
+ await page.locator('#sl-refresh').click();await page.getByText('Bạn không thắng',{exact:true}).waitFor();
+ assert.equal(await page.locator('[data-lot="other"] .sl-ahead').textContent(),'Bạn đã thắng');
+ assert.doesNotMatch(await page.locator('#sl-lots').innerText(),/Keep Stack|Đã thanh toán|76\.54/);
+ assert.ok(calls.every(x=>['view','challenge'].includes(x.op)))
+});
+test('a shared page computes position from the viewing account only',async t=>{
+ const data={...lot,leading:true,myMax:78245,shareCode:10006};
+ const path='/dau-gia?page=10006';
+ const own=await shop(t,{lots:[data],path});
+ await own.page.reload();await own.page.locator('.sl-ahead').waitFor();
+ assert.equal(await own.page.locator('.sl-ahead').textContent(),'Bạn đang thắng');
+ for(const options of [{logged:false},{manager:true},{lots:[{...lot,shareCode:10006,leading:false,myMax:null}]}]){
+  const {page}=await shop(t,{lots:[data],path,...options});
+  assert.equal(await page.locator('.sl-ahead,.sl-behind').count(),0)
+ }
 });

@@ -1,22 +1,7 @@
 {
-  "previous": "4e8375f0bde45f3f85ca1a42872fe4a53441239afe973a8c5bc91fbaf1bf853e",
-  "next": "8749a561622961664ff9046d2baaafe1be3595d38fa6362c0b68f9434b6b1ab3",
-  "expires": 1798023097,
+  "previous": "8749a561622961664ff9046d2baaafe1be3595d38fa6362c0b68f9434b6b1ab3",
+  "next": "d8f5176f9defc5dc577a1c4adc9490524dd725d9efc5b2983deb7877f2a7062a",
+  "expires": 1798024079,
   "auction_cart": true,
-  "share": true,
-  "listing": {
-    "lot": "SCM-86B46D8C34A0",
-    "title": "1 Box DAKA FC Barcelona Final Whistle 2025–26",
-    "opening": 0,
-    "end": 1798034400,
-    "before": "Từ Lionel Messi đến Lamine Yamal, Final Whistle 2025–26 quy tụ nhiều thế hệ cầu thủ Barça. Bộ sưu tập có các mẫu thẻ chữ ký đơn, chữ ký đôi và thẻ gắn mảnh áo.\n\nPhiên đấu giá gồm 1 hộp. Thẻ trong hộp được phân bổ ngẫu nhiên, không bảo đảm có cầu thủ hay mẫu thẻ cụ thể.",
-    "after": "Phiên này gồm 1 box DAKA FC Barcelona Final Whistle 2025–26 nguyên seal. Bộ sưu tập có các mẫu thẻ của Lionel Messi, Ronaldinho, Lamine Yamal và nhiều thế hệ cầu thủ Barça.\n\nẢnh Messi chỉ mang tính minh họa. Thẻ trong mỗi box được phân bổ ngẫu nhiên, không bảo đảm có thẻ Messi, chữ ký hay mảnh áo.",
-    "specs": {
-      "boxes": 1,
-      "packs": 10,
-      "cards": 6,
-      "notes": "Mỗi box dự kiến có 3–5 thẻ đánh số (serial), trong đó có 1–2 thẻ giới hạn dưới 100 bản.\n\nTrung bình cứ 4 box có 1 thẻ chữ ký (Auto) hoặc thẻ gắn mảnh áo (Patch)."
-    },
-    "append_sha256": "d106d5f498e55fd683706c8776405bc53ff95c2ed6aff03cdaf19a671aea5808"
-  }
+  "share": true
 }

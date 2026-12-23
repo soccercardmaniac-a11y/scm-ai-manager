@@ -622,6 +622,14 @@ function productInfo(i){
  }
  return block
 }
+function bidPosition(i){
+ if(!logged||!state.verified||state.manager||!sale(i)||i.paused)return;
+ const live=active(i);
+ if(!live&&!['won','paid','expired'].includes(i.status))return;
+ const win=live?i.leading:i.winner;
+ if(!win&&!(i.myMax>0))return;
+ return make('span',live?(win?'Bạn đang thắng':'Bạn đang thua'):(win?'Bạn đã thắng':'Bạn không thắng'),win?'sl-ahead':'sl-behind')
+}
 function lot(i){
  const article=make('article',undefined,'sl-panel sl-lot');
  article.dataset.lot=i.id;
@@ -629,7 +637,10 @@ function lot(i){
  if(i.image||i.photos?.length)article.append(galleryFor(i,path));else article.classList.add('sl-no-pic');
  const info=make('div',undefined,'sl-details'),head=make('div',undefined,'sl-head sl-status');
  const status=i.paused?'Tạm dừng':i.practice?'Phiên thử • Không bán':!sale(i)?'Xem trước':active(i)?'Đang mở':i.status==='upcoming'?(i.start>clock()?'Sắp mở':'Đang cập nhật'):i.status==='empty'?'Không có lượt đặt':i.status==='open'?'Đang chốt':'Đã kết thúc';
- head.append(make('span',status,active(i)?'sl-live':'sl-muted'));
+ const flags=make('div',undefined,'sl-flags'),position=bidPosition(i);
+ flags.append(make('span',status,active(i)?'sl-live':'sl-muted'));
+ if(position)flags.append(position);
+ head.append(flags);
  if(i.status==='upcoming'&&i.start>clock())head.append(countdown('Mở sau',i.start));
  else if(!i.paused&&i.status==='open'&&i.end>clock())head.append(countdown('Còn',i.end));
  const title=make('h2');
@@ -807,7 +818,9 @@ function paint(data){
   verifyStart=false;openPhone()
  }
 }
+let bidToast=false;
 function message(text,good=false){
+ bidToast=false;
  notice.textContent=text;notice.classList.toggle('sl-positive',good)
 }
 function problem(e){
@@ -834,7 +847,7 @@ async function submit(op,data){
   if(op==='offer'){
    const i=next.lots.find(l=>l.id===data.lot);
    const result=i?.winner?'Bạn đã thắng phiên. Xem giỏ hàng để thanh toán.':i?.leading?'Bạn đang dẫn đầu.':'Mức giá đã được ghi nhận. Hiện bạn chưa dẫn đầu.';
-   message(result,!!i?.leading)
+   message(result,!!i?.leading);bidToast=true
   }else message(op==='revoke'?'Đã hủy yêu cầu rút.':'Đã gửi yêu cầu rút.',true)
  }catch(e){
   if(op==='offer'&&['phone_required','email_required','email_unavailable'].includes(e.message)){
@@ -875,11 +888,11 @@ async function reload(force=false){
   if(force&&phonePolling()&&modal.open&&was?.phone?.pending?.stage===state?.phone?.pending?.stage){
    pick('error').textContent=phoneScreen==='queued'?'Đã kiểm tra. Yêu cầu vẫn đang chờ xử lý.':'Đã cập nhật trạng thái.'
   }
-  if(!was||force||notice.textContent===msg.service)message('');
+  if(!was||force||bidToast||notice.textContent===msg.service)message('');
   if(was&&logged){
    const byId=new Map(data.lots.map(i=>[i.id,i]));
-   const out=was.lots.find(i=>sale(i)&&i.leading&&i.status==='open'&&byId.get(i.id)?.status==='open'&&!byId.get(i.id).leading);
-   if(out)message('Bạn đã bị vượt giá ở phiên '+labelOf(out)+'.');
+   const out=was.lots.find(i=>(!direct||i.shareCode===target)&&sale(i)&&i.leading&&i.status==='open'&&byId.get(i.id)?.status==='open'&&!byId.get(i.id).leading);
+   if(out){message('Bạn đã bị vượt giá ở phiên '+labelOf(out)+'.');bidToast=true}
    else if(notice.classList.contains('sl-positive')&&!data.lots.some(i=>active(i)&&i.leading))message('')
   }
  }catch(e){if(seq===readSequence)problem(e)}

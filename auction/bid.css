@@ -211,3 +211,9 @@
  #scm-live.sl-product .sl-photo img{height:auto;aspect-ratio:1}
  #scm-live.sl-product .sl-rules ol{display:grid;grid-template-columns:1fr 1fr;gap:0 30px}
 }
+
+#scm-live .sl-flags{display:flex;align-items:center;gap:5px;flex-wrap:wrap;min-width:0}
+#scm-live .sl-ahead,#scm-live .sl-behind{padding:5px 9px;font-size:13px;font-weight:700;border-radius:18px;line-height:1.5}
+#scm-live .sl-ahead{background:#e5efff;color:#054cb7}
+#scm-live .sl-behind{background:#ffe9e7;color:#aa2531}
+#scm-live .sl-grid .sl-flags span{font-size:12px;padding:4px 7px}
