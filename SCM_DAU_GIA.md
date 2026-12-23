@@ -4,7 +4,9 @@
 
 1. Mở [Quản lý đấu giá](https://scmhobbystore.com/dau-gia?quan-tri=1) bằng tài khoản chủ cửa hàng. Chọn **Tạo phiên**. Nhập tên, tình trạng, giá khởi điểm theo đồng, giờ mở và giờ chốt theo giờ Việt Nam. Chọn tối đa 4 ảnh, đặt ảnh bìa ở đầu.
 2. Chọn **Lưu nháp** và xem lại. **Đăng giới thiệu** chỉ để khách xem. Nếu giờ bắt đầu còn ở tương lai, chọn **Lên lịch đấu giá**. Nếu giờ bắt đầu đã đến hoặc để trống và giờ chốt vẫn ở tương lai, chọn **Mở ngay**. Kiểm tra giá khởi điểm và giờ chốt trước khi xác nhận mở bán thật. Khi mở ngay, hệ thống ghi nhận thời điểm xác nhận làm giờ bắt đầu và giữ nguyên giờ chốt. Sau khi xác nhận, thông tin được khóa. Dành riêng một món cho mỗi phiên vì lịch đấu giá không tự trừ tồn kho bán lẻ.
-3. Theo dõi người dẫn đầu và lịch sử giá công khai. Chủ cửa hàng không được tham gia. Nếu hủy phiên đang mở, kiểm tra lại số lượt và số người trước khi xác nhận.
+3. Theo dõi người dẫn đầu và lịch sử giá công khai. Chủ cửa hàng không được tham gia.
+4. Để chốt sớm, mở chi tiết phiên đang đấu và chọn **Kết thúc ngay**. Kiểm tra giá và số lượt trước khi xác nhận. Nếu có lượt trả giá mới trong lúc xác nhận, hãy kiểm tra lại thông tin được cập nhật. Phiên có người trả giá sẽ chốt theo giá công khai, đưa hàng vào giỏ người thắng và tính 24 giờ từ thời điểm chốt thực tế. Phiên chưa có ai trả giá sẽ kết thúc với trạng thái không có người thắng. Cả hai trường hợp đều không thể mở lại.
+5. **Hủy phiên** sẽ dừng đấu và không công nhận người thắng. Chỉ dùng khi muốn hủy kết quả.
 
 ## Trả giá và chốt
 

@@ -310,7 +310,7 @@ export async function mount(host,ticket){
   await details(res.id);
   tell('Đã lưu nháp. Thẻ chưa hiển thị cho khách.')
  }
- const opLabel={collected:'Xác nhận đã giao',preview:'Đăng giới thiệu',publishSale:'Lên lịch đấu giá',publishNow:'Mở ngay',publish:'Đăng phiên cũ',hide:'Ẩn để chỉnh sửa',restore:'Khôi phục',archive:'Lưu trữ',cancel:'Hủy phiên',invoice:'Gắn sản phẩm thanh toán',save:'Lưu nháp',approved:'Duyệt yêu cầu',rejected:'Từ chối',sent:'Xác nhận đã chuyển'};
+ const opLabel={collected:'Xác nhận đã giao',preview:'Đăng giới thiệu',publishSale:'Lên lịch đấu giá',publishNow:'Mở ngay',finishSale:'Kết thúc ngay',publish:'Đăng phiên cũ',hide:'Ẩn để chỉnh sửa',restore:'Khôi phục',archive:'Lưu trữ',cancel:'Hủy phiên',invoice:'Gắn sản phẩm thanh toán',save:'Lưu nháp',approved:'Duyệt yêu cầu',rejected:'Từ chối',sent:'Xác nhận đã chuyển'};
  function launch(i,now){
   const op=i.start>now?'publishSale':'publishNow';
   const fix=i.phase==='preview'?'Chọn Ẩn để chỉnh sửa':'Chọn Chỉnh sửa';
@@ -331,7 +331,11 @@ export async function mount(host,ticket){
    case 'archived':return action('restore','primary');
    case 'draft':return btn('edit','Chỉnh sửa')+action(plan.op,'primary',!!plan.reason)+action('preview','',!i.photos.length||i.stop&&i.stop<=now)+action('archive','link');
    case 'preview':return action('hide')+action(plan.op,'primary',!!plan.reason);
-   case 'listed':return ['upcoming','open'].includes(i.status)?action('cancel','danger'):''
+   case 'listed':{
+    if(!['upcoming','open'].includes(i.status)||now>=i.stop)return '';
+    const finish=i.sale&&i.status==='open'&&now>i.start?action('finishSale','primary',!data.live):'';
+    return finish+action('cancel','danger')
+   }
   }
   return ''
  }
@@ -343,10 +347,16 @@ export async function mount(host,ticket){
   const state=payState(i);
   const payment=state==='review'?'Cần đối soát đơn trong Sapo trước khi giao hàng.':
    state==='expired'?'Đã hết 24 giờ thanh toán. Hãy kiểm tra đơn Sapo trước khi đăng lại sản phẩm.':
-   state==='unpaid'?'Món hàng nằm trong giỏ của người thắng. Khách có 24 giờ kể từ khi chốt để thanh toán đủ giá thắng và phí giao hàng nếu có.':
+   state==='unpaid'?(
+    i.checkoutStatus==='pending'?'Đã có đơn Sapo. Đang chờ xác nhận thanh toán qua QR. Nếu khách đã chuyển tiền, không yêu cầu chuyển lại.':
+    i.checkoutStatus==='ready'?'Đã chuẩn bị thanh toán trên Sapo. Chờ khách đặt đơn và thanh toán.':
+    i.checkoutStatus==='preparing'?'Đang chuẩn bị thanh toán trên Sapo.':
+    i.winnerCart?'Đã đưa vào giỏ người thắng. Khách vào Giỏ thắng đấu giá, bấm Thanh toán, chọn giao hàng hoặc Keep Stack miễn phí rồi thanh toán qua QR Sapo.':
+    'Chờ cập nhật trạng thái giỏ hàng.'):
+
    i.collectedAt?'Đã giao cho khách lúc '+date(i.collectedAt)+'.':
    kept(i)?'Khách đã thanh toán. Giữ hàng tại cửa hàng đến khi khách nhận.':'Khách đã thanh toán. Xử lý giao hàng theo đơn Sapo.';
-  return `<section class="panel pad stack"><div class="bar between"><h2>Người thắng</h2>${paymentBadge(state)}</div>
+  return `<section id="sale-outcome" class="panel pad stack"><div class="bar between"><h2>Người thắng</h2>${paymentBadge(state)}</div>
    <div class="bar">${who(i.leader)}</div>
    <div class="stats">${stat('Giá thắng',cash(i.price))}${stat('Hạn thanh toán · giờ VN',date(i.deadline))}${stat('Đơn Sapo',order(i))}${stat('Cách nhận hàng',method(i))}</div>
    <p class="note">${esc(payment)}</p>
@@ -368,7 +378,7 @@ export async function mount(host,ticket){
   current=d;photos=pics;dirty=false;
   const publicNow=!i.practice&&['preview','open','upcoming'].includes(i.status);
   const editable=['draft','preview'].includes(i.phase);
-  const note=i.phase==='draft'?'Bản nháp riêng tư. Chỉ khi bạn xác nhận mở bán, khách mới có thể trả giá.':i.phase==='preview'?'Phiên giới thiệu chưa nhận giá.':'';
+  const note=i.scheduledStop?'Đã chốt sớm. Giờ chốt dự kiến trước đó là '+date(i.scheduledStop)+'.':i.phase==='draft'?'Bản nháp riêng tư. Chỉ khi bạn xác nhận mở bán, khách mới có thể trả giá.':i.phase==='preview'?'Phiên giới thiệu chưa nhận giá.':'';
   const box=(title,content)=>`<section class="panel"><h2 class="pad">${title}</h2>${content}</section>`;
   page(head('Chi tiết phiên',btn('refresh','Cập nhật','','','refresh'))+`<div class="stack">
   <article class="panel pad detail">
@@ -396,7 +406,13 @@ export async function mount(host,ticket){
    const next=[i.start,i.stop].filter(t=>t>now).sort((a,b)=>a-b)[0];
    const visible=publicNow&&(!i.stop||now<i.stop);
    area.innerHTML=actions(i,now)+(visible?'<a href="/dau-gia" target="_blank" rel="noopener" class="back">'+icon('eye')+'Xem trang khách</a>':'');
-   if(!editable)return;
+   if(!editable){
+    if(i.sale&&i.status==='open'&&now<i.stop){
+     const edge=now<=i.start?i.start+1:i.stop;
+     boundary=setTimeout(updateActions,Math.min(2147483000,Math.max(100,(edge-d.now)*1000-(Date.now()-since)+50)))
+    }
+    return
+   }
    $('#launch-hint').textContent=launch(i,now).help;
    if(next)boundary=setTimeout(updateActions,Math.min(2147483000,Math.max(100,(next-d.now)*1000-(Date.now()-since)+50)))
   }
@@ -461,15 +477,23 @@ export async function mount(host,ticket){
    publishNow:`Đây là phiên bán thật, công khai ngay khi bạn xác nhận.\nKhởi điểm ${cash(i.opening)}. Bước giá đầu tiên ${cash(i.step)}.\nGiữ nguyên giờ chốt ${date(i.stop)} (giờ Việt Nam). Người thắng có 24 giờ để thanh toán. Sau khi mở, thông tin phiên được khóa.`,
    publishSale:`Mở lúc ${date(i.start)}, chốt lúc ${date(i.stop)} (giờ Việt Nam).\nKhởi điểm ${cash(i.opening)}. Bước giá tự điều chỉnh, ban đầu ${cash(i.step)}.\nĐây là phiên bán thật. Sau khi lên lịch, thông tin được khóa. Người thắng có 24 giờ để thanh toán.`,
    collected:`Khách #${i.leader} · Đơn Sapo ${order(i)} · ${cash(i.price)}.\nChỉ xác nhận sau khi đã kiểm tra người nhận và giao đúng món hàng. Thao tác này kết thúc giữ hàng tại cửa hàng.`,
+   finishSale:i.bids?
+    `${i.bids} lượt trả giá · ${i.participants} người tham gia.\nGiá chốt ${cash(i.price)}. Món hàng sẽ vào giỏ người đang dẫn đầu. Khách có 24 giờ từ khi chốt để thanh toán.\nPhiên sẽ kết thúc ngay thay vì ${date(i.stop)}. Không thể mở lại.`:
+    `Chưa có lượt trả giá. Phiên sẽ kết thúc ngay và không có người thắng. Không tạo đơn hàng. Không thể mở lại.`,
    cancel:`Phiên có ${i.bids} lượt trả giá của ${i.participants} người tham gia. ${i.sale?'Sẽ không có người thắng.':'Tiền cọc đang giữ sẽ được hoàn vào ví của khách.'} Không thể mở lại phiên này.`,
    invoice:`Kiểm tra sản phẩm Sapo giá ${cash(i.due)}, SKU SCMA-WIN-${i.id.toUpperCase()}. Người thắng sẽ dùng sản phẩm này để thanh toán.`
   };
   const field=op==='invoice'?'<label>Mã sản phẩm Sapo<input id="reference" required inputmode="numeric" pattern="[1-9][0-9]{0,18}"></label>':'';
-  const ok=await ask(opLabel[op]+'?',i.title+'\n\n'+text[op],op==='publishNow'?'Xác nhận mở bán':opLabel[op],op==='cancel'?'danger':'',field);
+  const ok=await ask(opLabel[op]+'?',i.title+'\n\n'+text[op],op==='publishNow'?'Xác nhận mở bán':op==='finishSale'?'Xác nhận kết thúc':opLabel[op],op==='cancel'?'danger':'',field);
   if(!ok)return;
   try{
-   await change(op,{id,rev:i.rev,bids:i.bids,participants:i.participants,due:i.due,product:ok.value,...(op==='collected'?{customer:i.leader,orderId:i.orderId}:{})});
+   await change(op,{id,rev:i.rev,bids:i.bids,participants:i.participants,due:i.due,product:ok.value,...(op==='finishSale'?{price:i.price,stop:i.stop}:{}),...(op==='collected'?{customer:i.leader,orderId:i.orderId}:{})});
   }catch(err){
+   if(op==='finishSale'&&err.message==='changed'){
+    await details(id);
+    tell('Phiên vừa thay đổi. Hãy kiểm tra lại giá và trạng thái phiên.',true);
+    return
+   }
    if(err.message==='time'&&['publishNow','publishSale'].includes(op)){
     await details(id);
     tell('Thời gian đã thay đổi. Phiên chưa mở. Vui lòng kiểm tra lại giờ bắt đầu và giờ chốt.',true);
@@ -477,7 +501,12 @@ export async function mount(host,ticket){
    }
    throw err
   }
-  await details(id);tell(op==='publishNow'?'Đã mở phiên đấu giá.':'Đã cập nhật phiên.')
+  await details(id);
+  if(op==='finishSale'){
+   tell(current.item.winnerCart?'Đã chốt phiên và đưa món thắng vào giỏ.':'Đã kết thúc phiên.');
+   const result=$('#sale-outcome');
+   if(result)result.scrollIntoView({block:'nearest'})
+  }else tell(op==='publishNow'?'Đã mở phiên đấu giá.':'Đã cập nhật phiên.')
  }
  async function doAction(action,id){
   if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;

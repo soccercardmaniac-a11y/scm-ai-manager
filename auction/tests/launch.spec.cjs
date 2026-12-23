@@ -28,6 +28,14 @@ async function detail(t,props={},live=true){
   if(d.op==='detail')return ok({item,history:[],bids:[],holds:[],orders:[],now});
   if(d.op==='photo')return ok({image:'/9j/2Q=='});
   writes.push(d);
+  if(d.op==='finishSale'){
+   if(item.bump){
+    Object.assign(item,{bids:2,price:2000,participants:2});
+    return ok({error:'changed'})
+   }
+   Object.assign(item,{status:item.bids?'won':'empty',leader:item.bids?'22':null,winnerCart:!!item.bids,
+    scheduledStop:item.stop,stop:now,deadline:item.bids?now+86400:null})
+  }
   if(d.op==='publishNow')Object.assign(item,{phase:'listed',sale:true,status:'open',start:now});
   return ok({id,saved:true})
  });
@@ -74,3 +82,36 @@ for(const [reason,props,live,marker] of [
   assert.ok(await button('Mở ngay').isDisabled());assert.ok(await page.getByText(marker).isVisible());assert.deepEqual(writes,[])
  })
 }
+const running={phase:'listed',status:'open',sale:true,bids:1,participants:1,leader:'22'};
+test('early close is separate from cancelling and confirms the full price and deadline',async t=>{
+ const {page,button,writes}=await detail(t,running);
+ assert.ok(await button('Hủy phiên').isEnabled());
+ await button('Kết thúc ngay').click();
+ const message=await page.getByRole('dialog').innerText();
+ assert.match(message,/Giá chốt 1\.000₫/);assert.match(message,/24 giờ/);
+ await button('Quay lại').click();assert.deepEqual(writes,[]);
+ await button('Kết thúc ngay').click();await button('Xác nhận kết thúc').click();
+ await page.getByText('Đã đưa vào giỏ người thắng.',{exact:false}).waitFor();
+ assert.equal(writes.length,1);const x=writes[0];
+ assert.equal(x.op,'finishSale');assert.equal(x.confirm,'finishSale');
+ assert.equal(x.price,1000);assert.equal(x.stop,now+86340);assert.equal(x.bids,1);assert.equal(x.participants,1);
+ assert.equal(x.rev,5);assert.equal(x.id,id);
+ assert.equal(await button('Kết thúc ngay').count(),0);
+ assert.ok(await page.getByText('11:46:00 24/12/26',{exact:true}).isVisible())
+});
+test('rejects stale price and asks for a new explicit confirmation',async t=>{
+ const {page,button,writes}=await detail(t,{...running,bump:true});
+ await button('Kết thúc ngay').click();await button('Xác nhận kết thúc').click();
+ await page.getByText(/Phiên vừa thay đổi/).waitFor();
+ await button('Kết thúc ngay').click();
+ assert.match(await page.getByRole('dialog').innerText(),/Giá chốt 2\.000₫/);assert.equal(writes.length,1)
+});
+test('does not offer early settlement on a scheduled auction',async t=>{
+ const {button}=await detail(t,{...running,status:'upcoming',start:now+600,bids:0,leader:null});
+ assert.equal(await button('Kết thúc ngay').count(),0)
+});
+test('empty auction clearly promises no winner or order',async t=>{
+ const {button,page}=await detail(t,{...running,bids:0,leader:null,participants:0});
+ await button('Kết thúc ngay').click();
+ assert.match(await page.getByRole('dialog').innerText(),/không có người thắng/)
+});

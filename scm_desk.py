@@ -326,6 +326,8 @@ def detail(db,data):
         require(item,'missing',404)
         history=tx.rows('SELECT action,at FROM scma_staff_log WHERE subject=? ORDER BY at DESC,rowid DESC LIMIT 30',lot)
         if item.get('sale'):
+            item['winnerCart']=bool(item['phase']=='listed' and item['status']=='won' and t<item['deadline']
+                                    and scm_auctions.owns_result(item,item['leader']))
             return dict(now=t,item=item,holds=[],bids=scm_auctions.history(tx,lot),orders=[],history=history)
         return dict(now=t,item=item,
             holds=tx.rows('SELECT cid,source,status FROM scma_hold WHERE lot=? ORDER BY cid',lot),
@@ -395,6 +397,9 @@ def write(engine,tx,data,t,op,checked,cid):
             payout=string(data.get('receipt'),80)
             require(not tx.one("SELECT id FROM scma_withdrawal WHERE payout=?",payout),'duplicate')
         db.resolve(tx,w,op,t,payout)
+    elif op=='finishSale':
+        require(sale_mode and ready(engine) and engine.provider is not None,'offline')
+        scm_auctions.finish(tx,revision(tx,data),data,t)
     elif op=='collected':
         import scm_winpay
         winner=tx.one("SELECT leader FROM scma_sale WHERE lot=? AND status='paid'",id_)
@@ -463,7 +468,7 @@ def mutate(engine,cid,data):
     if getattr(db,'bid_mode',False):
         require(op not in LEGACY_STARTS,'offline')
     else:
-        require(op not in ('publishSale','publishNow','collected'),'offline')
+        require(op not in ('publishSale','publishNow','finishSale','collected'),'offline')
     key=string(data.get('key'),64)
     require(re.fullmatch('[a-f0-9-]{32,64}',key),'invalid')
     content={k:v for k,v in data.items() if k!='proof'}

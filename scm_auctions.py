@@ -40,6 +40,11 @@ CREATE TABLE IF NOT EXISTS scma_sale(
           (status IN ('won','expired','paid') AND leader IS NOT NULL
            AND deadline IS NOT NULL AND deadline=stop+86400))
 );
+CREATE TABLE IF NOT EXISTS scma_sale_finish(
+    lot TEXT PRIMARY KEY REFERENCES scma_sale(lot),
+    scheduled_stop BIGINT NOT NULL,
+    finished_at BIGINT NOT NULL CHECK(finished_at<scheduled_stop)
+);
 CREATE INDEX IF NOT EXISTS scma_sale_close ON scma_sale(status,stop);
 CREATE INDEX IF NOT EXISTS scma_sale_expiry ON scma_sale(status,deadline);
 CREATE INDEX IF NOT EXISTS scma_sale_owner ON scma_sale(leader,status);
@@ -105,6 +110,36 @@ def advance(tx, t):
 
 def _people(tx, key):
     return tx.one('SELECT COUNT(DISTINCT cid) AS n FROM scma_sale_offer WHERE lot=?', key)['n']
+
+
+def finish(tx, item, request, t):
+    """Shorten this one live window and run the ordinary settlement atomically.
+
+    Only the server determines who won and when. The owner must confirm
+    the exact public price and activity that are still on the screen.
+    """
+    lot = item['id']
+    require(item['phase'] == 'listed', 'changed')
+    sale = tx.one("SELECT * FROM scma_sale WHERE lot=? AND status='open'", lot)
+    require(sale and sale['start'] < t < sale['stop'] and sale['stop'] == item['stop'], 'changed')
+    for key in ('price', 'bids', 'stop'):
+        require(type(request.get(key)) is int and request[key] == sale[key], 'changed')
+    require(type(request.get('participants')) is int and
+            request['participants'] == _people(tx, lot), 'changed')
+    tx.do("INSERT INTO scma_sale_finish(lot,scheduled_stop,finished_at) VALUES(?,?,?)",
+          lot, sale['stop'], t)
+    require(tx.do("""UPDATE scma_item SET stop=?,rev=rev+1,updated=?
+                     WHERE id=? AND phase='listed' AND rev=? AND stop=?""",
+                  t, t, lot, item['rev'], sale['stop']).rowcount == 1, 'changed')
+    require(tx.do("""UPDATE scma_sale SET stop=? WHERE lot=? AND status='open'
+                     AND stop=? AND bids=? AND price=?""",
+                  t, lot, sale['stop'], sale['bids'], sale['price']).rowcount == 1, 'changed')
+    advance(tx, t)
+    return lot
+
+
+def owns_result(row, cid):
+    return bool(cid and row['leader'] == cid and row['status'] in ('won', 'paid', 'expired'))
 
 
 def cancel(tx, id, bids, participants, t):
@@ -197,7 +232,7 @@ def public(tx, cid, t):
         key = row['lot']
         mine = _own(tx, row, cid)
         status = _status(row, t)
-        winner = bool(cid and row['leader'] == cid and status in ('won', 'paid', 'expired'))
+        winner = owns_result(row, cid)
         recent = tx.rows('SELECT cid,price,at FROM scma_sale_bid WHERE lot=? ORDER BY n DESC LIMIT 8', key)
         item = dict(id=key, title=row['title'], image=photo_url(key, json.loads(row['photos'])[0]),
                     start=row['start'], end=row['stop'], price=row['price'], opening=row['opening'],
@@ -216,7 +251,8 @@ def public(tx, cid, t):
 def admin(tx, t):
     """Private management summary. The owner's view never exposes secret maxima."""
     advance(tx, t)
-    rows = tx.rows("""SELECT s.*,COALESCE(tot.n,0) AS participants FROM scma_sale s
+    rows = tx.rows("""SELECT s.*,f.scheduled_stop AS scheduledStop,COALESCE(tot.n,0) AS participants FROM scma_sale s
+                      LEFT JOIN scma_sale_finish f ON f.lot=s.lot
                       LEFT JOIN (SELECT lot,COUNT(DISTINCT cid) AS n FROM scma_sale_offer GROUP BY lot)
                       tot ON tot.lot=s.lot""")
     result = {}

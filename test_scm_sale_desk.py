@@ -44,12 +44,115 @@ class SaleDesk(unittest.TestCase):
                 self.assertRaisesRegex(Stop,'offline',self.write,op)
                 self.assertRaisesRegex(Stop,'offline',desk.handle,KEY,self.engine,self.info,
                                        dict(cmd(op),proof=proof()))
-        for op in ['publishSale','publishNow','collected','overview','customer','detail']:
+        for op in ['publishSale','publishNow','finishSale','collected','overview','customer','detail']:
             self.assertRaisesRegex(Stop,'forbidden',desk.handle,KEY,self.engine,self.info,
                                    dict(cmd(op),proof=proof('222')))
         self.db.bid_mode=False
-        for op in ['publishSale','publishNow','collected']:
+        for op in ['publishSale','publishNow','finishSale','collected']:
             self.assertRaisesRegex(Stop,'offline',self.write,op)
+
+    def finish_command(self,lot):
+        item=desk.detail(self.db,dict(id=lot))['item']
+        return cmd('finishSale',**{field:item[field] for field in ('id','rev','price','bids','participants','stop')})
+
+    def test_finish_sale_private_winner_cart_and_replay(self):
+        lot=self.start()
+        self.bid(lot)
+        self.t+=30
+        with self.db.tx() as tx:
+            sale.place(tx,'333',dict(lot=lot,price=75000,key=str(uuid.uuid4()),version=1),self.t)
+        self.t+=10
+        closed=self.t
+        price=75000+sale.increment(75000)
+        command=self.finish_command(lot)
+        self.assertEqual(command['price'],price)
+        first=desk.handle(KEY,self.engine,self.info,dict(command,proof=proof()))
+        self.assertEqual(first,dict(id=lot,saved=True))
+        self.t+=20
+        self.assertEqual(first,desk.handle(KEY,self.engine,self.info,dict(command,proof=proof())))
+        self.assertRaises(Stop,desk.mutate,self.engine,OWNER,{**command,'key':str(uuid.uuid4())})
+        self.assertRaisesRegex(Stop,'duplicate',desk.mutate,self.engine,OWNER,{**command,'price':price+1})
+        details=desk.detail(self.db,dict(id=lot))
+        item=details['item']
+        self.assertEqual((item['status'],item['leader'],item['price'],item['due']),('won','222',price,price))
+        self.assertEqual((item['scheduledStop'],item['stop'],item['deadline']),(T+600,closed,closed+86400))
+        self.assertTrue(item['winnerCart'])
+        self.assertEqual([a['at'] for a in details['history'] if a['action']=='finishSale'],[closed])
+        winner=self.db.snapshot('222')
+        self.assertIsNone(winner.get('wallet'))
+        card=winner['lots'][0]
+        self.assertTrue(card['winner'])
+        self.assertEqual((card['end'],card['due'],card['deadline'],card['deposit']),(closed,price,closed+86400,0))
+        for cid in (None,'333'):
+            other=self.db.snapshot(cid)['lots'][0]
+            for key in ['winner','due','deadline','leader','orderId']:self.assertNotIn(key,other)
+            self.assertNotIn('246810',json.dumps(other))
+        with self.db.tx() as tx:
+            self.assertRaisesRegex(Stop,'closed',sale.place,tx,'333',
+                                   dict(lot=lot,price=300000,key=str(uuid.uuid4()),version=2),self.t)
+            self.assertEqual(tx.one("SELECT stop,rev FROM scma_item WHERE id=?",lot),
+                             dict(stop=closed,rev=command['rev']+1))
+            for table in ['scma_member','scma_hold','scma_intent','scma_event','scma_winpay']:
+                self.assertIsNone(tx.one('SELECT 1 FROM '+table))
+        self.t=closed+86399
+        self.assertEqual(self.db.snapshot('222')['lots'][0]['status'],'won')
+        self.t+=1
+        self.assertEqual(self.db.snapshot('222')['lots'][0]['status'],'expired')
+
+    def test_finish_sale_empty(self):
+        lot=self.start()
+        self.t+=1
+        desk.mutate(self.engine,OWNER,self.finish_command(lot))
+        item=desk.overview(self.engine)['items'][0]
+        self.assertEqual((item['status'],item['stop'],item['scheduledStop']),('empty',self.t,T+600))
+        for field in ['leader','due','deadline']:self.assertIsNone(item[field])
+        self.assertFalse(self.db.snapshot('222')['lots'][0].get('winner'))
+        self.assertRaisesRegex(Stop,'closed',self.bid,lot)
+        self.assertRaises(Stop,desk.mutate,self.engine,OWNER,self.finish_command(lot))
+
+    def test_finish_sale_requires_current_snapshot_and_consent(self):
+        lot=self.start()
+        self.t+=5
+        stale=self.finish_command(lot)
+        self.bid(lot)
+        self.assertRaisesRegex(Stop,'changed',desk.mutate,self.engine,OWNER,stale)
+        command=self.finish_command(lot)
+        for field in ['rev','price','bids','participants','stop']:
+            with self.subTest(field=field):
+                self.assertRaisesRegex(Stop,'changed',desk.mutate,self.engine,OWNER,
+                                       {**command,field:command[field]+1})
+        for wrong in [None,'cancel','publishSale']:
+            self.assertRaisesRegex(Stop,'confirm',desk.mutate,self.engine,OWNER,{**command,'confirm':wrong})
+        with patch.object(self.db,'live',False):
+            self.assertRaisesRegex(Stop,'offline',desk.mutate,self.engine,OWNER,command)
+        with patch.object(self.engine,'provider',None):
+            self.assertRaisesRegex(Stop,'offline',desk.mutate,self.engine,OWNER,command)
+        self.assertRaisesRegex(Stop,'forbidden',desk.handle,KEY,self.engine,self.info,
+                               dict(command,proof=proof('222')))
+        self.assertEqual(desk.detail(self.db,dict(id=lot))['item']['status'],'open')
+        self.assertEqual(self.finish_command(lot)['stop'],T+600)
+        self.write('cancel',id=lot,bids=1,participants=1)
+        self.assertRaisesRegex(Stop,'changed',desk.mutate,self.engine,OWNER,command)
+
+    def test_finish_sale_only_between_open_and_close(self):
+        lot=self.write('save',**self.fields)
+        self.assertRaises(Stop,desk.mutate,self.engine,OWNER,self.finish_command(lot))
+        self.write('preview',id=lot,rev=1)
+        self.assertRaises(Stop,desk.mutate,self.engine,OWNER,self.finish_command(lot))
+        self.write('publishSale',id=lot,rev=2)
+        command=self.finish_command(lot)
+        for stamp in [T,T+10]:
+            self.t=stamp
+            self.assertRaises(Stop,desk.mutate,self.engine,OWNER,command)
+        self.t+=5
+        self.db.schedule('legacy-item','Legacy','https://scmhobbystore.com/item.jpg',T+10,T+600,1000000,10000)
+        self.assertRaises(Stop,desk.mutate,self.engine,OWNER,self.finish_command('legacy-item'))
+        self.bid(lot)
+        command=self.finish_command(lot)
+        self.t=T+600
+        self.assertRaises(Stop,desk.mutate,self.engine,OWNER,command)
+        item=desk.detail(self.db,dict(id=lot))['item']
+        self.assertEqual((item['status'],item['stop'],item['deadline']),('won',self.t,self.t+86400))
 
     def test_publish_now_from_draft_or_preview(self):
         for preview,start in [(False,None),(True,T-60),(False,T)]:
