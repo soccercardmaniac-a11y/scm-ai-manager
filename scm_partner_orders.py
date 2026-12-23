@@ -15,7 +15,8 @@ CREATE TABLE IF NOT EXISTS scma_partner_dispatch(
   state TEXT NOT NULL CHECK(state IN ('new','accepted','packed','sent','kept')),
   waiting INTEGER NOT NULL, checked INTEGER NOT NULL, changed INTEGER NOT NULL,
   number TEXT NOT NULL, mixed INTEGER NOT NULL, delivery TEXT NOT NULL,
-  PRIMARY KEY(cid,oid))
+  PRIMARY KEY(cid,oid));
+CREATE INDEX IF NOT EXISTS scma_partner_waiting ON scma_partner_dispatch(cid,waiting,checked)
 """
 # Do not request customer, address, email, notes, payment credentials or receipts
 # when scanning the store. Only the assigned partner after accepting a delivery
@@ -24,6 +25,7 @@ FIELDS = ('id,name,order_number,created_on,source_name,test,currency,cancelled_o
           'financial_status,paid_on,refunds,fulfillment_status,shipping_lines,line_items')
 BATCH = 100
 PAGES = 3
+FOLLOW_UP = 6
 REQUIRED = frozenset(('id','line_items','created_on','source_name','currency','financial_status',
                       'cancelled_on','closed_on','fulfillment_status','shipping_lines'))
 
@@ -115,7 +117,7 @@ def _project(order, items, now):
             if item['oid']!=oid or qty!=1 or price!=item['price'] or line.get('sku')!=item['sku']:
                 review=True
                 continue
-            collected=bool(item['collected_at'])
+            collected=collected or bool(item['collected_at'])
             if order.get('financial_status')=='paid' and not (
                     item['state']==item['status']=='paid' and item['fulfillment']==delivery):
                 review=True
@@ -186,7 +188,7 @@ def _qr_time(api,c,oid,order):
         return r.get('created_on')  # _project checks order creation and the current clock.
 
 
-def _single(api,c,oid,address=False):
+def _single(api,c,oid,address=False,*,verify_payment=True):
     fields=FIELDS+(',shipping_address' if address else '')
     path='orders/'+oid+'.json'
     try:
@@ -194,12 +196,12 @@ def _single(api,c,oid,address=False):
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code not in (400,422):raise
         obj=None
-    if (obj is None or not REQUIRED.issubset(obj) or _needs_time(obj)
+    if (obj is None or not REQUIRED.issubset(obj) or (verify_payment and _needs_time(obj))
             or (address and 'shipping_address' not in obj)):
         obj=api.read(c,path)['order']
     require(type(obj) is dict and canonical_id(obj.get('id'))==oid,'orders_unavailable',503)
     result={k:obj[k] for k in fields.split(',') if k in obj}
-    if _needs_time(obj):result['_receipt_at']=_qr_time(api,c,oid,obj)
+    if verify_payment and _needs_time(obj):result['_receipt_at']=_qr_time(api,c,oid,obj)
     return result
 
 
@@ -231,6 +233,92 @@ def _previous(tx,cid,oid):
     return tx.one('SELECT state,fingerprint FROM scma_partner_dispatch WHERE cid=? AND oid=?',cid,oid)
 
 
+def _record(tx,cid,result,now):
+    """Task state and the original line fingerprint are independent for each seller."""
+    oid=result[0]['id']
+    row=_task(result,_previous(tx,cid,oid))
+    waiting=result[2] and row['payment']!='cancelled' and row['state'] not in ('sent','kept')
+    tx.do("""INSERT INTO scma_partner_dispatch(cid,oid,fingerprint,state,waiting,checked,changed,number,mixed,delivery)
+             VALUES(?,?,?,'new',?,?,?,?,?,?) ON CONFLICT(cid,oid) DO UPDATE
+             SET waiting=excluded.waiting,checked=excluded.checked""",
+             cid,oid,result[1],int(waiting),now,now,row['number'],int(row['mixed']),row['delivery'])
+    return row
+
+
+def dispatch(engine):
+    """One background scan for all eligible partners. Never return orders or buyer data."""
+    db,api=engine.db,engine.provider
+    with db.tx() as tx:
+        partners=tx.rows('SELECT cid FROM scma_partner WHERE active=1')
+    eligible=0
+    by_variant={}
+    pending={}
+    earliest=db.now()
+    for partner in partners:
+        cid=partner['cid']
+        try:
+            with db.tx() as tx:
+                items=_owned(tx,cid)
+                unfinished=tx.rows("""SELECT oid,checked FROM scma_partner_dispatch
+                              WHERE cid=? AND waiting=1 ORDER BY checked,oid LIMIT ?""",cid,FOLLOW_UP)
+        except Stop as exc:
+            if exc.reason=='forbidden':continue
+            raise
+        eligible+=1
+        if not items:continue
+        for variant,item in items.items():
+            by_variant.setdefault(variant,set()).add(cid)
+            earliest=min(earliest,item['created'])
+        for task in unfinished:
+            pending.setdefault(task['oid'],{})[cid]=task['checked']
+    if not by_variant:return eligible
+    try:
+        with api.client() as c:
+            orders,_=_scan(api,c,1,earliest)
+            # A mixed order needs at most one follow-up, with a store-wide budget.
+            # Payment evidence and shipping details are checked on demand in inbox/change.
+            checked=sorted(pending.keys()-orders.keys(),key=lambda k:(min(pending[k].values()),k))[:FOLLOW_UP]
+            for oid in checked:
+                try:
+                    orders[oid]=_single(api,c,oid,verify_payment=False)
+                except (httpx.HTTPError,Stop,ValueError,KeyError,TypeError):
+                    # A stale assignment must not strand unrelated new orders.
+                    continue
+    except Exception:
+        raise Stop('orders_unavailable',503) from None
+
+    if checked:
+        # Rotate even a deleted or unavailable order to the back of the retry queue.
+        # Do not change assignment, acceptance or access when a read fails.
+        with db.tx() as tx:
+            for oid in checked:
+                for cid in pending[oid]:
+                    tx.do('UPDATE scma_partner_dispatch SET checked=? WHERE cid=? AND oid=? AND waiting=1',
+                          db.now(),cid,oid)
+
+    # This index only narrows the scan. Revalidate the live seller and exact line bindings
+    # in a separate transaction per seller before recording any tasks.
+    candidates={}
+    for oid,order in orders.items():
+        lines=order.get('line_items')
+        if not isinstance(lines,list):continue
+        for line in lines:
+            if not isinstance(line,dict):continue
+            for cid in by_variant.get(canonical_id(line.get('variant_id')),()):
+                candidates.setdefault(cid,set()).add(oid)
+    for cid,ids in candidates.items():
+        try:
+            with db.tx() as tx:
+                items=_owned(tx,cid)
+                now=db.now()
+                for oid in ids:
+                    result=_project(orders[oid],items,now)
+                    if result:_record(tx,cid,result,now)
+        except Stop as exc:
+            if exc.reason!='forbidden':raise
+    return eligible
+
+
 def inbox(engine,cid,page=1,*,recipients=True):
     """One logical page scans up to three Sapo pages. Keep only opaque local task markers."""
     require(type(page) is int and 1<=page<=10000,'invalid')
@@ -239,7 +327,7 @@ def inbox(engine,cid,page=1,*,recipients=True):
         items=_owned(tx,cid)
         if not items:return dict(orders=[],newCount=0,page=page,more=False)
         unfinished=tx.rows("""SELECT oid FROM scma_partner_dispatch
-                              WHERE cid=? AND waiting=1 ORDER BY checked LIMIT 6""",cid)
+                              WHERE cid=? AND waiting=1 ORDER BY checked LIMIT ?""",cid,FOLLOW_UP)
         accepted={r['oid'] for r in tx.rows("""SELECT oid FROM scma_partner_dispatch
                              WHERE cid=? AND state IN ('accepted','packed') AND waiting=1""",cid)} if recipients else set()
     addresses=set()
@@ -272,16 +360,10 @@ def inbox(engine,cid,page=1,*,recipients=True):
         for oid,order in orders.items():
             result=_project(order,items,now)
             if not result:continue
-            old=_previous(tx,cid,oid)
-            row=_task(result,old)
+            row=_record(tx,cid,result,now)
             if (recipients and oid in addresses and row['actionable'] and row['state'] in ('accepted','packed')
                     and row['delivery']=='ship'):
                 row['recipient']=_recipient(order)
-            waiting=result[2] and row['payment']!='cancelled' and row['state'] not in ('sent','kept')
-            tx.do("""INSERT INTO scma_partner_dispatch(cid,oid,fingerprint,state,waiting,checked,changed,number,mixed,delivery)
-                     VALUES(?,?,?,'new',?,?,?,?,?,?) ON CONFLICT(cid,oid) DO UPDATE
-                     SET waiting=excluded.waiting,checked=excluded.checked""",
-                     cid,oid,result[1],int(waiting),now,now,row['number'],int(row['mixed']),row['delivery'])
             visible.append(row)
         count=tx.one("SELECT COUNT(*) n FROM scma_partner_dispatch WHERE cid=? AND state='new' AND waiting=1",cid)['n']
     visible.sort(key=lambda o:(o['created'],int(o['id'])),reverse=True)
@@ -323,6 +405,6 @@ def change(engine,cid,data):
 def owner_summary(tx):
     """Owner-only index of partner assignments. No customer or receipt fields."""
     rows=tx.rows("""SELECT number,oid AS id,state,changed AS at,cid,mixed,delivery
-                    FROM scma_partner_dispatch ORDER BY changed DESC,oid DESC LIMIT 50""")
+                    FROM scma_partner_dispatch ORDER BY changed DESC,oid DESC,cid LIMIT 50""")
     for row in rows:row['mixed']=bool(row['mixed'])
     return rows

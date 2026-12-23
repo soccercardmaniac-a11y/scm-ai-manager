@@ -27,7 +27,7 @@ async function shop(t,{logged=true,manager=false,lots=[{...lot}],wallet=null,pho
   if(request.method()==='OPTIONS')return route.fulfill({status:204,headers});
   if(url.pathname==='/dau-gia')return route.fulfill({contentType:'text/html',body:request.resourceType()!=='document'&&url.searchParams.has('page')?proof(url.searchParams.get('page'),session.account):'<!doctype html><meta charset="UTF-8"><body style="margin:0">'+html});
   if(url.pathname==='/img')return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="210" height="210"></svg>'});
-  if(url.pathname==='/scm/auction/desk.js'&&url.search==='?v=10')return route.fulfill({contentType:'application/javascript',headers,body:'export function mount(h,t){if(typeof t==="function")h.textContent="desk mount ok"}'});
+  if(url.pathname==='/scm/auction/desk.js'&&url.search==='?v=11')return route.fulfill({contentType:'application/javascript',headers,body:'export function mount(h,t){if(typeof t==="function")h.textContent="desk mount ok"}'});
   if(url.pathname==='/scm/auction/english.js')return route.fulfill({contentType:'application/javascript',headers,body:fs.readFileSync(__dirname+'/../english.js','utf8')});
   if(url.pathname==='/scm/auction/partner.js')return route.fulfill({contentType:'application/javascript',headers,body:'export async function mount(h,t){if((await t()).challenge)h.textContent="partner loaded"}'});
   if(url.pathname==='/scm/auction/v1'){
@@ -488,4 +488,24 @@ test('an unconfirmed bid is never hidden or automatically resubmitted',async t=>
  await click('Đặt giá tối đa');await click('Xem lại giá');await click('Xác nhận đặt giá');
  await page.getByText(/Chưa xác nhận được thao tác/).waitFor();
  assert.equal(calls.filter(c=>c.op==='offer').length,1)
+});
+
+test('only the correct partner sees the singles warehouse shortcut and their own listing',async t=>{
+ const mine={...lot,category:'single',partnerSingle:true,ownListing:true,title:'Thẻ Pedri',shareCode:10024};
+ const {page,state,calls}=await shop(t,{lots:[mine],path:'/dau-gia?page=10024',width:320});
+ Object.assign(state,{partner:true,partnerKind:'single'});
+ await page.locator('#sl-refresh').click();
+ await page.getByText('Kho thẻ lẻ',{exact:true}).waitFor();
+ assert.equal(await page.locator('#sl-manager').getAttribute('href'),'/dau-gia?doi-tac=1');
+ assert.match(await page.locator('#sl-lots').innerText(),/Phiên của bạn · Thẻ lẻ/);
+ assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0);
+ await page.locator('#sl-lang').selectOption('en');
+ await page.getByText('Your listing · Singles',{exact:true}).waitFor();
+ await page.getByText('Singles inventory',{exact:true}).waitFor();
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ assert.ok(calls.every(c=>['challenge','view'].includes(c.op)));
+ const customer=await shop(t,{lots:[{...mine,ownListing:false}],path:'/dau-gia?page=10024'});
+ await customer.page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).waitFor();
+ assert.equal(await customer.page.locator('#sl-manager').isVisible(),false);
+ assert.doesNotMatch(await customer.page.locator('#sl-lots').innerText(),/Phiên của bạn|Kho Supplies/)
 });

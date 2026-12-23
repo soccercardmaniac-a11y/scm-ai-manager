@@ -92,6 +92,88 @@ class Catalog(TestCase):
     def create(self,cid='18',**changes):
         return catalog.create(self.engine,cid,dict(self.input,**changes))
 
+    def setup_singles(self):
+        self.api.collections.extend([dict(id=91,alias='single-cards'),dict(id=92,alias='football-cards'),
+                                     dict(id=93,alias='numbered'),dict(id=94,alias='base-insert',published_on=None)])
+        with self.db.tx() as tx:
+            for cid in ('25','26'):
+                tx.do('INSERT INTO scma_partner(cid,active) VALUES(?,1)',cid)
+                tx.do('INSERT INTO scma_partner_single(cid) VALUES(?)',cid)
+        self.input.update(name='Thẻ Yamal 2025',description='Tình trạng như hình',category='football-cards',
+                          variants=[dict(stock=1)],price=12000,grams=25,compare=0)
+
+    def test_independent_sellers_same_card_name_and_key(self):
+        self.setup_singles()
+        first=self.create('25')
+        preserved=deepcopy(self.api.products[2])
+        second=self.create('26',price=15500)
+        self.assertEqual(self.api.products[2],preserved)
+        self.assertEqual(self.create('26',price=15500),second)
+        self.assertNotEqual(first['url'],second['url'])
+        self.assertNotEqual(self.api.products[2]['variants'][0]['sku'],self.api.products[3]['variants'][0]['sku'])
+        for cid,answer,price in [('25',first,12000),('26',second,15500)]:
+            pid=int(answer['id'])
+            p=self.api.products[pid]
+            self.assertRegex(answer['url'],r'/scm-single-[0-9a-f]{20}$')
+            self.assertEqual(answer['url'],HOST+'/'+p['alias'])
+            self.assertEqual(p['product_type'],'Thẻ lẻ')
+            self.assertIn('scm-partner-single',p['tags'])
+            self.assertNotIn('supplies',str(p).lower())
+            self.assertIn(catalog.SINGLE_NOTICE,p['content'])
+            variant=p['variants'][0]
+            self.assertRegex(variant['sku'],r'^SCM-SI-[0-9A-F]{20}-1$')
+            self.assertEqual((variant['inventory_quantity'],variant['price']),(1,price))
+            self.assertEqual({c['collection_id'] for c in self.api.collects if c['product_id']==pid},{91,92})
+            with self.db.tx() as tx:
+                self.assertEqual(catalog.list_products(tx,cid),[dict(id=str(pid),name=p['name'],price=price,
+                                                                     stage='published',url=answer['url'])])
+                self.assertEqual(catalog.list_products(tx,'18'),[])
+        self.assertRaisesRegex(Stop,'duplicate',self.create,'25',key=str(uuid.uuid4()))
+        self.assertEqual(len(self.api.products),3)
+
+    def test_retail_scope_and_unavailable_collections_fail_closed(self):
+        self.setup_singles()
+        for alias in catalog.SINGLE_CATEGORIES:
+            self.assertRaisesRegex(Stop,'invalid',self.create,'18',category=alias)
+        for alias in (*catalog.CATEGORIES,'box-pack','scm-original-products','sale','auto'):
+            self.assertRaisesRegex(Stop,'invalid',self.create,'25',category=alias)
+        for field in (dict(kind='supplies'),dict(cid='26'),dict(pid=1),dict(tags='scm-partner-supplies'),
+                      dict(collection_id=81),dict(alias='fake'),dict(sku='SCM-SP-other')):
+            self.assertRaisesRegex(Stop,'invalid',catalog.create,self.engine,'25',dict(self.input,**field))
+        status=catalog.preflight(self.api)
+        self.assertEqual(status['available'],['accessories','toploaders'])
+        self.assertEqual(status['singles'],['single-cards','football-cards','numbered'])
+        self.assertRaisesRegex(Stop,'review',self.create,'25',key=str(uuid.uuid4()),category='base-insert')
+        self.api.collections.append(dict(id=95,alias='single-cards'))
+        self.assertEqual(catalog.preflight(self.api)['singles'],[])
+        self.assertRaisesRegex(Stop,'review',self.create,'25')
+        self.assertEqual(self.api.requests,[])
+
+    def test_single_retry_binds_original_role_after_remote_write(self):
+        self.setup_singles()
+        def switch(path):
+            if path=='products.json':
+                with self.db.tx() as tx:tx.do("DELETE FROM scma_partner_single WHERE cid='25'")
+        self.api.after=switch
+        self.assertRaisesRegex(Stop,'forbidden',self.create,'25')
+        self.assertEqual(self.api.requests,[('POST','products.json')])
+        self.assertIsNone(self.api.products[2]['published_on'])
+        self.assertRaisesRegex(Stop,'forbidden',self.create,'25',category='accessories')
+        with self.db.tx() as tx:tx.do("INSERT INTO scma_partner_single(cid) VALUES('25')")
+        self.api.interrupt='products/2/images.json'
+        self.assertRaisesRegex(Stop,'service',self.create,'25')
+        self.assertTrue(self.create('25')['published'])
+        self.assertEqual(len(self.api.requests),5)
+        self.assertEqual(len(self.api.images[2]),1)
+
+    def test_singles_work_independently_of_supplies(self):
+        self.setup_singles()
+        self.api.collections=[dict(id=91,alias='single-cards')]
+        self.assertEqual(catalog.preflight(self.api)['singles'],['single-cards'])
+        self.input.pop('category')
+        self.assertTrue(self.create('25')['published'])
+        self.assertEqual([c['collection_id'] for c in self.api.collects],[91])
+
     def test_create_publish_multivariant_images_and_existing_stock_untouched(self):
         original=deepcopy(self.api.products[1])
         self.api.before=lambda path:self.assertIsNone(self.api.products[2]['published_on']) if path!='products.json' else None

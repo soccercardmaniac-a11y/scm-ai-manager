@@ -175,3 +175,13 @@ Chạy `python -m unittest test_scm_identity test_scm_ledger test_scm_ops test_s
 - Bấm vào ảnh, tên hoặc vùng trống của thẻ phiên công khai để mở đúng đường dẫn chia sẻ. Các thao tác đặt giá, xem lịch sử, xem nhanh và chia sẻ vẫn tách riêng.
 - Trong **Quản lý phiên → Tạo phiên đấu giá → Quy cách sản phẩm**, nhập số box, số pack mỗi box và số thẻ mỗi pack. Nếu chỉ bán pack, bỏ trống số box rồi nhập tổng số pack. Trang chi tiết tính tổng khi đã biết số pack và số thẻ mỗi pack.
 - Với thẻ lẻ hoặc phụ kiện, chỉ cần điền những trường phù hợp. Phần thông tin bổ sung hiển thị công khai. Giữ trống những thông số chưa xác định. Phiên đăng lại dùng quy cách của phiên cũ làm dữ liệu khởi tạo.
+
+### Cấp quyền cho đối tác Thẻ lẻ và Supplies
+
+Mỗi đối tác đăng nhập bằng tài khoản khách hàng SCM của mình tại [trang đối tác](https://scmhobbystore.com/dau-gia?doi-tac=1). Chọn **Tạo mã ghép nối** và gửi riêng mã 12 ký tự cho chủ cửa hàng. Mã hết hạn sau 10 phút, chỉ dùng được một lần. Tạo mã mới sẽ thay thế mã cũ.
+
+Chủ cửa hàng mở **Quản lý phiên → Quản lý đối tác**, nhập mã, chọn **Kiểm tra mã**, đối chiếu tài khoản, chọn **Thẻ lẻ** hoặc **Supplies** và đặt tên kho dễ phân biệt. Chọn **Duyệt tài khoản** rồi **Xác nhận cấp quyền**. Mỗi tài khoản thuộc một nhóm hàng cố định. Có thể duyệt nhiều kho Thẻ lẻ và một kho Supplies hoạt động cùng lúc. Khi thu hồi quyền, chủ cửa hàng cần tiếp nhận các đơn còn lại và rà soát tin đang bán của kho đó. Đơn và tin cũ vẫn gắn với kho ban đầu.
+
+- **Sản phẩm** dùng để đăng bán sẵn qua Sapo. Chọn danh mục, nhập giá, cân nặng, số lượng và ảnh thực tế. Thẻ lẻ được đưa vào Single Cards cùng danh mục đã chọn. Hai kho có thể bán thẻ cùng tên, mỗi kho có mã hàng riêng.
+- **Đấu giá** cho phép mở ngay hoặc lên lịch theo giờ Việt Nam. Đối tác chỉ đăng trong nhóm được cấp và không được trả giá cho phiên của mình. Hãy dành riêng thẻ đem đấu giá. Nếu đã đăng bán cùng một thẻ độc bản, liên hệ chủ cửa hàng để ngừng bán trên Sapo trước khi mở phiên.
+- **Đơn hàng** hiển thị riêng phần hàng của kho. Khách có thể trả một lần cho giỏ hàng bán sẵn từ nhiều kho hoặc gộp các mặt hàng này với một phiên thắng. Từng kho tự giao phần hàng của mình. Sau khi đã thanh toán, chọn nhận đơn, đóng gói rồi xác nhận đã gửi hoặc đã đưa vào Keep Stack. Chỉ người nhận xử lý đơn giao hàng mới thấy thông tin giao hàng cần thiết. Các mốc xử lý tại SCM không tạo vận đơn trên Sapo hay tự chia tiền cho đối tác.

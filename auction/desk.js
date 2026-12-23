@@ -186,7 +186,7 @@ export async function mount(host,ticket){
   current=null;photos=[];dirty=false;
   if(tab==='phones'&&data.phoneMode==='contact')tab='lots';
   const notice=data.live&&data.saleMode?'':`<div class="info">${icon('lock')}<div><b>Tạm ngừng mở phiên mới.</b> Bạn vẫn có thể lưu nháp và đăng giới thiệu.</div></div>`;
-  page(head('Quản lý đấu giá','<a class="button" href="/dau-gia?doi-tac=1">Đối tác Supplies</a>'+btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+'<div id="pane"></div>');
+  page(head('Quản lý đấu giá','<a class="button" href="/dau-gia?doi-tac=1">Quản lý đối tác</a>'+btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+'<div id="pane"></div>');
   if(tab==='phones'&&data.phones)return phoneList();
   if(tab==='older')return previousPayments();
   if(tab==='dues')return paymentList();

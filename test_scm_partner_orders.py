@@ -16,10 +16,12 @@ class OrderFeed(test_scm_winpay.Fake):
         super().__init__()
         self.orders=orders
         self.calls=[]
+        self.scans=[]
         self.after=None
 
     def _find_orders(self,c,n,page,fields):
         assert 'shipping_address' not in fields
+        self.scans.append(page)
         rows=[{k:deepcopy(v) for k,v in o.items() if k in fields.split(',')}
               for o in self.orders[(page-1)*n:page*n]]
         if self.after:self.after()
@@ -67,6 +69,80 @@ class PartnerInbox(unittest.TestCase):
 
     def move(self,state,oid='1401',cid=None):
         return dispatch.change(self.engine,cid or self.cid,dict(id=oid,state=state,payment='paid',cid=self.cid))
+
+    def add_seller(self):
+        with self.db.tx() as tx:
+            tx.do("INSERT INTO scma_partner_single(cid) VALUES('45')")
+            tx.do("""INSERT INTO scma_partner_product
+                     (cid,opkey,digest,token,pid,name,price,created,stage,variants)
+                     VALUES(?,?,?,?,?,?,?,?,?,?)""",'45','b','abc','ghi','1003','Thẻ số 5',
+                     50000,self.t-120,'published',json.dumps({'993':'SCM-5'}))
+        self.order['line_items']+=[dict(product_id=1003,variant_id=993,sku='SCM-5',price=50000,quantity=1),
+                                    self.other]
+
+    def test_one_scan_for_mixed_checkout_independent_acceptance_and_shipping(self):
+        self.add_seller()
+        self.assertEqual(dispatch.dispatch(self.engine),2)
+        self.assertEqual(self.provider.scans,[1])
+        self.assertFalse(self.provider.calls)
+        with self.db.tx() as tx:
+            tasks=dispatch.owner_summary(tx)
+            self.assertEqual([(r['cid'],r['id'],r['state'],r['mixed']) for r in tasks],
+                             [('44','1401','new',True),('45','1401','new',True)])
+        self.move('accepted',cid='45')
+        self.assertIsNone(self.row()['recipient'])
+        self.assertNotIn('Thẻ số 5',str(self.row()))
+        second=dispatch.inbox(self.engine,'45')['orders'][0]
+        self.assertEqual(second['lines'],[dict(name='Thẻ số 5',price=50000,variant='',quantity=1)])
+        self.assertNotRegex(str(second),'PRIVATE|SECRET|Toploader|35000|824984')
+        self.assertEqual(second['recipient']['name'],'Buyer A')
+        self.assertRaisesRegex(Stop,'changed',self.move,'packed')
+        self.move('packed',cid='45')
+        self.move('sent',cid='45')
+        self.provider.calls.clear()
+        self.provider.scans.clear()
+        dispatch.dispatch(self.engine)
+        self.assertTrue(self.provider.scans==[1] and not self.provider.calls)
+        self.assertEqual(dispatch.inbox(self.engine,'45')['newCount'],0)
+        self.assertEqual(dispatch.inbox(self.engine,'44')['newCount'],1)
+        with self.db.tx() as tx:
+            rows=tx.rows('SELECT * FROM scma_partner_dispatch')
+            self.assertEqual({r['cid']:r['state'] for r in rows},{'44':'new','45':'sent'})
+            self.assertNotRegex(str(rows),'PRIVATE|SECRET|Buyer A|0900000000|Toploader|Thẻ số 5')
+
+    def test_dispatch_no_remote_if_idle_and_rechecks_revocation_without_blocking_other_tasks(self):
+        with self.db.tx() as tx:tx.do("UPDATE scma_partner SET active=0")
+        self.assertEqual(dispatch.dispatch(self.engine),0)
+        self.assertFalse(self.provider.scans)
+        self.add_seller()
+        with self.db.tx() as tx:tx.do("UPDATE scma_partner SET active=1")
+        def revoke_one():
+            with self.db.tx() as tx:tx.do("UPDATE scma_partner SET active=0 WHERE cid='44'")
+        self.provider.after=revoke_one
+        dispatch.dispatch(self.engine)
+        self.assertEqual(self.provider.scans,[1])
+        with self.db.tx() as tx:
+            self.assertEqual([r['cid'] for r in dispatch.owner_summary(tx)],['45'])
+        self.assertRaisesRegex(Stop,'forbidden',self.row)
+        self.assertRaisesRegex(Stop,'forbidden',self.move,'accepted')
+        self.move('accepted',cid='45')
+        self.assertEqual(dispatch.dispatch(self.engine),1)
+
+    def test_background_deduplicates_old_orders_and_does_not_need_addresses_or_bank_details(self):
+        self.add_seller()
+        self.order['paid_on']=None
+        dispatch.dispatch(self.engine)
+        self.assertFalse(self.provider.calls)
+        with patch.object(self.provider,'_find_orders',return_value=[]):
+            dispatch.dispatch(self.engine)
+        self.assertEqual(self.provider.calls,[('orders/1401.json',dict(fields=dispatch.FIELDS))])
+        self.assertRaisesRegex(Stop,'changed',self.move,'accepted')
+        self.assertRaisesRegex(Stop,'changed',self.move,'accepted','1401','45')
+        # Disappearance of a previous order must not prevent the next dispatch.
+        self.provider.orders=[dict(self.order,id=1402,name='#1013',paid_on=iso(self.t-5))]
+        dispatch.dispatch(self.engine)
+        with self.db.tx() as tx:
+            self.assertEqual({r['cid'] for r in dispatch.owner_summary(tx) if r['id']=='1402'},{'44','45'})
 
     def test_split_dispatch_private_and_cannot_guess_or_skip(self):
         self.order['line_items'].append(self.other)
@@ -203,6 +279,34 @@ class PartnerInbox(unittest.TestCase):
 class PartnerAuction(unittest.TestCase):
     start=test_scm_winpay.Payment.start
     call=test_scm_winpay.Payment.call
+
+    def test_two_singles_sellers_separate_winning_and_retail_lines(self):
+        test_scm_winpay.Payment.setUp(self)
+        o,rows=test_scm_winpay.Payment.rows(self,stack=True,retail=35000)
+        o.update(name='#501',closed_on=None,fulfillment_status=None)
+        o['line_items'][1].update(product_id=98,sku='SCM-SINGLE-1')
+        with self.db.tx() as tx:
+            for cid in ('44','45'):
+                tx.do("INSERT INTO scma_partner(cid,active) VALUES(?,1)",cid)
+                tx.do("INSERT INTO scma_partner_single(cid) VALUES(?)",cid)
+            tx.do("INSERT INTO scma_partner_lot(cid,lot) VALUES('44',?)",self.lot)
+            tx.do("""INSERT INTO scma_partner_product
+                     (cid,opkey,digest,token,pid,name,price,created,stage,variants)
+                     VALUES(?,?,?,?,?,?,?,?,?,?)""",'45','a','abc','def','98','Card 5',
+                     35000,self.t-120,'published',json.dumps({'99':'SCM-SINGLE-1'}))
+        scm_winpay.record(self.db,self.lot,'501',o,rows)
+        with patch.object(self.api,'_find_orders',wraps=self.api._find_orders) as scan:
+            self.assertEqual(dispatch.dispatch(self.engine),2)
+            self.assertEqual(scan.call_count,1)
+        with self.db.tx() as tx:
+            self.assertEqual({a['cid'] for a in dispatch.owner_summary(tx)},{'44','45'})
+        dispatch.change(self.engine,'44',dict(id='501',state='accepted'))
+        for cid,name,state in [('44',self.fields['title'],'accepted'),('45','Card 5','new')]:
+            task=dispatch.inbox(self.engine,cid)['orders'][0]
+            self.assertEqual([line['name'] for line in task['lines']],[name])
+            self.assertEqual(task['state'],state)
+            self.assertTrue(task['actionable'] and task['mixed'])
+            self.assertIsNone(task['recipient'])
 
     def test_combined_retail_and_auction_wait_for_order_binding(self):
         test_scm_winpay.Payment.setUp(self)

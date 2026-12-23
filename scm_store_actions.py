@@ -68,14 +68,15 @@ def cart_block():
     root=Path(__file__).parent/'auction'
     css,js=((root/name).read_text(encoding='utf-8') for name in ('wins.css','wins.js'))
     require(not any(s in css+js for s in ('{{','{%','</script','</style','localStorage','sessionStorage','document.cookie')),'unsafe')
-    return ('{% for l in cart.items %}{% assign sp = l.sku | default: l.variant.sku | slice: 0,7 %}{% if sp == "SCM-SP-" %}'
-            '<p role="note" style="padding:12px;background:#eef6ff;color:#14365a"><b>Kho Supplies</b> · Đơn từ hai kho sẽ giao thành 2 kiện riêng. Bạn chỉ thanh toán một lần, phí giao hàng không đổi. Keep Stack miễn phí.</p>'
+    return ('{% for l in cart.items %}{% assign sp = l.sku | default: l.variant.sku | slice: 0,7 %}{% if sp == "SCM-SP-" or sp == "SCM-SI-" %}'
+            '<p role="note" style="padding:12px;background:#eef6ff;color:#14365a"><b>Giao hàng theo kho</b> · Nếu giỏ có hàng từ nhiều kho, mỗi kho sẽ gửi riêng. Bạn chỉ thanh toán một lần. Phí giao hàng tính theo đơn. Keep Stack miễn phí.</p>'
             '{% break %}{% endif %}{% endfor %}'
             '{% if customer %}<section id="scm-wins" data-account="{{ customer.id }}"><h2>Giỏ thắng đấu giá</h2><div id="sw-list" aria-live="polite">Đang kiểm tra phiên thắng…</div>'
             +'<style>'+css+'</style><script>'+js+'</script></section>{% endif %}\n')
 
 
-OLD_CART_BLOCKS=((17124,'873040bd86a80660f1a9a2f454802d74bb44bce835ddf33f1dbe7f8e5bed5da4'),
+OLD_CART_BLOCKS=((17011,'81f5686dcf3cfde82e66a98ecff98e8851a8aabc895a2c0311c48021a13d8b7e'),
+                 (17124,'873040bd86a80660f1a9a2f454802d74bb44bce835ddf33f1dbe7f8e5bed5da4'),
                  (16266,'59732c2d5359924734d3723689a8c1e3e03ae8773dc8092cab3ea28e2839b9d6'),
                  (16465,'d5ea0a6f056aea6cf541e1a169248163396e108797f06ce5ec3681e49e074ee9'))
 

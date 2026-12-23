@@ -96,7 +96,7 @@ function card(i){
  row.append(info,status);
  info.append(text('h3',i.title),text('strong',vnd(amount(i)),'sw-price'));
  const state=i.checkoutStatus;
- if(i.partnerSupply)info.append(text('p','Kho Supplies · Giao riêng nếu mua cùng hàng kho SCM.'));
+ if(i.partnerSingle||i.partnerSupply)info.append(text('p',(i.partnerSingle?'Thẻ lẻ':'Kho Supplies')+' · Hàng từ các kho khác nhau sẽ được giao riêng.'));
  if(state==='review'||state==='pending'){
   status.append(text('strong',state==='review'?'SCM đang đối soát':'Chờ xác nhận thanh toán','sw-check'));
   info.append(text('p','Nếu đã chuyển khoản, đừng chuyển lại.'))
@@ -208,8 +208,10 @@ async function checkout(i,signal){
   if(clock()>=ticket.expires)fail('expired')
  }
  const before=await readCart(ticket,signal);active();
- const mixed=before.retailLines.some(l=>/^SCM-SP-/.test(l.sku)!==!!i.partnerSupply);
- if(before.count&&!window.confirm('Thanh toán chung với '+before.count+' sản phẩm trong giỏ ('+vnd(before.subtotal)+') và món thắng '+vnd(ticket.amount)+'?\nTổng tiền hàng '+vnd(before.subtotal+ticket.amount)+', chưa gồm phí giao hàng. Không dùng mã giảm giá.'+(mixed?'\nHai kho giao 2 kiện riêng. Thanh toán một lần, phí giao hàng không đổi. Keep Stack miễn phí.':''))){
+ // A singles SKU does not identify its seller to the public. Do not infer a parcel count.
+ const singles=i.partnerSingle||before.retailLines.some(l=>/^SCM-SI-/.test(l.sku));
+ const mixed=singles||before.retailLines.some(l=>/^SCM-SP-/.test(l.sku)!==!!i.partnerSupply);
+ if(before.count&&!window.confirm('Thanh toán chung với '+before.count+' sản phẩm trong giỏ ('+vnd(before.subtotal)+') và món thắng '+vnd(ticket.amount)+'?\nTổng tiền hàng '+vnd(before.subtotal+ticket.amount)+', chưa gồm phí giao hàng. Không dùng mã giảm giá.'+(mixed?'\nNếu có hàng từ nhiều kho, mỗi kho sẽ giao riêng. Thanh toán một lần, phí giao hàng không đổi. Keep Stack miễn phí.':''))){
   note.textContent='Đã dừng. Giỏ hàng của bạn vẫn giữ nguyên.';return
  }
  const check=async required=>{

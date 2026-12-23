@@ -31,7 +31,7 @@ class Portal(unittest.TestCase):
         self.engine.provider=object()
         self.cid=str(uuid.uuid4().int%1000000000+234)
 
-    def call(self,cid,op,**data):
+    def call(self,cid,op,/,**data):
         return portal.handle(KEY,self.engine,self.info,dict(proof=sign(cid),op=op,**data))
 
     def pair(self):
@@ -118,3 +118,75 @@ class Portal(unittest.TestCase):
             self.assertNotIn('__PARTNER_CSS__',asset.text)
             self.assertNotIn(KEY,asset.text)
             self.assertEqual(asset.headers['Access-Control-Allow-Origin'],auth.HOST)
+
+    def test_multi_singles_owner_approval_scope_separate_from_supplies(self):
+        a,b,s=self.cid,'601134901','601134902'
+        self.info['partners']=dict(state='verified',available=['accessories'],singles=['single-cards','football-cards'])
+        for uid,name,kind in ((a,'Thẻ A','single'),(s,'Kho phụ kiện','supplies'),(b,'Thẻ B','single')):
+            self.cid=uid
+            req=dict(self.pair(),kind=kind,name=name)
+            with patch('scm_contact.profile',return_value=({},'')):
+                self.assertIsNone(self.call(OWNER,'inspect',code=req['code'])['kind'])
+            with self.assertRaises(auth.Stop):self.call(OWNER,'grant',**dict(req,kind='owner'))
+            self.call(OWNER,'grant',**req)
+            self.assertEqual(self.call(uid,'view')['kind'],kind)
+            with self.assertRaises(auth.Stop):self.call(OWNER,'grant',**req)
+        self.assertEqual({p['id']:p['kind'] for p in self.call(OWNER,'view')['partners']},
+                         {a:'single',b:'single',s:'supplies'})
+        self.assertEqual(self.call(a,'view')['categories'],['single-cards','football-cards'])
+        self.assertEqual(self.call(s,'view')['categories'],['accessories'])
+        self.cid='601134903'
+        with self.assertRaises(auth.Stop):self.grant()
+        with self.assertRaises(auth.Stop):self.call(b,'revoke',id=a,confirm='revoke')
+        self.call(OWNER,'revoke',id=a,confirm='revoke')
+        self.assertEqual(self.call(a,'view'),dict(role='member'))
+        self.assertEqual(self.call(b,'view')['kind'],'single')
+        self.cid=a
+        new=self.pair()
+        with patch('scm_contact.profile',return_value=({},'')):
+            self.assertEqual(self.call(OWNER,'inspect',code=new['code'])['kind'],'single')
+        with self.assertRaises(auth.Stop) as blocked:self.call(OWNER,'grant',**dict(new,kind='supplies'))
+        self.assertEqual(blocked.exception.reason,'kind_locked')
+        self.call(OWNER,'grant',**dict(new,kind='single',name='Kho A'))
+        self.assertEqual(self.call(a,'view')['name'],'Kho A')
+        self.assertEqual(self.call(s,'view')['name'],'Kho phụ kiện')
+
+    def test_singles_auctions_isolation_and_no_self_bidding(self):
+        a,b=self.cid,'604417720'
+        for uid in (a,b):
+            self.cid=uid
+            self.call(OWNER,'grant',**dict(self.pair(),kind='single',name='Thẻ '+uid))
+        for bad in [dict(category='box'),dict(category='supplies'),dict(category='pack'),dict(cid=b),
+                    dict(owner=b),dict(partnerKind='supplies'),dict(specs=dict(packs=6))]:
+            with self.assertRaises(auth.Stop):
+                self.call(a,'createLot',**self.lot(**dict(dict(category='single'),**bad)))
+        payload=self.lot(title='Thẻ Lamine Yamal',category='single',specs={'referencePrice':80000})
+        lot=self.call(a,'createLot',**payload)
+        self.assertEqual(self.call(a,'createLot',**payload),lot)
+        with self.assertRaises(auth.Stop):self.call(b,'createLot',**payload)
+        other=self.call(b,'createLot',**dict(payload,key=str(uuid.uuid4()),start=self.t+20))
+        self.assertEqual([r['id'] for r in self.call(a,'view')['lots']],[lot['id']])
+        self.assertEqual([r['id'] for r in self.call(b,'view')['lots']],[other['id']])
+        self.assertEqual(self.call(b,'view')['lots'][0]['status'],'upcoming')
+        self.assertEqual(self.db.snapshot(a)['partnerKind'],'single')
+        self.assertNotIn('partnerKind',self.db.snapshot())
+        for uid in [None,a,b]:
+            results={r['id']:r for r in self.db.snapshot(uid)['lots']}
+            for item,seller in [(lot,a),(other,b)]:
+                row=results[item['id']]
+                self.assertEqual(row['category'],'single')
+                self.assertEqual(row['specs']['referencePrice'],80000)
+                self.assertTrue(row['partnerSingle'])
+                self.assertEqual(bool(row.get('ownListing')),uid==seller)
+                self.assertFalse({'partnerSupply','partnerName','cid','seller','partnerId'} & row.keys())
+        bid=dict(lot=lot['id'],price=10000,version=0,key=str(uuid.uuid4()))
+        for revoked in [False,True]:
+            if revoked:self.call(OWNER,'revoke',id=a,confirm='revoke')
+            with self.db.tx() as tx:
+                with self.assertRaises(auth.Stop) as err:scm_auctions.place(tx,a,bid,self.t)
+                self.assertEqual(err.exception.reason,'owner_bid')
+        with self.assertRaises(auth.Stop):self.call(a,'createLot',**payload)
+        with self.db.tx() as tx:scm_auctions.place(tx,b,bid,self.t)
+        self.assertTrue(next(x for x in self.db.snapshot(b)['lots'] if x['id']==lot['id'])['leading'])
+        self.assertIsNone(next(x for x in self.db.snapshot(a)['lots'] if x['id']==lot['id']).get('myMax'))
+        self.assertTrue(self.db.validate())

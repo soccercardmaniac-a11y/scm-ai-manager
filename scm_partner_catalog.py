@@ -24,20 +24,36 @@ CREATE TABLE IF NOT EXISTS scma_partner_product(
 );
 CREATE INDEX IF NOT EXISTS scma_partner_product_by_owner ON scma_partner_product(cid,created);
 """
-NOTICE = ('Gửi từ kho Supplies. Nếu đơn có hàng ở cả hai kho, bạn thanh toán một lần và nhận hai kiện riêng. '
-          'Phí giao hàng tính theo đơn.')
+SHIPPING = ('Nếu đơn có hàng từ nhiều kho, bạn thanh toán một lần. Mỗi kho gửi hàng riêng. '
+            'Phí giao hàng tính theo đơn.')
+NOTICE = 'Gửi từ kho Supplies. '+SHIPPING
+SINGLE_NOTICE = 'Gửi từ kho đối tác thẻ lẻ. '+SHIPPING
 CATEGORIES = ('accessories','sleeves','toploaders','magnetic-holders','slab-accessories','storage-display')
+SINGLE_CATEGORIES = ('single-cards','football-cards','basketball-cards','other-sports','non-sports-cards',
+                     'autograph','numbered','patch-relic','base-insert','graded-cards')
 # A single shop with rate-limited admin APIs. Durable stage + pending guard retries across restarts.
 _busy = threading.Lock()
 
 
-def _role(tx,cid):
+def _role(tx,cid,expected=None):
     from scm_partner import require_partner
-    require_partner(tx,cid)
+    kind=require_partner(tx,cid)['kind']
+    require(kind in ('single','supplies') and (expected is None or kind==expected),'forbidden',403)
+    return kind
+
+
+def _kind(token):
+    # Legacy tokens consist entirely of hex digits. Prefix new singles at reservation
+    # so the saved URL and every retry stay bound to their original permission.
+    return 'single' if token.startswith('s-') else 'supplies'
+
+
+def _alias(token):
+    return 'scm-'+_kind(token)+'-'+token.removeprefix('s-')
 
 
 def _url(row):
-    return HOST+'/scm-supplies-'+row['token'] if row['stage']=='published' else None
+    return HOST+'/'+_alias(row['token']) if row['stage']=='published' else None
 
 
 def list_products(tx,cid):
@@ -46,7 +62,7 @@ def list_products(tx,cid):
     return [dict(id=r['pid'],name=r['name'],price=r['price'],stage=r['stage'],url=_url(r)) for r in rows]
 
 
-def _validate(data):
+def _validate(data,kind):
     from scm_desk import integer, string, safe_jpeg
     def text(raw,n,empty=False):
         value=string(raw,n,empty)
@@ -56,8 +72,8 @@ def _validate(data):
         return value
 
     require(type(data) is dict,'invalid')
-    require(not data.keys() & {'id','pid','product_id','variant_id','alias','sku','url','src',
-                               'collection_id','tags','published_on','owner','cid'},'invalid')
+    require(data.keys()<={'op','proof','confirm','key','name','description','price','compare','grams',
+                          'variants','category','photos'},'invalid')
     key=data.get('key')
     require(type(key) is str and re.fullmatch('[0-9a-f-]{36}',key),'invalid')
     try:require(str(uuid.UUID(key))==key,'invalid')
@@ -76,8 +92,9 @@ def _validate(data):
     if compare is not None:
         require(type(compare) is int,'invalid')
         if compare:integer(compare,price+1,10**9)
-    category=data.get('category','accessories')
-    require(category in CATEGORIES,'invalid')
+    categories=SINGLE_CATEGORIES if kind=='single' else CATEGORIES
+    category=data.get('category',categories[0])
+    require(category in categories,'invalid')
     values=dict(name=text(data.get('name'),155),description=text(data.get('description',''),2400,True),
                 price=price,compare=compare or None,grams=integer(data.get('grams'),1,50000),
                 variants=cleaned,category=category)
@@ -92,17 +109,22 @@ def _validate(data):
 
 def _payload(values,token):
     opts=[]
+    kind=_kind(token)
+    single=kind=='single'
+    sku_prefix='SCM-SI-' if single else 'SCM-SP-'
+    alias=_alias(token)
     for n,s in enumerate(values['variants'],1):
-        item=dict(sku='SCM-SP-'+token.upper()+'-'+str(n),price=values['price'],
+        item=dict(sku=sku_prefix+token.removeprefix('s-').upper()+'-'+str(n),price=values['price'],
                   inventory_quantity=s['stock'],inventory_management='bizweb',inventory_policy='deny',
                   requires_shipping=True,grams=values['grams'],weight=values['grams'],weight_unit='g')
         if values['compare']:item['compare_at_price']=values['compare']
         if s['label']:item['option1']=s['label']
         opts.append(item)
     html='<p>'+'<br>'.join(escape(line) for line in values['description'].splitlines())+'</p>'
-    html+='<p><strong>'+NOTICE+'</strong></p>'
-    product=dict(name=values['name'],alias='scm-supplies-'+token,content=html,
-                 vendor='SCM Hobby Store',product_type='Supplies',tags='scm-partner-supplies, scm-supplies-'+token,
+    html+='<p><strong>'+(SINGLE_NOTICE if single else NOTICE)+'</strong></p>'
+    product=dict(name=values['name'],alias=alias,content=html,
+                 vendor='SCM Hobby Store',product_type='Thẻ lẻ' if single else 'Supplies',
+                 tags='scm-partner-'+kind+', '+alias,
                  published_on=None,variants=opts)
     if 'option1' in opts[0]:product['options']=[dict(name='Phân loại')]
     return product
@@ -147,7 +169,7 @@ def _pages(provider,c,resource,**args):
 def _collections(provider,c):
     # Alias allow-list, excluding hidden and ambiguous collections. Never disclose
     # other Sapo catalog metadata, even in an owner-facing readiness report.
-    matches={alias:[] for alias in CATEGORIES}
+    matches={alias:[] for alias in CATEGORIES+SINGLE_CATEGORIES}
     for item in _pages(provider,c,'custom_collections'):
         alias=item.get('alias')
         if alias in matches:matches[alias].append(item)
@@ -161,20 +183,23 @@ def preflight(provider):
         with provider.client() as c:
             collections=_collections(provider,c)
     except Exception:
-        return dict(state='unavailable',available=[],missing=list(CATEGORIES))
+        return dict(state='unavailable',available=[],missing=list(CATEGORIES),singles=[])
     missing=[x for x in CATEGORIES if x not in collections]
     status='unavailable' if 'accessories' not in collections else 'partial' if missing else 'verified'
-    return dict(state=status,available=list(collections),missing=missing)
+    singles=[x for x in SINGLE_CATEGORIES if x in collections] if 'single-cards' in collections else []
+    return dict(state=status,available=[x for x in CATEGORIES if x in collections],missing=missing,
+                singles=singles)
 
 
-def _reserve(db,cid,key,values,digest):
+def _reserve(db,cid,key,values,digest,kind):
     with db.tx() as tx:
-        _role(tx,cid)
+        _role(tx,cid,kind)
         row=tx.one('SELECT * FROM scma_partner_product WHERE cid=? AND opkey=?',cid,key)
         if row:
+            require(_kind(row['token'])==kind,'forbidden',403)
             require(row['digest']==digest,'duplicate')
             return row
-        token=secrets.token_hex(10)
+        token=('s-' if kind=='single' else '')+secrets.token_hex(10)
         tx.do("""INSERT INTO scma_partner_product(cid,opkey,digest,token,name,price,created,stage)
                  VALUES(?,?,?,?,?,?,?,'reserved')""",cid,key,digest,token,values['name'],values['price'],db.now())
         return tx.one('SELECT * FROM scma_partner_product WHERE token=?',token)
@@ -183,7 +208,7 @@ def _reserve(db,cid,key,values,digest):
 def _advance(db,row,**changes):
     """Persist intent before any request. Never keep SQLite locked across the network."""
     with db.tx() as tx:
-        _role(tx,row['cid'])
+        _role(tx,row['cid'],_kind(row['token']))
         current=tx.one('SELECT * FROM scma_partner_product WHERE token=?',row['token'])
         require(current==row,'review')
         nextrow=dict(row,**changes)
@@ -199,7 +224,7 @@ def _write(db,row,c,method,path,body):
              path=='products/'+str(row['pid'])+'/images.json')) or
             (method=='PUT' and path=='products/'+str(row['pid'])+'.json'),'invalid')
     time.sleep(.4)
-    with db.tx() as tx:_role(tx,row['cid'])
+    with db.tx() as tx:_role(tx,row['cid'],_kind(row['token']))
     response=c.request(method,ADMIN+path,json=body)
     response.raise_for_status()
     return response
@@ -207,17 +232,25 @@ def _write(db,row,c,method,path,body):
 
 def _publish(db,provider,c,row,values,images):
     product=_payload(values,row['token'])
-    aliases={'accessories',values['category']}
+    single=_kind(row['token'])=='single'
+    aliases={'single-cards' if single else 'accessories',values['category']}
     available=_collections(provider,c)
     require(aliases<=available.keys(),'review')
     collections=[available[a] for a in aliases]
 
     creating_now=row['stage']=='reserved'
     if creating_now:
+        # Two sellers can own distinct copies of the same card. Block accidental
+        # duplicates only within that seller's stock. Never reuse a Sapo product.
+        if single:
+            with db.tx() as tx:
+                own=tx.rows("""SELECT name FROM scma_partner_product
+                              WHERE cid=? AND token<>? AND stage<>'reserved'""",row['cid'],row['token'])
+            require(all(r['name'].casefold()!=product['name'].casefold() for r in own),'duplicate')
         # Never adopt a product that was present before this request.
         for existing in _pages(provider,c,'products'):
             require(existing.get('alias')!=product['alias'] and
-                    str(existing.get('name','')).casefold()!=product['name'].casefold(),'duplicate')
+                    (single or str(existing.get('name','')).casefold()!=product['name'].casefold()),'duplicate')
         _advance(db,row,stage='creating')
         response=_write(db,row,c,'POST','products.json',{'product':product})
         pid=canonical_id(response.json()['product']['id'])
@@ -308,11 +341,11 @@ def _publish(db,provider,c,row,values,images):
 
 def create(engine,cid,data):
     db=engine.db
-    with db.tx() as tx:_role(tx,cid)
-    key,values,images,digest=_validate(data)
+    with db.tx() as tx:kind=_role(tx,cid)
+    key,values,images,digest=_validate(data,kind)
     require(_busy.acquire(blocking=False),'service',503)
     try:
-        row=_reserve(db,cid,key,values,digest)
+        row=_reserve(db,cid,key,values,digest,kind)
         if row['stage']!='published':
             with engine.provider.client() as c:
                 _publish(db,engine.provider,c,row,values,images)

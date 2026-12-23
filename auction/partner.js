@@ -5,10 +5,17 @@ const esc=s=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'
 const vnd=n=>Number(n).toLocaleString('vi-VN')+'₫';
 const vn=t=>t?new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'short'}):'—';
 const utc=s=>s?Date.parse(s+':00+07:00')/1000:null;
-const kinds={accessories:'Phụ kiện',sleeves:'Sleeves',toploaders:'Toploaders','magnetic-holders':'Magnetic Holders','slab-accessories':'Phụ kiện Slab','storage-display':'Lưu trữ và trưng bày'};
+const categories={
+ supplies:{accessories:'Phụ kiện',sleeves:'Sleeves',toploaders:'Toploaders','magnetic-holders':'Magnetic Holders','slab-accessories':'Phụ kiện Slab','storage-display':'Lưu trữ và trưng bày'},
+ single:{'single-cards':'Thẻ lẻ','football-cards':'Thẻ bóng đá','basketball-cards':'Thẻ bóng rổ','other-sports':'Môn thể thao khác','non-sports-cards':'Thẻ ngoài thể thao',autograph:'Chữ ký (Autograph)',numbered:'Thẻ đánh số (Numbered)','patch-relic':'Mảnh áo (Patch / Relic)','base-insert':'Base & Insert','graded-cards':'Thẻ đã chấm điểm (Graded)'}
+};
+const kindLabel={single:'Thẻ lẻ',supplies:'Supplies'};
+const roleOf=p=>p.kind===undefined?'supplies':p.kind;
+const stockRule='Mỗi thẻ chỉ được đăng theo một hình thức. Nếu đã rao bán sẵn, hãy gỡ thẻ đó trước khi mở đấu giá.';
 const states={draft:'Bản nháp',archived:'Đã lưu trữ',upcoming:'Sắp mở',open:'Đang mở',won:'Đã chốt',paid:'Đã thanh toán',empty:'Không có lượt đặt',cancelled:'Đã hủy',expired:'Quá hạn',closed:'Đã kết thúc',published:'Đang bán',publishing:'Đang đăng',reserved:'Chờ đăng',creating:'Đang tạo',uploading:'Đang tải ảnh',pending:'Chờ thanh toán',review:'Chờ đối soát',new:'Chưa nhận',accepted:'Đã nhận',packed:'Đã đóng gói',kept:'Đang giữ hàng',sent:'Đã bàn giao'};
 const err={
  partner_exists:'Đã có tài khoản quản lý Kho Supplies. Hãy kiểm tra tài khoản đang hoạt động.',
+ kind_locked:'Tài khoản này chỉ có thể liên kết lại với nhóm hàng đã cấp trước đây.',
  session:'Phiên đăng nhập đã thay đổi. Hãy đăng nhập lại.',forbidden:'Tài khoản chưa có quyền thực hiện thao tác này.',
  service:'Chưa kết nối được với SCM. Vui lòng thử lại.',offline:'SCM đang tạm dừng thao tác này. Hãy thử lại sau.',
  invalid:'Kiểm tra lại các trường vừa nhập.',rate:'Bạn thao tác quá nhanh. Hãy chờ một chút rồi thử lại.',
@@ -36,7 +43,7 @@ const paths={
  const empty=(symbol,title,body,act='')=>`<div class="empty"><span class="symbol">${icon(symbol)}</span><h3>${esc(title)}</h3><p>${esc(body)}</p>${act}</div>`;
  const header=(title,desc,actions='')=>`<header><div class="detail"><h1>${esc(title)}</h1><p>${esc(desc)}</p></div><div class="actions">${actions}</div></header>`;
  const back='<a class="back" href="/dau-gia">'+icon('back')+'Trang đấu giá</a>';
- const scope='Đăng sản phẩm và phiên đấu giá Supplies, nhận và xử lý phần hàng của kho mình. Khi nhận đơn giao tận nơi đã thanh toán, đối tác được xem tên, địa chỉ và số điện thoại người nhận, kể cả đơn có hàng của nhiều kho.';
+ const scope='Đối tác được đăng bán và mở đấu giá trong nhóm hàng được duyệt, chỉ xử lý phần hàng của kho mình. Sau khi nhận xử lý đơn giao hàng đã thanh toán, họ có thể xem tên, số điện thoại và địa chỉ người nhận.';
  function publicLink(url){
   try{
    const u=new URL(url,'https://scmhobbystore.com');
@@ -102,7 +109,7 @@ const paths={
    })
   }
   function member(){
-   paint(`<section class="center stack">${back}<div class="panel stack"><div class="title"><span class="symbol">${icon('shop')}</span><div><h2>Liên kết Kho Supplies</h2><p class="muted">Dành cho đối tác được SCM mời</p></div></div><p>Đăng nhập đúng tài khoản dùng để quản lý kho. Tạo mã rồi gửi riêng cho chủ cửa hàng SCM để được cấp quyền.</p><div id="pair" role="status" class="tight"></div>${btn('pair','Tạo mã ghép nối','primary')}<p class="muted">Mã chỉ dùng một lần và hết hạn sau 10 phút. SCM không yêu cầu mật khẩu hay mã OTP.</p><div class="rule">${btn('refresh','Kiểm tra quyền đã cấp','back','','refresh')}</div></div></section>`)
+   paint(`<section class="center stack">${back}<div class="panel stack"><div class="title"><span class="symbol">${icon('shop')}</span><div><h2>Liên kết kho đối tác</h2><p class="muted">Dành cho đối tác Thẻ lẻ và Supplies của SCM</p></div></div><p>Đăng nhập đúng tài khoản dùng để quản lý kho. Tạo mã rồi gửi riêng cho chủ cửa hàng SCM để được cấp quyền.</p><div id="pair" role="status" class="tight"></div>${btn('pair','Tạo mã ghép nối','primary')}<p class="muted">Mã chỉ dùng một lần và hết hạn sau 10 phút. SCM không yêu cầu mật khẩu hay mã OTP.</p><div class="rule">${btn('refresh','Kiểm tra quyền đã cấp','back','','refresh')}</div></div></section>`)
   }
   async function pair(){
    const value=await api('pair',{},true);
@@ -114,17 +121,17 @@ const paths={
   function owner(){
    const list=data.partners||[],names=new Map(list.map(i=>[String(i.id),i.name]));
    paint(`<a class="back" href="/dau-gia?quan-tri=1">${icon('back')}Quản lý đấu giá</a>
-    ${header('Đối tác Supplies','Phân quyền theo tài khoản SCM và từng mặt hàng.',btn('refresh','Cập nhật','','','refresh'))}
+    ${header('Quản lý đối tác','Mỗi đối tác dùng một tài khoản SCM và quản lý kho riêng.',btn('refresh','Cập nhật','','','refresh'))}
     <div class="columns"><div class="stack">
-    <section class="panel stack"><h2>Tài khoản liên kết</h2>${list.length?list.map(i=>`<article class="spread rule"><div class="detail tight"><h3>${esc(i.name)}</h3><div class="row"><small>Tài khoản #${esc(i.id)}</small>${pill(i.active?'Đang hoạt động':'Đã thu hồi',i.active?'green':'')}</div></div>${i.active?btn('revoke','Thu hồi quyền','danger',i.id):''}</article>`).join(''):empty('shop','Chưa có đối tác','Sử dụng mã từ tài khoản của đối tác để bắt đầu.')}</section>
+    <section class="panel stack"><h2>Tài khoản liên kết</h2>${list.length?list.map(i=>`<article class="spread rule"><div class="detail tight"><h3>${esc(i.name)}</h3><div class="row"><small>Tài khoản #${esc(i.id)}</small>${pill(kindLabel[roleOf(i)],roleOf(i)==='single'?'blue':'')}${pill(i.active?'Đang hoạt động':'Đã thu hồi',i.active?'green':'')}</div></div>${i.active?btn('revoke','Thu hồi quyền','danger',i.id):''}</article>`).join(''):empty('shop','Chưa có đối tác','Sử dụng mã từ tài khoản của đối tác để bắt đầu.')}</section>
     <section class="panel stack"><h2>Đơn của đối tác</h2><p>Chỉ giao phần hàng của SCM khi có nhiều kho cùng xử lý đơn.</p>
-    ${(data.assignments||[]).map(a=>`<div class="rule spread"><div class="tight detail"><b>${esc(a.number||a.id)} · ${esc(names.get(String(a.cid))||'Kho Supplies')}</b><small>${vn(a.at)}${a.mixed?' · Đơn nhiều kho':''}</small></div>${state(a.state)}</div>`).join('')||'<small>Chưa có lượt nhận đơn.</small>'}</section></div>
-    <section class="panel stack"><div class="title"><span class="symbol">${icon('plus')}</span><h2>Thêm đối tác</h2></div>
-    <p>Gửi riêng cho đối tác đường dẫn dưới đây. Họ đăng nhập và chọn “Tạo mã ghép nối”.</p>
+    ${(data.assignments||[]).map(a=>`<div class="rule spread"><div class="tight detail"><b>${esc(a.number||a.id)} · ${esc(names.get(String(a.cid))||'Kho đối tác')}</b><small>Tài khoản #${esc(a.cid)} · ${vn(a.at)}${a.mixed?' · Đơn nhiều kho':''}</small></div>${state(a.state)}</div>`).join('')||'<small>Chưa có lượt nhận đơn.</small>'}</section></div>
+    <section class="panel stack invite"><div class="title"><span class="symbol">${icon('plus')}</span><h2>Thêm đối tác</h2></div>
+    <p>Gửi riêng đường dẫn này để đối tác đăng nhập và chọn “Tạo mã ghép nối”. Bạn có thể duyệt nhiều kho Thẻ lẻ và một kho Supplies.</p>
     <label>Trang ghép nối<input id="invite" readonly value="https://scmhobbystore.com/dau-gia?doi-tac=1"></label>
     ${btn('copy','Sao chép đường dẫn')}
     <form id="inspect" class="stack rule"><label>Mã ghép nối<input name="code" autocomplete="off" maxlength="16" required placeholder="12 ký tự"></label>${btn('inspect','Kiểm tra mã','primary')}</form>
-    <div id="grant"></div><p class="info">${scope} Quyền này không bao gồm hàng SCM đã đăng, cài đặt QR hay quản trị tài khoản.</p></section></div>`);
+    <div id="grant"></div><p class="info">${scope} SCM quản lý thanh toán QR và tài khoản khách hàng.</p></section></div>`);
    $('#inspect [name=code]').oninput=()=>$('#grant').replaceChildren()
   }
   async function inspect(){
@@ -136,14 +143,26 @@ const paths={
    const result=await api('inspect',{code},true);
    if(!result.id)throw Error('invalid_code');
    const identity=`Tài khoản #${esc(result.id)}${result.label?' · '+esc(result.label):''}`;
-   $('#grant').innerHTML=`<form class="stack rule"><div class="tight"><h3>${identity}</h3><p>Hãy đối chiếu với người bạn muốn cấp quyền.</p></div><label>Tên kho đối tác<input name="name" value="Kho Supplies" required maxlength="60"></label><button class="primary" type="submit">Duyệt tài khoản</button></form>`;
+   const list=data.partners||[],former=list.find(i=>String(i.id)===String(result.id));
+   const locked=result.kind||former&&roleOf(former);
+   if(locked&&!Object.hasOwn(kindLabel,locked))throw Error('invalid_code');
+   const occupied=list.some(i=>i.active&&roleOf(i)==='supplies');
+   const choice=(kind,description)=>`<label class="choice"><input type="radio" name="kind" value="${kind}" required ${locked===kind?'checked':''} ${(locked&&locked!==kind)||(occupied&&kind==='supplies')?'disabled':''}><span>${kindLabel[kind]}<small>${description}</small></span></label>`;
+   $('#grant').innerHTML=`<form class="stack rule"><div class="tight"><h3>${identity}</h3><p>Hãy đối chiếu với người bạn muốn cấp quyền.</p></div>
+    <fieldset class="tight"><legend>Nhóm hàng được phép đăng</legend>
+     ${choice('single','Thẻ sưu tầm bán lẻ và đấu giá')}
+     ${choice('supplies',occupied?'Đã có đối tác quản lý':'Phụ kiện bảo quản và trưng bày')}
+    </fieldset>
+    ${locked?'<small>Tài khoản đã liên kết chỉ có thể được cấp lại quyền cho nhóm hàng cũ.</small>':''}
+    <label>Tên kho đối tác<input name="name" placeholder="Tên kho để nhận diện đơn hàng" value="${esc(former?.name||'')}" required maxlength="60"></label>
+    <button class="primary" type="submit" ${locked==='supplies'&&occupied?'disabled':''}>Duyệt tài khoản</button></form>`;
    $('#grant form').onsubmit=e=>{
     e.preventDefault();
-    const name=e.target.elements.name.value.trim();
+    const name=e.target.elements.name.value.trim(),kind=e.target.elements.kind.value;
     run(async()=>{
-     if(!name)throw Error('invalid');
-     if(!await ask('Cấp quyền đối tác?',`<b>${identity}</b><p>${esc(name)}</p><p>${scope}</p>`,'Xác nhận cấp quyền'))return;
-     await api('grant',{code,id:result.id,name,wide:false,confirm:'grant'},true);
+     if(!name||!Object.hasOwn(kindLabel,kind)||(locked&&locked!==kind))throw Error('invalid');
+     if(!await ask('Cấp quyền đối tác?',`<b>${identity}</b><p>${esc(name)} · ${kindLabel[kind]}</p><p>${scope}</p>`,'Xác nhận cấp quyền'))return;
+     await api('grant',{code,id:result.id,name,kind,wide:false,confirm:'grant'},true);
      await reload();tell('Đã cấp quyền đối tác.','good')
     })
    }
@@ -158,7 +177,7 @@ const paths={
    const labels={accepted:'Nhận đơn',packed:'Đã đóng gói',sent:'Đã gửi hàng',kept:'Đã đưa vào Keep Stack'};
    const r=o.recipient;
    const act=o.payment==='paid'&&o.actionable&&next&&['ship','stack'].includes(o.delivery);
-   const receive=o.delivery==='ship'&&o.payment==='paid'&&['accepted','packed'].includes(o.state)&&r;
+   const receive=act&&o.delivery==='ship'&&['accepted','packed'].includes(o.state)&&r;
    return `<article class="stack panel">
     <div class="spread"><div class="tight detail"><h2>Đơn ${esc(o.number)}</h2><small>${vn(o.created)} · ${o.delivery==='stack'?'Keep Stack':o.delivery==='ship'?'Giao hàng':'Cần kiểm tra cách nhận hàng'}</small></div><div class="row">${state(o.payment)}${state(o.state)}</div></div>
     ${o.mixed?'<p class="info">Đơn nhiều kho. Chỉ xử lý các mặt hàng bên dưới. Nếu khách chọn giao hàng, hãy gửi kiện riêng và không thu thêm phí.</p>':''}
@@ -212,16 +231,21 @@ const paths={
    await orders(page);tell('Đã cập nhật đơn hàng.','good')
   }
   function catalogue(){
-   const lot=tab==='lots',list=(lot?data.lots:data.products)||[];
+   const lot=tab==='lots',list=(lot?data.lots:data.products)||[],single=data.kind==='single';
    const label=lot?'Tạo phiên đấu giá':'Đăng sản phẩm';
-   const add=btn('add',label,'primary','','plus');
+   const add=lot||available().length?btn('add',label,'primary','','plus'):'<p class="info">Chưa có danh mục phù hợp để đăng bán. Vui lòng liên hệ SCM.</p>';
    $('#pane').innerHTML=`<section class="panel stack"><div class="spread"><h2>${lot?'Phiên đấu giá':'Sản phẩm'} (${list.length})</h2>${list.length?add:''}</div>
     ${list.map(i=>`<article class="spread rule"><div class="tight detail"><h3>${esc(lot?i.title:i.name)}</h3><p>${vnd(i.price??i.opening)}${lot?' · '+esc(i.bids||0)+' lượt đặt · Chốt '+vn(i.end):''}</p></div>
-    <div class="row">${state(lot?i.status:i.stage)}${lot?lotLink(i.shareCode):i.stage==='published'&&i.url?publicLink(i.url):''}</div></article>`).join('')||empty(lot?'bid':'shop',lot?'Chưa có phiên đấu giá':'Chưa có sản phẩm',lot?'Tạo phiên đấu giá cho phụ kiện trong kho của bạn.':'Bắt đầu với ảnh, giá bán và số lượng ở kho của bạn.',add)}</section>`
+    <div class="row">${state(lot?i.status:i.stage)}${lot?lotLink(i.shareCode):i.stage==='published'&&i.url?publicLink(i.url):''}</div></article>`).join('')||empty(lot?'bid':'shop',lot?'Chưa có phiên đấu giá':'Chưa có sản phẩm',lot?'Tạo phiên đấu giá cho '+(single?'thẻ lẻ':'phụ kiện')+' trong kho của bạn.':'Bắt đầu với ảnh, giá bán và số lượng ở kho của bạn.',add)}</section>`
+  }
+  function available(){
+   return Object.entries(categories[roleOf(data)]).filter(([k])=>Array.isArray(data.categories)?data.categories.includes(k):roleOf(data)==='supplies')
   }
   function dashboard(){
    photos=[];dirty=false;pending=null;
-   paint(`${back}${header(data.name||'Kho Supplies','Sản phẩm, phiên đấu giá và đơn hàng của bạn.',btn('refresh','Làm mới','','','refresh'))}
+   const kind=roleOf(data);
+   if(!Object.hasOwn(kindLabel,kind))throw Error('forbidden');
+   paint(`${back}${header(data.name||'Kho đối tác','Đối tác '+kindLabel[kind]+' · Quản lý hàng bán sẵn, đấu giá và đơn của kho bạn.',btn('refresh','Làm mới','','','refresh'))}
    <nav aria-label="Quản lý kho">${[['orders','Đơn hàng'],['products','Sản phẩm'],['lots','Đấu giá']].map(([k,v])=>`<button type="button" data-action="tab" aria-label="${v}" data-id="${k}" aria-pressed="${k===tab}">${v}${k==='orders'?'<span id="new" aria-live="polite" hidden></span>':''}</button>`).join('')}</nav>
    <div id="pane"><p>Đang tải đơn hàng…</p></div>`);
    if(tab!=='orders')catalogue();
@@ -240,7 +264,8 @@ const paths={
   const number=(key,title,min,max,required=true)=>`<label>${title}<input name="${key}" type="number" inputmode="numeric" min="${min}" max="${max}" step="1" ${required?'required':''}></label>`;
   function variant(){
    const node=document.createElement('div');node.className='variants';
-   node.innerHTML=`<label>Phân loại<input name="label" placeholder="VD: Trắng trong" maxlength="80"></label>${number('stock','Tồn kho',0,100000)}<button type="button" data-action="remove-variant" aria-label="Bỏ phân loại">${icon('close')}</button>`;
+   node.innerHTML=`<label>Phân loại<input name="label" placeholder="${data.kind==='single'?'Ví dụ – Silver':'Ví dụ – Trắng trong'}" maxlength="80"></label>${number('stock','Tồn kho',0,100000)}<button type="button" data-action="remove-variant" aria-label="Bỏ phân loại">${icon('close')}</button>`;
+   if(data.kind==='single')node.querySelector('[name=stock]').value='1';
    $('#variants').append(node);variantTools()
   }
   function variantTools(){
@@ -270,14 +295,16 @@ const paths={
   }
   function compose(){
    photos=[];dirty=false;pending=null;
-   const lot=tab==='lots';
+   const lot=tab==='lots',single=data.kind==='single';
+   if(!lot&&!available().length)throw Error('review');
    paint(`${btn('back','Quay lại kho','back','','back')}
-   ${header(lot?'Tạo phiên đấu giá':'Đăng sản phẩm','Chỉ đăng phụ kiện thuộc Kho Supplies của bạn.')}
+   ${header(lot?'Tạo phiên đấu giá':'Đăng sản phẩm',single?'Chỉ đăng thẻ lẻ thuộc kho của bạn.':'Chỉ đăng phụ kiện thuộc kho của bạn.')}
    <form id="editor" class="stack"><div class="columns"><div class="stack">
    <div class="panel stack"><h2>Thông tin sản phẩm</h2>
-   <label>Tên sản phẩm<input name="name" maxlength="155" required placeholder="VD: SCM Toploader 35PT (25 cái/gói)"></label>
-   ${lot?'':`<label>Danh mục<select name="category">${Object.entries(kinds).filter(([k])=>!data.categories||data.categories.includes(k)).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label>`}
-   <label>Mô tả<textarea name="description" maxlength="2400" rows="5" placeholder="Chất liệu, kích cỡ, quy cách đóng gói và tình trạng sản phẩm"></textarea></label>
+   <label>Tên sản phẩm<input name="name" maxlength="155" required placeholder="${single?'Cầu thủ · Mùa giải · Bộ thẻ · Mã thẻ':'SCM Toploader 35PT (25 cái/gói)'}"></label>
+   ${lot?'':`<label>Danh mục<select name="category" required>${single?'<option value="" disabled selected>Chọn danh mục thẻ</option>':''}${available().map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label>`}
+   <label>Mô tả<textarea name="description" maxlength="2400" rows="5" placeholder="${single?'Tình trạng mặt thẻ, góc, cạnh và các khuyết điểm. Ghi số seri, phiên bản hoặc điểm chấm nếu có.':'Chất liệu, kích cỡ, quy cách đóng gói và tình trạng sản phẩm'}"></textarea></label>
+   ${single?'<p class="info">'+stockRule+'</p>':''}
    </div>
    <div class="panel stack">
    ${lot?`<h2>Thời gian và giá khởi điểm</h2>${number('opening','Giá khởi điểm (₫)',0,1e10)}
@@ -287,14 +314,14 @@ const paths={
     `<h2>Giá và tồn kho</h2><div class="two">${number('price','Giá bán (₫)',1,1e9)}${number('compare','Giá gốc nếu giảm (₫)',1,1e9,false)}</div>
     ${number('grams','Khối lượng mỗi sản phẩm (g)',1,50000)}
     <div class="stack rule" id="variants"></div><button type="button" data-action="add-variant" id="add-variant">${icon('plus')}Thêm phân loại</button>
-    <small>Các phân loại dùng chung giá bán. Nếu chỉ có một loại, bạn có thể bỏ trống tên phân loại.</small>`}
+    <small>${single?'Nếu chỉ có một thẻ, giữ tồn kho là 1 và bỏ trống tên phân loại. Các phân loại dùng chung giá bán.':'Các phân loại dùng chung giá bán. Nếu chỉ có một loại, bạn có thể bỏ trống tên phân loại.'}</small>`}
    </div></div>
    <div class="stack">
    <div class="panel stack"><h2>Ảnh sản phẩm</h2><div id="photos"></div>
    <label class="drop">${icon('photo')}Chọn ảnh sản phẩm<small>Từ 1 đến 4 ảnh JPG, PNG hoặc WebP</small><input type="file" accept="image/*" multiple></label>
-   <small>Ảnh đầu tiên là ảnh bìa. Bạn có thể đổi vị trí trước khi đăng.</small></div>
+   <small>${single?'Nên chụp rõ hai mặt thẻ và các khuyết điểm. ':''}Ảnh đầu tiên là ảnh bìa. Bạn có thể đổi vị trí trước khi đăng.</small></div>
    <div class="panel stack">
-   <p class="info">${lot?'Phiên sẽ nhận giá thật. Hãy dành riêng hàng cho phiên này và không tự đặt giá.':'Sản phẩm sẽ được đăng lên website SCM. Khách dùng mã QR hiện có để thanh toán.'}</p>
+   <p class="info">${lot?'Phiên sẽ nhận giá thật. Hãy dành riêng hàng cho phiên này và không tự đặt giá.':'Khách thanh toán một lần qua QR. Nếu đơn có hàng từ nhiều kho, mỗi kho gửi riêng phần hàng của mình.'}</p>
    <button type="submit" class="primary">Xem lại trước khi đăng</button><p id="progress" role="status"></p>
    </div></div></div></form>`);
    if(!lot)variant();
@@ -316,7 +343,7 @@ const paths={
     const start=utc(d.get('start')),stop=utc(d.get('stop'));
     if(!stop||stop<=Date.now()/1000||start&&(start<=Date.now()/1000||stop<=start))throw Error('time');
     const referencePrice=Number(d.get('referencePrice'));
-    return {title:name,description,opening:Number(d.get('opening')),start,stop,category:'supplies',
+    return {title:name,description,opening:Number(d.get('opening')),start,stop,category:roleOf(data),
       ...(referencePrice?{specs:{referencePrice}}:{}),photos:photos.slice()}
    }
    const stock=d.getAll('stock'),variants=d.getAll('label').map((s,k)=>({label:s.trim(),stock:Number(stock[k])}));
@@ -325,6 +352,7 @@ const paths={
     tell('Nhập tên khác nhau cho từng phân loại.');return
    }
    const price=Number(d.get('price')),compare=Number(d.get('compare'));
+   if(!available().some(([k])=>k===d.get('category')))throw Error('invalid');
    if(compare&&compare<=price){tell('Giá gốc phải cao hơn giá bán.');return}
    return {name,description,price,...(compare?{compare}:{}),grams:Number(d.get('grams')),category:d.get('category'),variants,photos:photos.slice()}
   }
@@ -333,10 +361,10 @@ const paths={
    if(!args)return;
    const details=lot?`<p><b>${args.start?'Mở lúc '+vn(args.start):'Mở ngay'}</b> · Chốt lúc ${vn(args.stop)} (giờ Việt Nam).</p>
     <p>Đây là phiên bán thật. Người thắng có 12 giờ để thanh toán.</p>`:
-    `<p>${esc(kinds[args.category])} · ${args.grams} g${args.compare?' · Giá gốc '+vnd(args.compare):''}</p>
+    `<p>${esc(categories[roleOf(data)][args.category])} · ${args.grams} g${args.compare?' · Giá gốc '+vnd(args.compare):''}</p>
     <div class="tight">${args.variants.map(i=>`<div class="spread"><span>${esc(i.label||'Tồn kho')}</span><b>${i.stock}</b></div>`).join('')}</div>`;
    if(!await ask(lot?'Xác nhận phiên đấu giá':'Xác nhận sản phẩm',
-    `<div class="preview"><img src="data:image/jpeg;base64,${esc(photos[0])}" alt="Ảnh bìa"><div><h3>${esc(args.title||args.name)}</h3><p>${photos.length} ảnh</p>
+    `<div class="preview"><img src="data:image/jpeg;base64,${esc(photos[0])}" alt="Ảnh bìa"><div><h3>${esc(args.title||args.name)}</h3><p>${kindLabel[roleOf(data)]} · ${photos.length} ảnh</p>
     <b>${lot?'Khởi điểm ':'Giá bán '}${vnd(lot?args.opening:args.price)}</b>${args.specs?.referencePrice?'<small>Giá tham khảo '+vnd(args.specs.referencePrice)+'</small>':''}</div></div>${details}<p class="lines">${esc(args.description)}</p>`,
     lot?(args.start?'Lên lịch đấu giá':'Mở phiên ngay'):'Đăng lên website'))return;
    const op=lot?'createLot':'createProduct',value=JSON.stringify(args);

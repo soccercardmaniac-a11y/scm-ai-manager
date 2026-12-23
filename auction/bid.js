@@ -136,7 +136,7 @@ function recent(item){
  show('Lịch sử trả giá',p(labelOf(item)),...(rows.length?rows:[p('Chưa có lượt trả giá nào.')]),p('Giá công khai sau mỗi lượt gần đây. Mức tối đa của mỗi người được giữ kín.'))
 }
 async function management(partner=false){
- const heading=partner?'Đối tác Supplies':'Quản lý đấu giá';
+ const heading=partner?'Đối tác SCM':'Quản lý đấu giá';
  document.title=heading+' | SCM Hobby Store';
  const shell=make('div');shell.style.cssText='max-width:1280px;margin:auto;padding:16px 0';
  const back=make('a','← Đấu giá thẻ','sl-link');back.href='/dau-gia';
@@ -148,7 +148,7 @@ async function management(partner=false){
  }
  try{
   if(partner){
-   const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/partner.js?v=1');
+   const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/partner.js?v=2');
    const host=make('div');
    root.querySelector('.sl-wrap').replaceChildren(host);
    return await mod.mount(host,force=>ticket(force))
@@ -159,7 +159,7 @@ async function management(partner=false){
 
    return
   }
-  const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/desk.js?v=10');
+  const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/desk.js?v=11');
   const host=make('div');
   root.querySelector('.sl-wrap').replaceChildren(host);
   offset=data.now*1000-Date.now();
@@ -514,7 +514,7 @@ function actions(i,box){
  if(i.paused){if(filter==='wins')box.append(p(msg.review));return}
  if(i.winner){if(filter==='wins'&&logged&&state.verified)winnerInfo(i,box);return}
  if(i.status==='upcoming'){box.append(p('Bắt đầu lúc '+when(i.start)));return}
- if(i.ownListing){box.append(p('Phiên của bạn · Kho Supplies'));return}
+ if(i.ownListing){box.append(p(i.partnerSingle?'Phiên của bạn · Thẻ lẻ':'Phiên của bạn · Kho Supplies'));return}
  if(!active(i)||state.manager||state.auctionBanned||stale())return;
  if(!state.live||!opened(i)){box.append(p(i.next>cap?'Đã đạt mức giới hạn.':'Tạm dừng nhận giá.'));return}
  
@@ -623,7 +623,7 @@ function productInfo(i){
  fact(cards,'thẻ','Mỗi pack');
  if(packs&&cards)fact((boxes||1)*packs*cards,'thẻ','Tổng cộng');
  if(direct)block.append(make('h3',facts.childElementCount||notes||referencePrice?'Cấu hình sản phẩm':'Chi tiết sản phẩm'));
- if(i.partnerSupply)block.append(p('Kho Supplies · Nếu mua cùng hàng kho SCM, bạn thanh toán một lần và nhận hai kiện riêng.'));
+ if(i.partnerSingle||i.partnerSupply)block.append(p('Đơn có hàng từ nhiều kho được thanh toán một lần và giao riêng theo từng kho.'));
  if(facts.childElementCount)block.append(facts);
  if(referencePrice)block.append(pair('Giá tham khảo',vnd(referencePrice)));
  for(const text of [notes,i.description]){
@@ -664,7 +664,7 @@ function lot(i){
  info.append(head,title);
  const more=grid?make('details'):info;
  if(grid)more.append(make('summary','Xem nhanh'));
- const desc=i.description||i.specs||i.partnerSupply?productInfo(i):null;
+ const desc=i.description||i.specs||i.partnerSupply||i.partnerSingle?productInfo(i):null;
  if(!direct&&desc){
   if(path&&!grid){
    const {packs,cards,boxes}=i.specs||{};
@@ -750,14 +750,14 @@ function catalogue(all,q){
 function render(){
  const all=state.lots||[];
  const q=fold(query.value.trim());
- const key=JSON.stringify([stale(),all,state.manager,state.partner,state.live,state.auctionBanned,state.wallet,phoneKey(),filter,grid,order.value,kind.value,q,low,high,all.map(i=>[active(i),!!payable(i),i.start>clock(),i.end>clock()])]);
+ const key=JSON.stringify([stale(),all,state.manager,state.partner,state.partnerKind,state.live,state.auctionBanned,state.wallet,phoneKey(),filter,grid,order.value,kind.value,q,low,high,all.map(i=>[active(i),!!payable(i),i.start>clock(),i.end>clock()])]);
  if(key===renderKey)return;
  renderKey=key;
  const staff=pick('manager');
  staff.hidden=!(state.manager||state.partner);
  if(!staff.hidden){
   staff.href=state.partner?partnerPath:deskPath;
-  staff.textContent=state.partner?'Kho Supplies':'Quản lý phiên'
+  staff.textContent=state.partner?(state.partnerKind==='single'?'Kho thẻ lẻ':'Kho Supplies'):'Quản lý phiên'
  }
  if(!direct){renderWins(all);legacy()}
  phonePanel();
@@ -937,7 +937,7 @@ lang.onchange=()=>{
  if(lang.value==='en')u.searchParams.set('lang','en');else u.searchParams.delete('lang');
  location.assign(u)
 };
-if(en)import('https://scm-ai-manager.onrender.com/scm/auction/english.js?v=2').then(m=>{
+if(en)import('https://scm-ai-manager.onrender.com/scm/auction/english.js?v=3').then(m=>{
  tr=m.translate;m.start(root)
 }).catch(()=>{lang.value='vi';message('English is unavailable. Please refresh to try again.')});
 if(!logged&&(verifyVisit||direct||en))root.querySelector('[data-scm-account="guest"]').href=loginPath;

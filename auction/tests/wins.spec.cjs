@@ -119,7 +119,7 @@ test('two-warehouse notice on combined payment only for cross-warehouse lines',a
   const f=await mount(t,{cart:cartOf(item),lots:[{...win,partnerSupply}]});
   assert.equal((await f.status()).includes('Kho Supplies'),partnerSupply);
   await f.pay();await f.error();
-  assert.equal(/2 kiện riêng.*một lần.*phí giao hàng không đổi.*Keep Stack miễn phí/.test(f.confirm[0]),mixed);
+  assert.equal(/mỗi kho sẽ giao riêng.*một lần.*phí giao hàng không đổi.*Keep Stack miễn phí/.test(f.confirm[0]),mixed);
   assert.deepEqual([f.adds,f.navigated],[0,0])
  }
 });
@@ -188,4 +188,17 @@ test('mixed purchases show independent 12 and 24 hour payment windows',async t=>
  assert.match(await rows.nth(1).innerText(),/24 giờ từ lúc thắng/);
  assert.match(await rows.nth(1).innerText(),/Còn 23:59:/);
  assert.equal(f.tickets,0)
+});
+
+test('singles and mixed warehouse carts keep one payment without promising two parcels',async t=>{
+ const single={...retail,sku:'SCM-SI-CARD-1',variant_id:58888};
+ const supply={...retail,sku:'SCM-SP-CASE-1',variant_id:58889};
+ for(const [won,items] of [[win,[single]],[{...win,partnerSingle:true},[retail,supply,single]],[{...win,partnerSupply:true},[single]]]){
+  const f=await mount(t,{cart:cartOf(...items),lots:[won]});
+  if(won.partnerSingle)assert.match(await f.status(),/Thẻ lẻ/);
+  await f.pay();await f.error();
+  assert.match(f.confirm[0],/nhiều kho.*giao riêng.*một lần/);
+  assert.doesNotMatch(f.confirm[0],/2 kiện|hai kiện/);
+  assert.deepEqual([f.adds,f.navigated],[0,0])
+ }
 });
