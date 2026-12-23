@@ -44,12 +44,60 @@ class SaleDesk(unittest.TestCase):
                 self.assertRaisesRegex(Stop,'offline',self.write,op)
                 self.assertRaisesRegex(Stop,'offline',desk.handle,KEY,self.engine,self.info,
                                        dict(cmd(op),proof=proof()))
-        for op in ['publishSale','collected','overview','customer','detail']:
+        for op in ['publishSale','publishNow','collected','overview','customer','detail']:
             self.assertRaisesRegex(Stop,'forbidden',desk.handle,KEY,self.engine,self.info,
                                    dict(cmd(op),proof=proof('222')))
         self.db.bid_mode=False
-        for op in ['publishSale','collected']:
+        for op in ['publishSale','publishNow','collected']:
             self.assertRaisesRegex(Stop,'offline',self.write,op)
+
+    def test_publish_now_from_draft_or_preview(self):
+        for preview,start in [(False,None),(True,T-60),(False,T)]:
+            with self.subTest(preview=preview,start=start):
+                self.t=T
+                lot=self.write('save',**{**self.fields,'start':start,'opening':17500})
+                if preview:self.write('preview',id=lot,rev=1)
+                rev=2 if preview else 1
+                command=cmd('publishNow',id=lot,rev=rev)
+                first=desk.handle(KEY,self.engine,self.info,dict(command,proof=proof()))
+                self.assertEqual(first,dict(id=lot,saved=True))
+                self.t+=5
+                self.assertEqual(first,desk.handle(KEY,self.engine,self.info,dict(command,proof=proof())))
+                with self.db.tx() as tx:
+                    for table,key in [('scma_item','id'),('scma_sale','lot')]:
+                        row=tx.one(f'SELECT start,stop,opening FROM {table} WHERE {key}=?',lot)
+                        self.assertEqual(row,dict(start=T,stop=T+600,opening=17500))
+                    self.assertIsNone(tx.one('SELECT 1 FROM scma_lot WHERE id=?',lot))
+                    self.assertEqual(tx.one("SELECT COUNT(*) AS n FROM scma_staff_log WHERE subject=? AND action='publishNow'",lot)['n'],1)
+                item=desk.detail(self.db,dict(id=lot))['item']
+                self.assertEqual((item['phase'],item['status'],item['rev']),('listed','open',rev+1))
+                card=next(i for i in self.db.snapshot()['lots'] if i['id']==lot)
+                self.assertEqual((card['price'],card['deposit'],card['end']),(17500,0,T+600))
+                self.bid(lot)
+                self.assertRaisesRegex(Stop,'locked',self.write,'publishNow',id=lot,rev=rev+1)
+                self.assertRaisesRegex(Stop,'duplicate',desk.mutate,self.engine,OWNER,{**command,'rev':rev+1})
+
+    def test_publish_now_requires_explicit_consent_and_valid_draft(self):
+        for args,error in [({'start':T+1},'time'),({'stop':None},'time'),
+                           ({'stop':T},'time'),({'stop':T-1},'time'),({'photos':[]},'photo_required')]:
+            with self.subTest(args=args):
+                lot=self.write('save',**{**self.fields,'start':None,**args})
+                self.assertRaisesRegex(Stop,error,self.write,'publishNow',id=lot,rev=1)
+                item=desk.detail(self.db,dict(id=lot))['item']
+                self.assertEqual((item['phase'],item['start'],item['rev']),('draft',args.get('start'),1))
+        lot=self.write('save',**{**self.fields,'start':T-60})
+        command=cmd('publishNow',id=lot,rev=1)
+        for consent in [None,'publishSale','publish']:
+            self.assertRaisesRegex(Stop,'confirm',desk.mutate,self.engine,OWNER,{**command,'confirm':consent})
+        self.assertRaisesRegex(Stop,'time',self.write,'publishSale',id=lot,rev=1)
+        self.assertRaisesRegex(Stop,'changed',self.write,'publishNow',id=lot,rev=2)
+        with patch.object(self.engine,'provider',None):
+            self.assertRaisesRegex(Stop,'offline',self.write,'publishNow',id=lot,rev=1)
+        self.write('archive',id=lot,rev=1)
+        self.assertRaisesRegex(Stop,'locked',self.write,'publishNow',id=lot,rev=2)
+        with self.db.tx() as tx:
+            self.assertIsNone(tx.one('SELECT 1 FROM scma_sale'))
+            self.assertIsNone(tx.one("SELECT 1 FROM scma_staff_log WHERE action='publishNow'"))
 
     def test_publish_and_cancel(self):
         lot=self.write('save',**self.fields,step=55)

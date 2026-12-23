@@ -3,7 +3,7 @@
 ## Đăng một món bán thật
 
 1. Mở [Quản lý đấu giá](https://scmhobbystore.com/dau-gia?quan-tri=1) bằng tài khoản chủ cửa hàng. Chọn **Tạo phiên**. Nhập tên, tình trạng, giá khởi điểm theo đồng, giờ mở và giờ chốt theo giờ Việt Nam. Chọn tối đa 4 ảnh, đặt ảnh bìa ở đầu.
-2. Chọn **Lưu nháp** và xem lại. **Đăng giới thiệu** chỉ để khách xem. Chọn **Lên lịch đấu giá** rồi xác nhận để nhận giá. Đặt giờ mở ở tương lai. Sau khi lên lịch, thông tin được khóa. Dành riêng một món cho mỗi phiên vì lịch đấu giá không tự trừ tồn kho bán lẻ.
+2. Chọn **Lưu nháp** và xem lại. **Đăng giới thiệu** chỉ để khách xem. Nếu giờ bắt đầu còn ở tương lai, chọn **Lên lịch đấu giá**. Nếu giờ bắt đầu đã đến hoặc để trống và giờ chốt vẫn ở tương lai, chọn **Mở ngay**. Kiểm tra giá khởi điểm và giờ chốt trước khi xác nhận mở bán thật. Khi mở ngay, hệ thống ghi nhận thời điểm xác nhận làm giờ bắt đầu và giữ nguyên giờ chốt. Sau khi xác nhận, thông tin được khóa. Dành riêng một món cho mỗi phiên vì lịch đấu giá không tự trừ tồn kho bán lẻ.
 3. Theo dõi người dẫn đầu và lịch sử giá công khai. Chủ cửa hàng không được tham gia. Nếu hủy phiên đang mở, kiểm tra lại số lượt và số người trước khi xác nhận.
 
 ## Trả giá và chốt

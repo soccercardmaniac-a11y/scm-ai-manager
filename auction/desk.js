@@ -111,7 +111,7 @@ export async function mount(host,ticket){
   photo_total:'Tổng dung lượng quá lớn. Hãy lưu từng nhóm ảnh nhỏ hơn.',
   photo_count:'Mỗi phiên chỉ nhận tối đa 4 ảnh.',
  });
- let pending=null,timer,seq=0;
+ let pending=null,timer,boundary,seq=0;
  function tell(message,bad=false){
   clearTimeout(timer);notice.hidden=false;notice.className=bad?'bad':'';
   notice.textContent=message;timer=setTimeout(()=>notice.hidden=true,bad?9500:4500)
@@ -162,7 +162,7 @@ export async function mount(host,ticket){
   return `<header><div>${home?back:btn('list','Danh sách phiên','link','','back')}<h1>${esc(title)}</h1></div><div class="bar">${actions}</div></header>`
  }
  function page(html){
-  seq++;main.innerHTML=html;
+  clearTimeout(boundary);seq++;main.innerHTML=html;
   if(host.getBoundingClientRect().top<0)host.scrollIntoView({block:'start'})
  }
  function noItems(title,text='',action=''){
@@ -238,11 +238,11 @@ export async function mount(host,ticket){
     <div class="pair">${money('opening','Giá khởi điểm',i.opening,data.maximum||1000000000)}
      <div class="autostep"><b>Bước giá ban đầu</b><output id="hint-step" aria-live="polite">Tự động</output></div></div>
     <p class="muted">Bước giá tự thay đổi theo giá công khai. SCM giữ kín mức tối đa của từng người và tự trả giá hộ.</p>
-    <div><h3>Lịch dự kiến</h3><p class="muted">Giờ Việt Nam (GMT+7). Có thể để trống và bổ sung sau.</p></div>
+    <div><h3>Lịch dự kiến</h3><p class="muted">Giờ Việt Nam (GMT+7). Để trống giờ bắt đầu nếu muốn mở ngay sau khi lưu nháp. Chọn giờ kết thúc ở tương lai.</p></div>
     ${datetime('start','Bắt đầu')}${datetime('stop','Kết thúc')}
     <div class="note"><b>Thanh toán trong 24 giờ</b><p>Khi chốt, món hàng tự vào giỏ của người thắng. Khách trả đủ giá thắng và chọn giao hàng hoặc Keep Stack miễn phí tại cửa hàng.</p></div>
     <button class="primary" type="submit">${icon('check')}Lưu nháp</button>
-    <small>Chỉ bạn thấy bản nháp. Sau khi lưu, bạn có thể kiểm tra và đăng giới thiệu cho khách.</small>
+    <small>Chỉ bạn thấy bản nháp. Bạn sẽ xác nhận lần nữa trước khi mở bán.</small>
    </section></aside></div></form>`);
   const f=$('#editor');
   f.onsubmit=e=>{e.preventDefault();run(()=>save(f,i))};
@@ -310,14 +310,27 @@ export async function mount(host,ticket){
   await details(res.id);
   tell('Đã lưu nháp. Thẻ chưa hiển thị cho khách.')
  }
- const opLabel={collected:'Xác nhận đã giao',preview:'Đăng giới thiệu',publishSale:'Lên lịch đấu giá',publish:'Đăng phiên cũ',hide:'Ẩn để chỉnh sửa',restore:'Khôi phục',archive:'Lưu trữ',cancel:'Hủy phiên',invoice:'Gắn sản phẩm thanh toán',save:'Lưu nháp',approved:'Duyệt yêu cầu',rejected:'Từ chối',sent:'Xác nhận đã chuyển'};
- function actions(i){
+ const opLabel={collected:'Xác nhận đã giao',preview:'Đăng giới thiệu',publishSale:'Lên lịch đấu giá',publishNow:'Mở ngay',publish:'Đăng phiên cũ',hide:'Ẩn để chỉnh sửa',restore:'Khôi phục',archive:'Lưu trữ',cancel:'Hủy phiên',invoice:'Gắn sản phẩm thanh toán',save:'Lưu nháp',approved:'Duyệt yêu cầu',rejected:'Từ chối',sent:'Xác nhận đã chuyển'};
+ function launch(i,now){
+  const op=i.start>now?'publishSale':'publishNow';
+  const fix=i.phase==='preview'?'Chọn Ẩn để chỉnh sửa':'Chọn Chỉnh sửa';
+  let reason='';
+  if(!data.saleMode||!data.live)reason='Tạm ngừng mở phiên mới. Hãy tải lại trang để kiểm tra.';
+  else if(!i.photos.length)reason=fix+' và thêm ít nhất một ảnh.';
+  else if(!i.stop)reason=fix+' và đặt giờ kết thúc.';
+  else if(i.stop<=now)reason='Đã qua giờ kết thúc. '+fix+' và đặt lại giờ chốt.';
+  else if(i.opening<data.minimum||i.opening>data.maximum)reason=fix+' và kiểm tra giá khởi điểm.';
+  return {op,reason,help:reason||(op==='publishNow'?
+   (i.start?'Đã đến giờ bắt đầu. ':'')+'Bạn có thể mở ngay và giữ nguyên giờ chốt lúc '+date(i.stop)+'.':
+   'Sau khi xác nhận, phiên sẽ tự mở lúc '+date(i.start)+'.')}
+ }
+ function actions(i,now){
   const action=(op,cls='',disabled=false)=>btn(op,opLabel[op],cls,i.id,'',disabled);
-  const can=!!(data.saleMode&&data.live&&i.photos.length&&i.start&&i.stop&&i.opening>=data.minimum&&i.start>current.now);
+  const plan=launch(i,now);
   switch(i.phase){
    case 'archived':return action('restore','primary');
-   case 'draft':return btn('edit','Chỉnh sửa')+action('publishSale','primary',!can)+action('preview','',!i.photos.length||i.stop&&i.stop<=current.now)+action('archive','link');
-   case 'preview':return action('hide')+action('publishSale','primary',!can);
+   case 'draft':return btn('edit','Chỉnh sửa')+action(plan.op,'primary',!!plan.reason)+action('preview','',!i.photos.length||i.stop&&i.stop<=now)+action('archive','link');
+   case 'preview':return action('hide')+action(plan.op,'primary',!!plan.reason);
    case 'listed':return ['upcoming','open'].includes(i.status)?action('cancel','danger'):''
   }
   return ''
@@ -348,12 +361,14 @@ export async function mount(host,ticket){
  }
  async function details(id){
   const d=await api('detail',{id});
+  const since=Date.now();
   const i=d.item;
   const pics=[];
   for(const value of i.photos)pics.push({value,src:await getPhoto(i,value)});
   current=d;photos=pics;dirty=false;
   const publicNow=!i.practice&&['preview','open','upcoming'].includes(i.status);
-  const note=i.sale?'':i.phase==='draft'?(!i.photos.length?'Thêm ảnh để đăng giới thiệu.':i.stop&&i.stop<=d.now?'Cập nhật giờ chốt trước khi đăng.':'Bản nháp riêng tư. Đăng giới thiệu để khách xem thẻ trước.') : i.status==='preview'?'Khách đã xem được thẻ. Phiên giới thiệu không tự mở nhận giá theo giờ dự kiến.':i.status==='expired'?'Đã ẩn khỏi trang khách. Chọn Ẩn để chỉnh sửa nếu muốn đổi lịch.':'';
+  const editable=['draft','preview'].includes(i.phase);
+  const note=i.phase==='draft'?'Bản nháp riêng tư. Chỉ khi bạn xác nhận mở bán, khách mới có thể trả giá.':i.phase==='preview'?'Phiên giới thiệu chưa nhận giá.':'';
   const box=(title,content)=>`<section class="panel"><h2 class="pad">${title}</h2>${content}</section>`;
   page(head('Chi tiết phiên',btn('refresh','Cập nhật','','','refresh'))+`<div class="stack">
   <article class="panel pad detail">
@@ -364,8 +379,8 @@ export async function mount(host,ticket){
   <div class="stats">${stat('Bắt đầu · giờ VN',date(i.start))}${stat('Kết thúc · giờ VN',closing(i))}</div>
   ${i.phase==='listed'?`<div class="stats">${i.pilot?'':stat('Giá công khai',i.bids?cash(i.price):'Chưa có')+stat('Lượt trả giá',i.bids)}${stat('Người tham gia',i.participants)}</div>`:''}
   ${note?`<p class="note">${esc(note)}</p>`:''}
-  <div class="bar">${actions(i)}${publicNow?'<a href="/dau-gia" target="_blank" rel="noopener" class="back">'+icon('eye')+'Xem trang khách</a>':''}</div>
-  ${['draft','preview'].includes(i.phase)?`<small>${data.live&&data.saleMode?'':'Tạm ngừng mở phiên mới. '}Để lên lịch, thêm ảnh, giờ mở trong tương lai, giờ chốt và giá khởi điểm từ 1₫. SCM tự tính bước giá.</small>`:''}
+  <div class="bar" id="sale-actions"></div>
+  ${editable?'<small id="launch-hint" aria-live="polite"></small>':''}
   </div></article>
   ${i.sale?(i.leader&&['won','paid','expired'].includes(i.status)?saleSummary(i):''):i.status==='won'?paySummary(i):''}
   ${i.phase==='listed'?box('Lịch sử trả giá',grid(['Lượt',i.sale?'Người dẫn đầu':'Khách hàng',i.sale?'Giá công khai':'Giá trả','Thời gian'],d.bids.map(b=>[b.n,who(b.cid),cash(b.price),date(b.at)])))+
@@ -373,6 +388,19 @@ export async function mount(host,ticket){
    box('Giao dịch Sapo',grid(['Đơn','Khách hàng','Nội dung','Số tiền','Trạng thái'],d.orders.map(o=>[esc(o.oid||'Chưa liên kết'),who(o.cid),o.kind==='deposit'?'Cọc':'Giá còn lại',cash(o.amount),paymentBadge(o.status)])))):''}
   ${d.history.length?`<details class="panel"><summary>Nhật ký quản lý</summary>${grid(['Thao tác','Thời gian'],d.history.map(h=>[esc(opLabel[h.action]||h.action),date(h.at)]))}</details>`:''}
   </div>`)
+  // Anchor to the server clock, even if the shop's phone clock is off.
+  function updateActions(){
+   const area=$('#sale-actions');
+   if(!area||current!==d||expired)return;
+   const now=d.now+Math.floor((Date.now()-since)/1000);
+   const next=[i.start,i.stop].filter(t=>t>now).sort((a,b)=>a-b)[0];
+   const visible=publicNow&&(!i.stop||now<i.stop);
+   area.innerHTML=actions(i,now)+(visible?'<a href="/dau-gia" target="_blank" rel="noopener" class="back">'+icon('eye')+'Xem trang khách</a>':'');
+   if(!editable)return;
+   $('#launch-hint').textContent=launch(i,now).help;
+   if(next)boundary=setTimeout(updateActions,Math.min(2147483000,Math.max(100,(next-d.now)*1000-(Date.now()-since)+50)))
+  }
+  updateActions()
  }
 
  const lotLink=i=>btn('detail',i.title,'link',i.id);
@@ -430,16 +458,26 @@ export async function mount(host,ticket){
    hide:'Thẻ sẽ được ẩn khỏi trang khách và chuyển về bản nháp để bạn chỉnh sửa.',
    archive:'Bản nháp sẽ chuyển vào Lưu trữ. Bạn có thể khôi phục bằng bộ lọc trạng thái.',
    restore:'Đưa thẻ về danh sách bản nháp riêng tư.',
+   publishNow:`Đây là phiên bán thật, công khai ngay khi bạn xác nhận.\nKhởi điểm ${cash(i.opening)}. Bước giá đầu tiên ${cash(i.step)}.\nGiữ nguyên giờ chốt ${date(i.stop)} (giờ Việt Nam). Người thắng có 24 giờ để thanh toán. Sau khi mở, thông tin phiên được khóa.`,
    publishSale:`Mở lúc ${date(i.start)}, chốt lúc ${date(i.stop)} (giờ Việt Nam).\nKhởi điểm ${cash(i.opening)}. Bước giá tự điều chỉnh, ban đầu ${cash(i.step)}.\nĐây là phiên bán thật. Sau khi lên lịch, thông tin được khóa. Người thắng có 24 giờ để thanh toán.`,
    collected:`Khách #${i.leader} · Đơn Sapo ${order(i)} · ${cash(i.price)}.\nChỉ xác nhận sau khi đã kiểm tra người nhận và giao đúng món hàng. Thao tác này kết thúc giữ hàng tại cửa hàng.`,
    cancel:`Phiên có ${i.bids} lượt trả giá của ${i.participants} người tham gia. ${i.sale?'Sẽ không có người thắng.':'Tiền cọc đang giữ sẽ được hoàn vào ví của khách.'} Không thể mở lại phiên này.`,
    invoice:`Kiểm tra sản phẩm Sapo giá ${cash(i.due)}, SKU SCMA-WIN-${i.id.toUpperCase()}. Người thắng sẽ dùng sản phẩm này để thanh toán.`
   };
   const field=op==='invoice'?'<label>Mã sản phẩm Sapo<input id="reference" required inputmode="numeric" pattern="[1-9][0-9]{0,18}"></label>':'';
-  const ok=await ask(opLabel[op]+'?',i.title+'\n\n'+text[op],opLabel[op],op==='cancel'?'danger':'',field);
+  const ok=await ask(opLabel[op]+'?',i.title+'\n\n'+text[op],op==='publishNow'?'Xác nhận mở bán':opLabel[op],op==='cancel'?'danger':'',field);
   if(!ok)return;
-  await change(op,{id,rev:i.rev,bids:i.bids,participants:i.participants,due:i.due,product:ok.value,...(op==='collected'?{customer:i.leader,orderId:i.orderId}:{})});
-  await details(id);tell('Đã cập nhật phiên.')
+  try{
+   await change(op,{id,rev:i.rev,bids:i.bids,participants:i.participants,due:i.due,product:ok.value,...(op==='collected'?{customer:i.leader,orderId:i.orderId}:{})});
+  }catch(err){
+   if(err.message==='time'&&['publishNow','publishSale'].includes(op)){
+    await details(id);
+    tell('Thời gian đã thay đổi. Phiên chưa mở. Vui lòng kiểm tra lại giờ bắt đầu và giờ chốt.',true);
+    return
+   }
+   throw err
+  }
+  await details(id);tell(op==='publishNow'?'Đã mở phiên đấu giá.':'Đã cập nhật phiên.')
  }
  async function doAction(action,id){
   if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;
@@ -449,7 +487,11 @@ export async function mount(host,ticket){
    case 'edit':return editor(current.item);
    case 'list':case 'refresh':
     if(action==='refresh'&&current)return details(current.item.id);
-    if(action==='list'){tab='lots';filter='';search=''}
+    if(action==='list'){
+     tab='lots';filter='';search='';
+     const url=new URL(location.href);
+     if(url.searchParams.has('phien')){url.searchParams.delete('phien');history.replaceState(null,'',url.href)}
+    }
     return refresh();
    case 'tab':tab=id;return refresh();
    case 'reset':search=filter='';return list();
@@ -484,5 +526,12 @@ export async function mount(host,ticket){
    if(['session','forbidden'].includes(e.message))fail(e)
   })
  });
- try{await refresh()}catch(e){fail(e);if(!expired)main.innerHTML='<div class="panel pad">'+btn('refresh','Thử tải lại')+'</div>'}
+ try{
+  const requested=new URLSearchParams(location.search).get('phien');
+  if(/^SCM-[A-F0-9]{12}$/.test(requested||'')){
+   data=await api('overview');
+   if(data.items.some(i=>i.id===requested))await details(requested);
+   else{list();tell('Không tìm thấy phiên trong danh sách.',true)}
+  }else await refresh()
+ }catch(e){fail(e);if(!expired)main.innerHTML='<div class="panel pad">'+btn('refresh','Thử tải lại')+'</div>'}
 }

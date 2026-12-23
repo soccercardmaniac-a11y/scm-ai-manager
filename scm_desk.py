@@ -422,18 +422,28 @@ def write(engine,tx,data,t,op,checked,cid):
         transitions={'preview':(('draft',),'preview'),'hide':(('preview',),'draft'),
                      'publish':(('draft','preview'),'listed'),'archive':(('draft',),'archived'),
                      'publishSale':(('draft','preview'),'listed'),
+                     'publishNow':(('draft','preview'),'listed'),
                      'restore':(('archived',),'draft')}
         require(op in transitions,'invalid')
         item=revision(tx,data)
         phases,phase=transitions[op]
         require(item['phase'] in phases,'locked')
-        if op in ('preview','publish','publishSale'):
+        if op in ('preview','publish','publishSale','publishNow'):
             pics=json.loads(item['photos'])
             paths=[folder(db)/(p+'.jpg') for p in pics]
             require(paths and all(p.is_file() and not p.is_symlink() for p in paths),'photo_required')
             require(not item['stop'] or item['stop']>t,'time')
-        if op=='publishSale':
+        if op in ('publishSale','publishNow'):
             require(ready(engine) and engine.provider is not None,'offline')
+            if op=='publishNow':
+                # An explicit owner confirmation opens a missed or unscheduled
+                # start at server time. Never backdate, extend the close or
+                # silently turn an old scheduling request into immediate sale.
+                require((item['start'] is None or item['start']<=t)
+                        and item['stop'] and item['stop']>t,'time')
+                require(tx.do('UPDATE scma_item SET start=? WHERE id=? AND rev=?',
+                              t,id_,item['rev']).rowcount==1,'changed')
+                item['start']=t
             scm_auctions.publish(tx,item,t)
         elif op=='publish':
             require(ready(engine),'offline')
@@ -453,7 +463,7 @@ def mutate(engine,cid,data):
     if getattr(db,'bid_mode',False):
         require(op not in LEGACY_STARTS,'offline')
     else:
-        require(op not in ('publishSale','collected'),'offline')
+        require(op not in ('publishSale','publishNow','collected'),'offline')
     key=string(data.get('key'),64)
     require(re.fullmatch('[a-f0-9-]{32,64}',key),'invalid')
     content={k:v for k,v in data.items() if k!='proof'}
