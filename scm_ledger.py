@@ -506,7 +506,7 @@ class Ledger:
                         lot.update(qrReady=False,topupReady=False,readOnly=True)
                         lot.pop('intent',None)
                     for lot in scm_auctions.public(tx,cid,t):
-                        if lot.get('winner'):lot.update(scm_winpay.admin(tx,lot['id']))
+                        if lot.get('winner'):lot.update(scm_winpay.winner(tx,lot['id'],cid))
                         out['lots'].append(lot)
                 decorate(tx,out)
                 if out.get('saleMode'):
@@ -703,6 +703,7 @@ class Engine:
                 from scm_housekeeping import worker as clean_media
                 Thread(target=clean_media,args=(self,),daemon=True).start()
                 Thread(target=scm_winpay.worker,args=(self,),daemon=True).start()
+                Thread(target=scm_winpay.catalog_worker,args=(self,),daemon=True).start()
                 Thread(target=dispatch_worker,args=(self,),daemon=True).start()
             Thread(target=worker,args=(self,),daemon=True).start()
         last_audit=0

@@ -19,9 +19,15 @@ class Fake:
     def __init__(self):
         self.calls=0
         self.orders=[]
+        self.images=[]
         self.rows=[]
     def client(self):return nullcontext(self)
     def post(self,url,json):
+        if url.endswith('/admin/products/10/images.json'):
+            assert not self.images and json['image']['attachment']
+            image=dict(id=12,product_id=10,position=1,src='https://cdn.example/'+json['image']['filename'])
+            self.images.append(image)
+            return SimpleNamespace(raise_for_status=lambda:None,json=lambda:{'image':deepcopy(image)})
         assert url.endswith('/admin/products.json')
         self.calls+=1
         self.p=dict(json['product'],id=10)
@@ -39,6 +45,7 @@ class Fake:
         if path.startswith('customers/') and path.endswith('.json'):
             cid=path.split('/')[1].split('.')[0]
             return dict(customer=dict(id=cid,email='bidder'+cid+'@example.net'))
+        if path=='products/10/images.json':return dict(images=deepcopy(self.images))
         if path=='orders.json':return dict(orders=deepcopy(self.orders))
         if path=='products/10.json':return dict(product=deepcopy(self.p))
         if path=='orders/501.json':return dict(order=deepcopy(self.orders[0]))
@@ -204,6 +211,118 @@ class Payment(TestCase):
         pay.record(self.db,self.lot,'501',dict(o,paid_on=iso(at)),r)
         self.assertEqual(self.won()['status'],'expired')
         self.assertEqual(self.won()['checkoutStatus'],'review')
+
+
+
+    def test_auto_stage_current_and_older_wins(self):
+        before=self.won()
+        self.t+=3600
+        pay.sync_catalog(self.engine)
+        result=self.engine.info['winner_products']
+        self.assertEqual((result['state'],result['eligible'],result['created'],result['ready']),('ready',1,1,1))
+        self.assertEqual(self.api.calls,1)
+        self.assertRegex(self.api.p['name'],r'^Phiên \d\d/\d\d/\d{4} \d\d:\d\d · Thẻ số 01$')
+        self.assertIsNone(self.api.p['published_on'])
+        self.assertEqual(self.api.p['variants'][0]['inventory_quantity'],0)
+        self.assertEqual(len(self.api.images),1)
+        self.assertEqual(self.api.orders,[])
+        self.assertEqual(before,self.won())
+        self.assertRaises(Stop,self.call,'333',self.checkout)
+        with patch.object(pay,'_find',side_effect=AssertionError('no orders when unleased')):
+            pay.sync_catalog(self.engine)
+            pay.sweep(self.engine)
+        self.assertEqual(self.engine.info['winner_cart'],'active')
+        self.assertEqual(self.api.calls,1)
+        lease=self.start()
+        self.assertEqual(self.api.calls,1)
+        self.assertEqual(len(self.api.images),1)
+        self.assertEqual(lease['deadline'],before['deadline'])
+        self.assertEqual(lease['variant'],self.won()['checkoutVariant'])
+        self.assertEqual(lease['sku'],self.won()['checkoutSku'])
+        for view in (self.db.snapshot(),self.db.snapshot('333')):
+            self.assertNotIn(lease['sku'],str(view))
+            self.assertNotIn('checkoutVariant',str(view))
+
+    def test_backfill_existing_variant_in_place_and_preserve_deadline(self):
+        ticket=self.start()
+        self.api.p['name']='SCM · Thanh toán phiên '+self.lot+' (chỉ người thắng)'
+        self.api.images.clear()
+        with self.db.tx() as tx:
+            tx.do('DELETE FROM scma_win_display')
+        self.t+=910
+        pay.sweep(self.engine)
+        pay.sync_catalog(self.engine)
+        self.assertEqual(self.engine.info['winner_products']['upgraded'],1)
+        self.assertNotIn(self.lot,self.api.p['name'])
+        self.assertIn('Thẻ số 01',self.api.p['name'])
+        self.assertEqual(len(self.api.images),1)
+        self.assertFalse(self.api.p['published_on'])
+        self.assertEqual(ticket['deadline'],self.won()['deadline'])
+        self.assertEqual(self.api.calls,1)
+        self.assertEqual(self.start()['variant'],ticket['variant'])
+        self.assertEqual(self.api.calls,1)
+
+    def test_no_new_receivables_on_expiry_or_disabled_storage(self):
+        with patch.dict(self.engine.info,backup='review'):
+            pay.sync_catalog(self.engine)
+            self.assertEqual(self.engine.info['winner_products']['state'],'paused')
+        self.t=self.won()['deadline']
+        pay.sync_catalog(self.engine)
+        self.assertEqual(self.engine.info['winner_products']['eligible'],0)
+        self.assertEqual(self.api.calls,0)
+
+    def test_paid_and_duplicate_sweeps_never_reopen(self):
+        pay.sync_catalog(self.engine)
+        self.rows()
+        pay.sweep(self.engine)
+        self.assertEqual(self.won()['status'],'paid')
+        p=deepcopy(self.api.p)
+        with self.db.tx() as tx:tx.do('DELETE FROM scma_win_display')
+        pay.sync_catalog(self.engine)
+        self.assertEqual(self.api.p,p)
+        self.assertEqual(self.engine.info['winner_products']['eligible'],0)
+        self.assertEqual(self.api.calls,1)
+        self.assertEqual(self.won()['status'],'paid')
+
+    def test_ambiguous_image_response_is_reconciled_not_reposted(self):
+        post=self.api.post
+        def disconnect(url,json):
+            r=post(url,json)
+            if url.endswith('images.json'):raise TimeoutError()
+            return r
+        with patch.object(self.api,'post',side_effect=disconnect):
+            pay.sync_catalog(self.engine)
+            self.assertEqual(self.engine.info['winner_products']['issue'],'TimeoutError')
+            self.assertEqual(len(self.api.images),1)
+            self.assertFalse(self.api.p['published_on'])
+            self.t+=95
+            pay.sync_catalog(self.engine)
+            self.assertEqual(self.engine.info['winner_products']['ready'],1)
+        self.assertEqual(self.api.calls,1)
+        self.assertEqual(len(self.api.images),1)
+
+    def test_timeout_on_product_post_holds_without_duplicate_or_stock(self):
+        post=self.api.post
+        def disconnect(url,json):
+            post(url,json)
+            raise TimeoutError()
+        with patch.object(self.api,'post',side_effect=disconnect):
+            pay.sync_catalog(self.engine)
+            self.t+=95
+            pay.sync_catalog(self.engine)
+        self.assertEqual(self.api.calls,1)
+        self.assertEqual(self.api.p['variants'][0]['inventory_quantity'],0)
+        self.assertEqual(self.engine.info['winner_products']['review'],1)
+        self.assertRaises(Stop,self.start)
+
+    def test_concurrent_winner_and_catalog(self):
+        from concurrent.futures import ThreadPoolExecutor
+        with ThreadPoolExecutor(max_workers=3) as ex:
+            jobs=[ex.submit(pay.sync_catalog,self.engine),ex.submit(self.start),ex.submit(pay.sync_catalog,self.engine)]
+            for task in jobs:task.result()
+        self.assertEqual((self.api.calls,len(self.api.images)),(1,1))
+        self.assertEqual(self.won()['checkoutStatus'],'ready')
+        self.assertTrue(self.api.p['published_on'])
 
 
 class Templates(TestCase):

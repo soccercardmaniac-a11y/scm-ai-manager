@@ -43,9 +43,10 @@ async function mount(t,options={}){
     assert.equal(body.op,'winCheckout');assert.equal(body.lot,id);f.tickets++;
     return json(f.ticket||lease)
    }
+   if(req.resourceType()==='image'&&url.href===f.cover)return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="30" height="60"></svg>'});
    assert.equal(url.origin,shop);
    if(req.method()==='GET'){
-    if(url.pathname==='/cart')return route.fulfill({contentType:'text/html',body:html});
+    if(url.pathname==='/cart')return route.fulfill({contentType:'text/html',body:html.replace('</html>',(f.native||'')+'</html>')});
     if(url.pathname==='/dau-gia'){
      const n=Number(url.searchParams.get('page'));assert.ok(pages.includes(n));
      const token=f.wrong?signature(n).replace('111.','222.'):signature(n);
@@ -201,4 +202,92 @@ test('singles and mixed warehouse carts keep one payment without promising two p
   assert.doesNotMatch(f.confirm[0],/2 kiện|hai kiện/);
   assert.deepEqual([f.adds,f.navigated],[0,0])
  }
+});
+
+test('new win automatically appears from an empty cart after close with photo and VN date/time',async t=>{
+ const cover=api.replace(/v1$/,'media/')+id+'/'+'c'.repeat(64)+'.jpg';
+ const f=await mount(t,{mockTime:true,cover,lots:[{...win,status:'open',winner:false,leading:true,end:now+2}]});
+ assert.equal(await f.page.locator('article').count(),0);
+ f.now+=4;f.lots=[{...win,image:cover}];
+ await f.page.clock.fastForward(4000);
+ const item=f.page.locator('.sw-row');
+ await item.waitFor();
+ assert.equal(await item.locator('img').getAttribute('src'),cover);
+ assert.equal(await item.locator('h3').textContent(),'Phiên 16/08/2028 07:53 · '+win.title);
+ assert.equal(await item.getByRole('button').count(),1);
+ assert.match(await f.status(),/Không thể xóa hoặc đổi số lượng/);
+ assert.match(await f.status(),/không cần trả phí vận chuyển cho từng thẻ/);
+ assert.deepEqual([f.tickets,f.adds,f.navigated,f.reads],[0,0,0,0]);
+ assert.equal(await f.page.evaluate(()=>document.body.scrollWidth<=window.innerWidth),true)
+});
+test('history is paged, archived without an image and never charged again',async t=>{
+ const f=await mount(t,{lots:Array.from({length:37},(_,k)=>({...win,id:'SCM-'+String(k).padStart(12,'0'),status:'paid',paid:true,fulfillment:'stack',photos:[],image:null}))});
+ const rows=f.page.locator('.sw-row');
+ assert.equal(await rows.count(),12);
+ await f.page.getByRole('button',{name:'Xem thêm lịch sử'}).click();
+ assert.equal(await rows.count(),24);
+ assert.equal(await rows.locator('.sw-pay').count(),0);
+ assert.deepEqual([f.tickets,f.adds,f.navigated],[0,0,0])
+});
+
+const copied={...win,checkoutSku:sku,checkoutVariant:variant};
+const nativeRows='<div class="main-cart-page"><div class="cartpcstyle">'+
+ ['toploader',sku.toLowerCase()].map((slug,n)=>'<div class="ajaxcart__product" data-line="'+(n+1)+'"><a href="/'+slug+'">'+slug+'</a>'+
+ '<a href="#" role="button" class="cart__btn-remove remove-item-cart" data-line="'+(n+1)+'">Xóa</a></div>').join('')+
+ '</div></div>';
+test('on returning from checkout only the verified native copy is locked and opt-in separation preserves the debt',async t=>{
+ const f=await mount(t,{lots:[copied],native:nativeRows,cart:cartOf(retail,line)});
+ const separate=f.page.getByRole('button',{name:'Tách lượt thanh toán'});
+ await separate.waitFor();
+ assert.equal(await f.page.getByRole('button',{name:'Xóa'}).count(),1);
+ assert.equal(await f.page.locator('.ajaxcart__product[data-line="1"]').isVisible(),true);
+ assert.equal(await f.page.locator('.ajaxcart__product[data-line="2"]').isVisible(),false);
+ assert.deepEqual([f.adds,f.tickets,f.navigated,f.confirm.length],[0,0,0,0]);
+ const clicked=[];
+ await f.page.exposeFunction('nativeClick',n=>{clicked.push(n);f.cart=cartOf(retail)});
+ await f.page.evaluate(()=>document.querySelectorAll('.remove-item-cart').forEach(a=>a.addEventListener('click',evt=>{
+  evt.preventDefault();window.nativeClick(a.dataset.line);a.parentElement.remove()
+ })));
+ await separate.click(); // confirm dismissed
+ assert.deepEqual(clicked,[]);
+ f.accept=true;await separate.click();
+ await f.page.getByText(/^Đã tách lượt thanh toán/).waitFor();
+ assert.deepEqual(clicked,['2']);
+ assert.deepEqual(f.cart,cartOf(retail));
+ assert.equal(await f.page.locator('.sw-pay').count(),1);
+ assert.equal(await f.page.locator('time[data-end]').getAttribute('data-end'),String(win.deadline));
+ assert.deepEqual([f.adds,f.tickets,f.navigated],[0,0,0])
+});
+test('stale native title, alias or line position alone cannot authorize changes to retail',async t=>{
+ const f=await mount(t,{lots:[copied],native:nativeRows,cart:cartOf(retail,{...line,variant_id:54321})});
+ await f.page.waitForFunction(()=>document.querySelector('.sw-row')!==null);
+ assert.equal(await f.page.getByRole('button',{name:'Xóa'}).count(),2);
+ assert.equal(await f.page.getByRole('button',{name:'Tách lượt thanh toán'}).count(),0);
+ assert.deepEqual([f.tickets,f.adds,f.navigated],[0,0,0])
+});
+test('account or line change just before separation aborts Sapo action',async t=>{
+ for(const change of ['account','line']){
+  const f=await mount(t,{lots:[copied],native:nativeRows,cart:cartOf(retail,line),accept:true});
+  const separate=f.page.getByRole('button',{name:'Tách lượt thanh toán'});
+  await separate.waitFor();
+  await f.page.evaluate(()=>document.addEventListener('click',evt=>{
+   if(evt.target.matches('.remove-item-cart'))document.title='incorrect'
+  }));
+  if(change==='account')f.wrong=true;else f.cart=cartOf(line,retail);
+  await separate.click();
+  if(change==='account')await f.page.getByText('Tải lại trang',{exact:true}).waitFor();
+  else await f.page.getByText(/Giỏ hàng đã thay đổi/).waitFor();
+  assert.notEqual(await f.page.title(),'incorrect');
+  assert.deepEqual([f.tickets,f.adds,f.navigated],[0,0,0])
+ }
+});
+test('native empty message only describes Buy Now after an auction win',async t=>{
+ const f=await mount(t,{native:'<div class="main-cart-page"><h3>Giỏ hàng của bạn đang trống!</h3><a href="/">Giỏ hàng trống</a></div>'});
+ const empty=f.page.locator('.main-cart-page h3');
+ await f.page.getByText('Giỏ mua ngay đang trống.').waitFor();
+ assert.equal(await f.page.locator('.main-cart-page a').innerText(),'Giỏ hàng trống');
+ await empty.evaluate(e=>e.textContent='Bạn chưa có sản phẩm nào trong giỏ hàng');
+ await f.page.getByText('Giỏ mua ngay đang trống.').waitFor();
+ assert.equal(await f.page.locator('.sw-pay').count(),1);
+ assert.deepEqual([f.adds,f.navigated,f.tickets,f.reads],[0,0,0,0])
 });

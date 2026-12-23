@@ -14,8 +14,11 @@
 <nav class="s-wrap s-ui sc-crumb"><a href="/" data-sc-route data-sc-en="Home">Trang chủ</a> / <span data-sc-en="Trading Cards">Thẻ lẻ</span></nav>
 {% else %}{% include 'breadcrumb' %}{% endif %}
 <section class="s-ui s-wrap s-section sc-catalog">
-<div class="s-heading">
- <h1 class="s-title">{% if sc_kind == 'single' %}<span data-sc-en="Trading Cards">Thẻ lẻ</span>{% elsif sc_kind == 'supplies' %}<span data-sc-en="Supplies">Phụ kiện</span>{% elsif collection.name == 'All' %}Tất cả sản phẩm{% else %}{{ collection.name | escape }}{% endif %}</h1>
+<div class="s-heading{% if sc_kind == 'box' or sc_kind == 'single' %} sc-cover{% endif %}">
+ {% if sc_kind == 'box' or sc_kind == 'single' %}
+ <img src="https://scm-ai-manager.onrender.com/scm/auction/show/cardshow58-{{ sc_kind }}-720.webp" srcset="https://scm-ai-manager.onrender.com/scm/auction/show/cardshow58-{{ sc_kind }}-360.webp 360w, https://scm-ai-manager.onrender.com/scm/auction/show/cardshow58-{{ sc_kind }}-720.webp 720w" sizes="(max-width:520px) 54vw, min(52vw,720px)" width="720" height="480" alt="" fetchpriority="high">
+ {% endif %}
+ <h1 class="s-title">{% if sc_kind == 'single' %}<span data-sc-en="Trading Cards">Thẻ lẻ</span>{% elsif sc_kind == 'box' %}Box &amp; Pack{% elsif sc_kind == 'supplies' %}<span data-sc-en="Supplies">Phụ kiện</span>{% elsif collection.name == 'All' %}Tất cả sản phẩm{% else %}{{ collection.name | escape }}{% endif %}</h1>
  {% if sc_kind == '' %}{% if collection.products.size > 1 %}{% include 'collection-sortby' %}{% endif %}
  {% else %}<a class="sc-switch" href="?lang=en" lang="en">English</a>{% endif %}
 </div>

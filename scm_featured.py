@@ -14,6 +14,9 @@ import scm_nonpayment
 from scm_identity import HOST
 from scm_ledger import Tx
 
+CARD_SHOW = frozenset(f'cardshow58-{kind}-{width}.webp'
+                      for kind in ('box', 'single') for width in (360, 720))
+
 
 def read_lots(db, now):
     # The guest auction snapshot advances expired sales and includes recent bids.
@@ -83,5 +86,16 @@ def install(mcp, engine):
         # Fixed store artwork, independent of the original sale's public window.
         return FileResponse(scm_desk.ROOT / 'auction' / 'mn15-front.jpg', media_type='image/jpeg',
                             headers={'Cache-Control': 'public, max-age=86400',
+                                     'X-Content-Type-Options': 'nosniff',
+                                     'Content-Security-Policy': "default-src 'none'"})
+
+    @mcp.custom_route('/scm/auction/show/{asset}', methods=['GET', 'HEAD'])
+    async def show(request):
+        # Only the four prepared, metadata-free product views are public.
+        name = request.path_params['asset']
+        if name not in CARD_SHOW:
+            return Response(status_code=404, headers=headers)
+        return FileResponse(scm_desk.ROOT / 'storefront' / name, media_type='image/webp',
+                            headers={'Cache-Control': 'public, max-age=31536000, immutable',
                                      'X-Content-Type-Options': 'nosniff',
                                      'Content-Security-Policy': "default-src 'none'"})

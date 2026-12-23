@@ -27,6 +27,24 @@ class Featured(unittest.TestCase):
     start = fixture.start
     bid = fixture.bid
 
+    def test_cardshow_assets_are_small_metadata_free_and_allowlisted(self):
+        root = '/scm/auction/show/'
+        with client(None) as c:
+            self.assertEqual(len(feed.CARD_SHOW),4)
+            for name in feed.CARD_SHOW:
+                r = c.get(root + name)
+                self.assertEqual(r.status_code,200)
+                self.assertEqual(r.headers['content-type'],'image/webp')
+                self.assertIn('immutable',r.headers['cache-control'])
+                self.assertLessEqual(len(r.content),105*1024)
+                self.assertEqual(r.content[:4],b'RIFF')
+                self.assertEqual(r.content[8:12],b'WEBP')
+                self.assertNotIn(b'EXIF',r.content)
+                self.assertNotIn(b'XMP ',r.content)
+                self.assertEqual(c.head(root+name).content,b'')
+            for name in ['release.json','p06.HEIC','home.bwt','cardshow58-box-721.webp']:
+                self.assertEqual(c.get(root+name).status_code,404)
+
     def test_static_spotlight_is_only_the_approved_front_without_a_live_auction(self):
         url = '/scm/auction/spotlight.jpg'
         expected = (feed.scm_desk.ROOT / 'auction' / 'mn15-front.jpg').read_bytes()

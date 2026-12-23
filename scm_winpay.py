@@ -4,7 +4,12 @@ The authenticated cart is the sale row. Only a deliberate checkout request
 leases a single quantity of a dedicated shippable Sapo variant. Never touch
 normal merchandise. Only Sapo's authenticated order and bank reads settle it.
 """
-from datetime import datetime, timezone
+from datetime import datetime, timezone, timedelta
+import base64
+import hashlib
+import json
+from urllib.parse import urlsplit
+import httpx
 import re
 import secrets
 import threading
@@ -33,6 +38,12 @@ CREATE TABLE IF NOT EXISTS scma_winpay(
  CHECK(collected_at IS NULL OR (fulfillment='stack' AND state='paid'))
 );
 CREATE INDEX IF NOT EXISTS scma_winpay_work ON scma_winpay(state,checked);
+CREATE TABLE IF NOT EXISTS scma_win_display(
+ lot TEXT PRIMARY KEY REFERENCES scma_sale(lot),
+ image_id TEXT, uploading INTEGER NOT NULL DEFAULT 0, synced INTEGER NOT NULL DEFAULT 0,
+ unleased INTEGER NOT NULL DEFAULT 0, retry_at INTEGER NOT NULL DEFAULT 0,
+ issue TEXT
+);
 CREATE TABLE IF NOT EXISTS scma_void_order(
  oid TEXT PRIMARY KEY, lot TEXT NOT NULL REFERENCES scma_sale(lot), at INTEGER NOT NULL
 )
@@ -46,6 +57,19 @@ def admin(tx,lot):
                 orderId=row.get('oid'),collectedAt=row.get('collected_at'))
 
 
+def winner(tx,lot,cid):
+    # Only the matching authenticated winner can recognise a leftover native
+    # cart copy. The durable, non-removable purchase is the sale, not that copy.
+    result=admin(tx,lot)
+    row=tx.one("""SELECT p.sku,p.variant FROM scma_winpay p JOIN scma_sale s ON p.lot=s.lot
+                  LEFT JOIN scma_win_display d ON d.lot=p.lot
+                  WHERE p.lot=? AND s.leader=? AND p.cid=s.leader AND p.variant IS NOT NULL
+                    AND COALESCE(d.unleased,0)=0""",lot,cid)
+    if row:
+        result.update(checkoutSku=row['sku'],checkoutVariant=row['variant'])
+    return result
+
+
 def collected(tx,lot,t):
     require(tx.do("""UPDATE scma_winpay SET collected_at=?
         WHERE lot=? AND state='paid' AND fulfillment='stack' AND collected_at IS NULL
@@ -54,16 +78,24 @@ def collected(tx,lot,t):
 
 
 def _row(tx,lot):
-    return tx.one("""SELECT p.*,s.price,s.stop,s.deadline,s.status,s.leader
-        FROM scma_winpay p JOIN scma_sale s ON s.lot=p.lot WHERE p.lot=?""",lot)
+    return tx.one("""SELECT p.*,s.price,s.stop,s.deadline,s.status,s.leader,i.title,i.photos
+        FROM scma_winpay p JOIN scma_sale s ON s.lot=p.lot
+        JOIN scma_item i ON i.id=s.lot WHERE p.lot=?""",lot)
 
 
 def _lock(lot):
     return LOCKS[hash(lot)%len(LOCKS)]
 
 
+def _name(q):
+    stamp=datetime.fromtimestamp(q['stop'],tz=timezone(timedelta(hours=7)))
+    title=' '.join(q['title'].split())
+    require(title and len(title)<=220,'review')
+    return f'Phiên {stamp:%d/%m/%Y %H:%M} · {title}'
+
+
 def _payload(q):
-    return dict(name='SCM · Giỏ thắng đấu giá',
+    return dict(name=_name(q),
                 alias=q['sku'].lower(),published_on=None,product_type='Thanh toán đấu giá',
                 vendor='SCM Hobby Store',tags=TAG,
                 content='<p>Chỉ thanh toán từ giỏ thắng đấu giá của tài khoản đã thắng phiên. '
@@ -72,7 +104,7 @@ def _payload(q):
                                inventory_management='bizweb',inventory_policy='deny',inventory_quantity=0)])
 
 
-def _item(api,c,q):
+def _inspect(api,c,q):
     p=api.read(c,'products/'+q['pid']+'.json')['product']
     require(canonical_id(p.get('id'))==q['pid'] and p.get('alias')==q['sku'].lower()
             and TAG in str(p.get('tags') or '') and len(p.get('variants') or [])==1,'review')
@@ -81,7 +113,12 @@ def _item(api,c,q):
             and v.get('requires_shipping') is True and vnd(v.get('price'))==q['price']
             and v.get('inventory_policy')=='deny' and v.get('inventory_management')=='bizweb'
             and type(v.get('inventory_quantity')) is int and v['inventory_quantity'] in (0,1),'review')
-    return bool(p.get('published_on')),v['inventory_quantity']
+    return p
+
+
+def _item(api,c,q):
+    p=_inspect(api,c,q)
+    return bool(p.get('published_on')),p['variants'][0]['inventory_quantity']
 
 
 def _put(c,q,**change):
@@ -105,6 +142,12 @@ def _hide(db,api,c,q):
 
 def _create(db,api,c,q):
     res=c.post(ADMIN+'products.json',json={'product':_payload(q)})
+    if getattr(res,'status_code',None)==429:
+        # An explicit provider rejection created no object. Only that result
+        # allows a later fresh create. Ambiguous outcomes stay quarantined.
+        with db.tx() as tx:
+            tx.do("DELETE FROM scma_winpay WHERE lot=? AND sku=? AND state='preparing' AND pid IS NULL AND oid IS NULL",q['lot'],q['sku'])
+        raise Stop('quota')
     res.raise_for_status()
     p=res.json()['product']
     pid=canonical_id(p.get('id'))
@@ -116,6 +159,70 @@ def _create(db,api,c,q):
              WHERE lot=? AND sku=? AND state='preparing' AND pid IS NULL""",
              pid,str(vs[0]['id']),q['lot'],q['sku']).rowcount==1,'changed')
         return _row(tx,q['lot'])
+
+
+def _ensure_display(db,api,c,q):
+    """Synchronise exactly one existing SCM checkout SKU, never a retail item."""
+    from scm_desk import photo_bytes
+    with db.tx() as tx:
+        tx.do('INSERT OR IGNORE INTO scma_win_display(lot) VALUES(?)',q['lot'])
+        d=tx.one('SELECT * FROM scma_win_display WHERE lot=?',q['lot'])
+        if d['synced']:return
+        current=_row(tx,q['lot'])
+        require(current and current['status']=='won' and current['deadline']>db.now()
+                and current['state'] not in ('paid','review') and current['pid']==q['pid']
+                and current['cid']==q['cid']==current['leader'],'closed')
+        scm_nonpayment.check_source(tx,q['lot'])
+    p=_inspect(api,c,q)
+    name=_name(q)
+    if p.get('name')!=name:
+        _put(c,q,name=name)
+        require(_inspect(api,c,q).get('name')==name,'name')
+    keys=json.loads(q['photos'])
+    require(keys and re.fullmatch('[0-9a-f]{64}',keys[0]),'image')
+    key=keys[0]
+    path='products/'+q['pid']+'/images.json'
+    filename=q['sku'].lower()+'-'+key[:12]+'.jpg'
+    def read_photo():
+        rows=api.read(c,path,limit=100)['images']
+        require(isinstance(rows,list) and len(rows)<=1,'image_count')
+        if not rows:return None
+        row=rows[0]
+        require(canonical_id(row.get('product_id',q['pid']))==q['pid'] and
+                canonical_id(row.get('id')) and str(row.get('position',1))=='1' and
+                row.get('src'),'image_readback')
+        return row
+    photo=read_photo()
+    receipt=d['image_id']
+    if not photo:
+        # If the network failed after a POST, reconcile by GET. Never blindly
+        # upload again on a timeout and never replace other product images.
+        require(not d['uploading'] and not receipt,'image_pending')
+        raw=photo_bytes(db,q['lot'],key,False)
+        require(hashlib.sha256(raw).hexdigest()==key and raw.startswith(b'\xff\xd8'),'image')
+        with db.tx() as tx:
+            require(tx.do("""UPDATE scma_win_display SET uploading=1 WHERE lot=? AND uploading=0
+                          AND synced=0 AND image_id IS NULL""",q['lot']).rowcount==1,'changed')
+        res=c.post(ADMIN+path,json={'image':dict(filename=filename,position=1,
+                    attachment=base64.b64encode(raw).decode('ascii'))})
+        if getattr(res,'status_code',None)==429:
+            with db.tx() as tx:tx.do('UPDATE scma_win_display SET uploading=0 WHERE lot=?',q['lot'])
+            raise Stop('quota')
+        res.raise_for_status()
+        record=res.json().get('image') or {}
+        require(canonical_id(record.get('product_id',q['pid']))==q['pid'],'image_readback')
+        receipt=canonical_id(record.get('id'))
+        if receipt:
+            with db.tx() as tx:tx.do('UPDATE scma_win_display SET image_id=? WHERE lot=?',receipt,q['lot'])
+        photo=read_photo()
+    require(photo,'image_pending')
+    if receipt:
+        require(receipt==canonical_id(photo['id']),'image_id')
+    else:
+        require(urlsplit(photo['src']).path.split('/')[-1].lower().startswith(filename[:-4]),'image_id')
+    with db.tx() as tx:
+        tx.do("""UPDATE scma_win_display SET image_id=?,uploading=0,synced=?,retry_at=0,issue=NULL
+              WHERE lot=?""",canonical_id(photo['id']),db.now(),q['lot'])
 
 
 def _checkout(q):
@@ -156,6 +263,7 @@ def prepare(engine,cid,data):
         try:
             with api.client() as c:
                 if reuse:
+                    _ensure_display(db,api,c,q)
                     require(not _find(api,c,q,db) and _item(api,c,q)==(True,1) and db.now()<q['until_ts'],'pending')
                     return _checkout(q)
                 if q['pid']:
@@ -164,8 +272,12 @@ def prepare(engine,cid,data):
                         with db.tx() as tx:tx.do("UPDATE scma_winpay SET state='hidden',checked=0 WHERE lot=?",lot)
                         raise Stop('pending')
                 else:q=_create(db,api,c,q)
+                _ensure_display(db,api,c,q)
                 require(_item(api,c,q)==(False,0),'review')
                 require(db.now()<q['until_ts'],'closed')
+                with db.tx() as tx:
+                    scm_nonpayment.check_source(tx,lot)
+                    tx.do('UPDATE scma_win_display SET unleased=0 WHERE lot=?',lot)
                 _stock(c,q,1)
                 require(_item(api,c,q)==(False,1),'review')
                 _put(c,q,published_on=datetime.now(timezone.utc).isoformat(timespec='seconds'))
@@ -385,9 +497,10 @@ def sweep(engine):
         # Continue looking for delayed bank notifications after the deadline.
         # This reconciliation period does not extend the accepted paid_at time.
         due=tx.rows("""SELECT p.lot FROM scma_winpay p JOIN scma_sale s ON p.lot=s.lot
+             LEFT JOIN scma_win_display d ON d.lot=p.lot
              WHERE (p.cleanup=1 AND (p.state<>'ready' OR p.until_ts<=?))
                 OR p.state='preparing'
-                OR (p.variant IS NOT NULL AND p.state<>'paid' AND s.deadline+86400>?
+                OR (p.variant IS NOT NULL AND COALESCE(d.unleased,0)=0 AND p.state<>'paid' AND s.deadline+86400>?
                     AND p.checked<=? - CASE WHEN p.state IN ('ready','pending') THEN 10
                             WHEN p.state='review' THEN 120 ELSE 90 END)
              ORDER BY cleanup DESC,p.checked LIMIT 20""",now,now,now)
@@ -403,3 +516,113 @@ def worker(engine):
         try:sweep(engine)
         except Exception:engine.info['winner_cart']='retry'
         time.sleep(4)
+
+
+def _stage(engine,lot):
+    """Bind a private, unpublished product to a win. Never place an order.
+
+    The same per-lot lock serialises background jobs, winner checkouts and
+    reconciliation. The durable sale is already in the buyer's cart at close.
+    """
+    db,api=engine.db,engine.provider
+    with _lock(lot):
+        with db.tx() as tx:
+            t=db.now()
+            row=tx.one("""SELECT s.* FROM scma_sale s JOIN scma_item i ON i.id=s.lot
+                       WHERE s.lot=? AND s.status='won' AND s.leader IS NOT NULL
+                       AND s.bids>0 AND s.price>0 AND s.stop<=? AND s.deadline>?
+                       AND i.phase='listed' AND i.photos<>'[]'""",lot,t,t)
+            if not row or not db.live:return 'skip'
+            require(canonical_id(row['leader']),'review')
+            scm_nonpayment.check_source(tx,lot)
+            tx.do('INSERT OR IGNORE INTO scma_win_display(lot) VALUES(?)',lot)
+            if tx.one('SELECT synced FROM scma_win_display WHERE lot=?',lot)['synced']:return 'skip'
+            q=_row(tx,lot)
+            create=not q
+            if q:
+                require(q['cid']==row['leader'] and q['pid'] and q['variant'] and q['state'] in
+                        ('hidden','ready','pending') and (not q['cleanup'] or q['state']=='ready'),'review')
+            else:
+                # This row and its single-use random SKU are committed before
+                # the API call, so a restart cannot create duplicate products.
+                tx.do("""INSERT INTO scma_winpay(lot,cid,sku,started,until_ts,state)
+                       VALUES(?,?,?,?,0,'preparing')""",lot,row['leader'],'SCM-WIN-'+secrets.token_hex(12).upper(),t)
+                tx.do('UPDATE scma_win_display SET unleased=1 WHERE lot=?',lot)
+                q=_row(tx,lot)
+        try:
+            with api.client() as c:
+                if create:
+                    q=_create(db,api,c,q)
+                    # Verify stock zero and unpublished status before making the
+                    # item eligible for the customer's explicit checkout.
+                    _hide(db,api,c,q)
+                _ensure_display(db,api,c,q)
+            return 'created' if create else 'upgraded'
+        except Exception:
+            if create:
+                with db.tx() as tx:
+                    tx.do("""UPDATE scma_winpay SET state=CASE WHEN pid IS NULL THEN 'review'
+                            ELSE 'hidden' END WHERE lot=? AND state='preparing'""",lot)
+            raise
+
+
+def sync_catalog(engine):
+    db=engine.db
+    if (not db or not db.live or not db.bid_mode or norm(engine.provider.gateway)!=norm(GATEWAY)
+            or engine.info.get('audit')!='balanced' or engine.info.get('backup')!='verified'):
+        engine.info['winner_products']=dict(state='paused')
+        return
+    # Process one product per pass, oldest deadline first. No public IDs,
+    # customer details, prices, filenames or payment references in health data.
+    with db.tx() as tx:
+        now=db.now()
+        entries=tx.rows("""SELECT s.lot,s.leader,p.state,p.pid,p.cid,d.synced,d.retry_at,d.issue
+                 FROM scma_sale s LEFT JOIN scma_winpay p ON p.lot=s.lot
+                 LEFT JOIN scma_win_display d ON s.lot=d.lot
+                 WHERE s.status='won' AND s.deadline>? AND s.stop<=? AND s.bids>0
+                 ORDER BY s.deadline,s.lot""",now,now)
+        review=ready=0
+        todo=[]
+        for e in entries:
+            if (e['state']=='review' or (e['cid'] and e['cid']!=e['leader']) or
+                    scm_nonpayment.conflict(tx,e['lot'])):
+                review+=1
+            elif e['synced'] and e['pid']:
+                ready+=1
+            elif (e['retry_at'] or 0)<=now and e['state']!='preparing':
+                todo.append(e['lot'])
+        previous=engine.info.get('winner_products',{})
+        report=dict(eligible=len(entries),ready=ready,review=review,checkedAt=now,
+                    created=previous.get('created',0),upgraded=previous.get('upgraded',0))
+        issue=next((e['issue'] for e in entries if e['issue'] and not e['synced']),None)
+        if issue:report['issue']=issue
+    if todo:
+        lot=todo[0]
+        try:
+            outcome=_stage(engine,lot)
+            if outcome!='skip':
+                report[outcome]+=1
+                report['ready']+=1
+        except Exception as ex:
+            if isinstance(ex,httpx.HTTPStatusError):reason='http_'+str(ex.response.status_code)
+            elif isinstance(ex,Stop):reason=ex.reason
+            else:reason=type(ex).__name__
+            with db.tx() as tx:
+                tx.do('UPDATE scma_win_display SET retry_at=?,issue=? WHERE lot=?',db.now()+90,reason,lot)
+            report['issue']=reason
+    report['remaining']=report['eligible']-report['ready']-review
+    report['state']='syncing' if report['remaining'] else 'review' if review else 'ready'
+    engine.info['winner_products']=report
+
+
+def catalog_worker(engine):
+    # Startup verifies the live Sapo theme and store. Do not compete for its
+    # read quota during that one-off burst. Cart visibility and manual checkout
+    # do not depend on the background pass or on this startup grace period.
+    engine.info['winner_products']=dict(state='starting')
+    time.sleep(54)
+    while engine.db:
+        try:sync_catalog(engine)
+        except Exception as ex:
+            engine.info['winner_products']=dict(state='retry',reason=type(ex).__name__)
+        time.sleep(5)

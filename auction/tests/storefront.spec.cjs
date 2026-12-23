@@ -25,8 +25,9 @@ function template(kind,shop){
  const src=read('collection.bwt');
  const heading={single:'<span data-sc-en="Trading Cards">Thẻ lẻ</span>',box:'Box &amp; Pack',supplies:'<span data-sc-en="Supplies">Phụ kiện</span>'}[kind];
  const shell=src.slice(src.indexOf('<section class="s-ui s-wrap'),src.indexOf('{% paginate'))
+  .replace(/{% if sc_kind == 'box' or sc_kind == 'single' %}([\s\S]*?){% endif %}/g,kind==='supplies'?'':'$1')
   .replace(/<h1 class="s-title">.*?<\/h1>/,'<h1 class="s-title">'+heading+'</h1>')
-  .replace(/{% if sc_kind == '' %}.*?{% else %}/s,'').replace(/{%.*?%}/g,'').replace('{{ sc_kind }}',kind);
+  .replace(/{% if sc_kind == '' %}.*?{% else %}/s,'').replace(/{%.*?%}/g,'').replaceAll('{{ sc_kind }}',kind);
  return shell+(shop?'<div class="sc-shop"><article class="s-tile">Retail item</article></div>':'')+'</section>'
 }
 async function open(t,{kind='home',width=1366,en=false,shop=false,lots=sample,status=200,clock=false}={}){
@@ -44,6 +45,11 @@ async function open(t,{kind='home',width=1366,en=false,shop=false,lots=sample,st
   if(r.url()===feed&&r.method()==='GET'){
    requests.push(r.url());
    return route.fulfill({headers:{'access-control-allow-origin':origin},status:response.status,json:{now:response.now,lots:response.lots}})
+  }
+  if(r.url().startsWith(service+'show/')){
+   const name=r.url().slice((service+'show/').length);
+   assert.match(name,/^cardshow58-(?:single|box)-(?:360|720)\.webp$/);
+   return route.fulfill({contentType:'image/webp',body:fs.readFileSync(path.join(__dirname,'../../storefront',name))})
   }
   if(r.resourceType()==='image')return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="120" height="160"/>'});
   errors.push(r.method()+' '+r.url());return route.abort()
@@ -179,4 +185,28 @@ test('failed feed retains a localized fallback link and never displays the error
  assert.equal(await link.getAttribute('href'),'/dau-gia?lang=en');
  assert.equal(await tiles.count(),0);
  assert.equal(await page.locator('#sc-count').innerText(),'')
+});
+test('real SCM Cardshow shelves use compact responsive covers and keep retail and live auctions accessible',async t=>{
+ for(const kind of ['home','single','box','supplies']){
+  const {page,tiles}=await open(t,{kind,shop:true,width:320,en:true});
+  await tiles.first().waitFor();
+  const photos=page.locator('.sc-cover img,.sc-box img,.sc-single img');
+  assert.equal(await photos.count(),kind==='home'?2:kind==='supplies'?0:1);
+  if(kind==='supplies')continue;
+  assert.ok(await photos.evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth>0&&img.currentSrc.endsWith('-360.webp'))));
+  for(const width of [320,390,560,620,768,1366,1920]){
+   await page.setViewportSize({width,height:900});
+   const m=await page.evaluate(()=>{
+    const banner=document.querySelector('.sc-cover,.sc-showcase');
+    return {height:banner.offsetHeight,overflow:document.documentElement.scrollWidth-innerWidth,
+     clipped:[...banner.querySelectorAll('h1,.sc-switch')].some(n=>n.clientWidth<n.scrollWidth-1),
+     top:document.querySelector('.sc-tile').getBoundingClientRect().top}
+   });
+   assert.ok(m.overflow<=0&&!m.clipped,JSON.stringify({kind,width,m}));
+   if(kind!=='home'){
+    assert.ok(m.height<=146&&m.top<=275,JSON.stringify({kind,width,m}));
+    assert.ok(await page.locator('.sc-shop .s-tile').isVisible())
+   }
+  }
+ }
 });

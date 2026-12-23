@@ -97,3 +97,33 @@ class StorefrontTest(TestCase):
         self.assertEqual(self.live,self.new)
         self.assertEqual(self.deploy()['updated'],0)
         self.assertEqual(len(self.writes),1)
+
+    def test_cardshow_migration_pins_both_live_assets_and_nothing_else(self):
+        previous={app.CAT:'verified collection',app.INDEX:'verified home'}
+        pins={k:app.digest(v) for k,v in previous.items()}
+        self.live.update(self.new)
+        self.live.update(previous)
+        self.cfg.pop('retire')
+        self.cfg.update(scope='cardshow58',previous=pins)
+        with patch.object(app,'CARD_SHOW_FROM',pins):
+            self.assertEqual(self.deploy()['updated'],2)
+            self.assertEqual(self.live,self.new)
+            self.assertTrue(self.item['published_on'])
+            self.assertEqual(self.deploy()['updated'],0)
+            self.assertEqual(len(self.writes),2)
+            for key in self.live:
+                self.live[key]+='other edit'
+                self.assertEqual(self.deploy()['reason'],'theme_conflict')
+                self.live[key]=self.new[key]
+            self.assertEqual(len(self.writes),2)
+
+    def test_cardshow_manifest_never_migrates_base_sapo(self):
+        self.cfg.pop('retire')
+        self.cfg.update(scope='cardshow58',previous=app.CARD_SHOW_FROM)
+        for key in (app.CAT,app.INDEX):
+            base=self.live[key]
+            self.live.update(self.new)
+            self.live[key]=base
+            self.assertEqual(self.deploy()['reason'],'theme_conflict')
+            self.assertEqual(self.writes,[])
+            self.live,_=app.templates()

@@ -212,7 +212,7 @@ test('a lot opens from the photo, title and card without interfering with action
   assert.deepEqual(await box.locator('.sl-facts strong').allTextContents(),['1 box','10 pack','6 thẻ','60 thẻ']);
   assert.equal(await box.locator('.sl-description img').count(),0);
   assert.ok(await box.getByText(/Có thể gặp thẻ/).isVisible());
-  assert.ok(await box.getByText('Đăng nhập để đặt giá').isVisible())
+  assert.match(await box.getByRole('link',{name:'Đấu giá',exact:true}).getAttribute('href'),/^\/account\/login/);
  };
  await box.locator('a.sl-photo').click();await check();
  for(const width of [320,360,430,560,768,980,1280]){

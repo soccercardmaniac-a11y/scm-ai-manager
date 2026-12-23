@@ -1,4 +1,3 @@
-{% comment %}SCM customer portal. The store renders the short-lived proof. Keep it out of URLs and browser storage.{% endcomment %}
 <section id="scm-live" data-version="__PORTAL_VERSION__" aria-labelledby="sl-title">
 <style>/*SCM_PORTAL_CSS*/</style>
 {% assign scm_page = current_page | plus: 0 %}
@@ -36,11 +35,11 @@
 <section class="sl-panel sl-rules">
 <h2>Cách tham gia</h2>
 <ol>
-<li><strong>Hoàn tất thông tin liên hệ</strong><p>Dù đăng nhập bằng cách nào, bạn cần có email và số điện thoại liên hệ. Không cần đặt cọc.</p></li>
-<li><strong>Đặt giá tối đa</strong><p>SCM thay bạn tăng giá vừa đủ để dẫn đầu, trong giới hạn bạn chọn. Nếu hai mức tối đa bằng nhau, người đặt trước dẫn đầu.</p>
+<li><strong>Cập nhật thông tin</strong><p>Dù đăng nhập bằng cách nào, bạn cần có email và số điện thoại. Không cần đặt cọc.</p></li>
+<li><strong>Đặt giá tối đa</strong><p>Chọn mức bạn sẵn sàng trả. SCM chỉ tăng giá vừa đủ để dẫn đầu. Nếu hai mức tối đa bằng nhau, người đặt trước thắng.</p>
 <button id="sl-steps" class="sl-link" type="button">Xem bảng bước giá <span aria-hidden="true">↗</span></button></li>
-<li><strong>Đặt giá có trách nhiệm</strong><p>Chỉ đặt mức bạn sẵn sàng thanh toán. Khi thắng, bạn có 12 giờ từ lúc chốt phiên để thanh toán trong Giỏ thắng đấu giá.</p><p>Nếu bạn thắng nhưng không thanh toán đúng hạn, SCM sẽ <b>khóa vĩnh viễn quyền đấu giá</b> của tài khoản sau khi đối soát giao dịch.</p></li>
-<li><strong>Giao ngay hoặc Keep Stack</strong><p>Chọn Keep Stack khi thanh toán để SCM giữ hàng miễn phí dài hạn tại cửa hàng. Bạn có thể gom nhiều món rồi nhận sau.</p></li>
+<li><strong>Thanh toán trong 12 giờ từ lúc chốt</strong><p>SCM tự thêm món bạn thắng vào <a href="/cart#scm-wins">Giỏ thắng đấu giá</a> kèm ảnh, tên và giờ chốt. Bạn không thể xóa món đã thắng. Hãy thanh toán từng phiên trước khi đồng hồ đếm ngược về 0.</p><p>Nếu bạn không thanh toán đúng hạn, SCM sẽ <b>khóa vĩnh viễn quyền đấu giá</b> sau khi đối soát.</p></li>
+<li><strong>Giao ngay hoặc Keep Stack</strong><p>Chọn Keep Stack ở bước giao hàng để SCM giữ thẻ miễn phí, không giới hạn thời gian. Khi muốn nhận, bạn có thể yêu cầu gửi chung các thẻ cùng kho.</p><div class="sl-state">Gom thẻ, gửi một lần. Không phải trả phí ship cho từng thẻ.</div></li>
 </ol>
 </section>
 <section class="sl-panel" id="sl-legacy" hidden></section>

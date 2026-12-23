@@ -22,6 +22,12 @@ HEAD = 'snippets/scm26-head.bwt'
 FOOT = 'snippets/scm26-foot.bwt'
 TILE = 'snippets/scm26-tile.bwt'
 SEARCH = 'templates/search.bwt'
+# Read back from the last live storefront release. The Cardshow job cannot
+# re-install base theme files, touch the catalog or overwrite later shop edits.
+CARD_SHOW_FROM = {
+    CAT: '7299a18118baf70c10b77f6c5b8a43542044963da894758360ade1826f3a8800',
+    INDEX: 'c46ff37d8d0e096d1dc00a738e2ce8cb1e3324df622a3fc79aa70444f434d339',
+}
 RETAIL = "{% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}"
 
 PRE = """{% assign sc_pre = false %}{% for sc_p in collections['pre-order'].products limit:50 %}{% unless sc_p.id == 100249666 %}{% assign sc_pre = true %}{% endunless %}{% endfor %}"""
@@ -121,7 +127,10 @@ def apply(client,api,asset,read_daka,report):
         report['state']='expired'
         return
     bases, targets = templates()
-    check(request['targets']=={k:digest(v) for k,v in targets.items()} and request['retire']==PID, 'artifact')
+    cardshow = request.get('scope')=='cardshow58'
+    check(request['targets']=={k:digest(v) for k,v in targets.items()}, 'artifact')
+    check((cardshow and request.get('previous')==CARD_SHOW_FROM and 'retire' not in request)
+          or ('scope' not in request and request.get('retire')==PID), 'artifact')
     def active():
         check(in_window(),'window')
         mains=[x['id'] for x in api(client,'GET','themes.json')['themes'] if x['role']=='main']
@@ -138,23 +147,26 @@ def apply(client,api,asset,read_daka,report):
               p['variants'][0]['sku']==SKU and Decimal(str(p['variants'][0]['price']))==199000,'product')
         return p
     active()
-    p=product()
+    if not cardshow:
+        p=product()
     prior={}
     for k,v in targets.items():
         report['asset']=k
         original=read(k)
         if digest(original)==digest(v):continue
-        check(digest(original)==digest(bases[k]),'theme_conflict')
+        expected=CARD_SHOW_FROM.get(k) if cardshow else digest(bases[k])
+        check(digest(original)==expected,'theme_conflict')
         prior[k]=original
     # Retire only the web publication. Never change variants, stock, orders, or fulfillment.
-    if p.get('published_on'):
-        p=product()
-        active()
+    if not cardshow:
         if p.get('published_on'):
-            r=client.put(ADMIN+f'products/{PID}.json',json={'product':dict(id=PID,published_on=None)})
-            check(r.status_code in (200,201),'unpublish')
-    check(not product().get('published_on'),'still_published')
-    report['retired']=PID
+            p=product()
+            active()
+            if p.get('published_on'):
+                r=client.put(ADMIN+f'products/{PID}.json',json={'product':dict(id=PID,published_on=None)})
+                check(r.status_code in (200,201),'unpublish')
+        check(not product().get('published_on'),'still_published')
+        report['retired']=PID
     changed=[]
     try:
         for k,before in prior.items():
