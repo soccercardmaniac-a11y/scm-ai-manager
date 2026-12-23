@@ -16,7 +16,7 @@ const msg={
  email_invalid:'Nhập địa chỉ email hợp lệ, ví dụ ban@example.com.',
  email_unavailable:'SCM chưa kiểm tra được email của bạn. Vui lòng thử lại.',
  phone_required:'Hãy bổ sung số điện thoại trước khi đặt giá.',
- sms_unavailable:'Chưa kết nối được dịch vụ xác minh SMS. Hãy thử lại sau.',
+ sms_unavailable:'Chưa gửi được mã. Vui lòng thử lại sau.',
  phone_invalid:'Nhập số di động Việt Nam bắt đầu bằng 0 hoặc +84.',
  phone_expired:'Yêu cầu đã hết hạn. Hãy gửi yêu cầu xác minh mới.',
  phone_attempts:'Bạn đã nhập sai quá nhiều lần. Hãy yêu cầu mã mới.',
@@ -24,7 +24,7 @@ const msg={
  phone_code:'Mã chưa đúng. Hãy nhập lại 6 số bạn đã nhận.',
  phone_wait:'Chưa thể gửi mã mới. Hãy đợi một chút rồi kiểm tra trạng thái.',
  session:'Phiên đăng nhập đã hết. Vui lòng tải lại trang.',
- account:'Chưa xác minh được tài khoản Sapo.',
+ account:'Vui lòng đăng nhập lại để tiếp tục.',
  offline:'SCM đang tạm dừng nhận giá.',
  slow:'Bạn thao tác quá nhanh. Hãy đợi một phút.',
  funds:'Số dư khả dụng không đủ.',
@@ -35,7 +35,7 @@ const msg={
  pending:'Bạn đã có một yêu cầu chờ xử lý.',
  duplicate:'Yêu cầu đã được xử lý. Hãy cập nhật để xem kết quả.',
  retry:'Hãy kiểm tra kết quả trước khi thử lại.',
- service:'Chưa kết nối được với SCM. Bấm Cập nhật để thử lại.'
+ service:'Vui lòng thử lại sau ít phút.'
 };
 let state=null,busy=false,proof=null,last=0,reading=false,operation=null,refreshing=null;
 const account=pick('proof')?.content.textContent.trim().split('.')[0];
@@ -208,7 +208,7 @@ const payable=i=>sale(i)&&!i.paused&&i.winner&&i.status==='won'&&i.deadline>cloc
 const owned=i=>sale(i)&&i.winner;
 const watch=i=>sale(i)&&(i.myMax||i.winner);
 const opened=i=>active(i)&&i.proxy&&i.deposit===0&&!i.readOnly&&i.next>=1&&i.next<=cap;
-const allowed=i=>logged&&state?.verified&&state.live&&!state.manager&&!i.ownListing&&!state.auctionBanned&&!needsProfile()&&opened(i);
+const allowed=i=>!stale()&&logged&&state?.verified&&state.live&&!state.manager&&!i.ownListing&&!state.auctionBanned&&!needsProfile()&&opened(i);
 const timeValue=n=>String(n).padStart(2,'0');
 function timeLeft(t){
  const s=Math.max(0,t-clock()),d=Math.floor(s/86400);
@@ -221,7 +221,8 @@ function timer(t){
 function countdown(text,t){
  const el=make('div',text+' ','sl-count');el.append(timer(t));return el
 }
-let filter='all',renderKey='',readSequence=0,lastReload=0,editing=null;
+let filter='all',renderKey='',readSequence=0,lastReload=0,editing=null,misses=0;
+const stale=()=>misses>1;
 function tick(){
  let expired=false;
  for(const el of root.querySelectorAll('time[data-until]')){
@@ -239,7 +240,7 @@ function tick(){
  if(expired&&state){render();syncPhone();if(!busy&&!reading)reload()}
 }
 function clearPersonal(){
- state=null;proof=null;last=0;renderKey='';readSequence++;
+ state=null;proof=null;last=0;misses=0;message('');renderKey='';readSequence++;
  phoneScreen='';phoneSignature='';phoneBlocked=false;
  for(const id of ['manager','badge','legacy','wins','phone'])pick(id).hidden=true;
  for(const id of ['badge','legacy','wins','lots','alerts','body','phone'])pick(id).replaceChildren();
@@ -291,8 +292,8 @@ function phonePanel(){
   panel.hidden=false;panel.append(make('h2','Thông tin liên hệ đấu giá'),p('Cần có email và số điện thoại trước khi đặt giá.'),login('Đăng nhập để cập nhật'));return
  }
  if(state.auctionBanned){panel.classList.remove('sl-verified');panel.hidden=false;panel.append(p(bannedText));return}
- if(!stage)return;
- panel.hidden=false;panel.classList.toggle('sl-verified',stage==='complete');
+ if(!stage||stage==='complete')return;
+ panel.hidden=false;
  const copy=make('div'),mask=maskedPhone();
  if(stage==='unavailable'){
   copy.append(make('h2','Kiểm tra thông tin liên hệ'),p(needsEmail()?msg.email_unavailable:msg.service));
@@ -301,10 +302,6 @@ function phonePanel(){
  if(stage==='email'){
   copy.append(make('h2','Bổ sung email liên hệ'),p(needsPhone()?'Cập nhật email và số điện thoại trước khi đặt giá.':'Đã có số điện thoại '+mask+'. Thêm email để đặt giá.'));
   panel.append(copy,button('Thêm email',()=>openPhone()));return
- }
- if(stage==='complete'){
-  copy.append(make('h2','Đã đủ thông tin liên hệ'),p(emailLabel()+' · Số điện thoại '+mask+(state.phone.verified?' đã xác minh.':'')));
-  panel.append(copy);return
  }
  if(stage==='contact'){
   copy.append(make('h2','Bổ sung số điện thoại'),p(emailLabel()+'. Thêm số di động để SCM liên hệ khi bạn thắng.'));
@@ -518,9 +515,9 @@ function actions(i,box){
  if(i.winner){if(filter==='wins'&&logged&&state.verified)winnerInfo(i,box);return}
  if(i.status==='upcoming'){box.append(p('Bắt đầu lúc '+when(i.start)));return}
  if(i.ownListing){box.append(p('Phiên của bạn · Kho Supplies'));return}
- if(!active(i)||state.manager||state.auctionBanned)return;
+ if(!active(i)||state.manager||state.auctionBanned||stale())return;
  if(!state.live||!opened(i)){box.append(p(i.next>cap?'Đã đạt mức giới hạn.':'Tạm dừng nhận giá.'));return}
- // The leader's private minimum is their ceiling plus one. Only show it in the bid dialog.
+ 
  if(!i.leading)box.append(pair('Đặt từ',vnd(i.next)));
  if(!logged){box.append(login('Đăng nhập để đặt giá'));return}
  if(needsProfile()){
@@ -635,7 +632,7 @@ function productInfo(i){
  return block
 }
 function bidPosition(i){
- if(!logged||!state.verified||state.manager||!sale(i)||i.paused)return;
+ if(!logged||!state.verified||state.manager||!sale(i)||i.paused||stale()&&active(i))return;
  const live=active(i);
  if(!live&&!['won','paid','expired'].includes(i.status))return;
  const win=live?i.leading:i.winner;
@@ -648,9 +645,9 @@ function lot(i){
  const path=!direct&&validCode(i.shareCode)?sharePath(i.shareCode):'';
  if(i.image||i.photos?.length)article.append(galleryFor(i,path));else article.classList.add('sl-no-pic');
  const info=make('div',undefined,'sl-details'),head=make('div',undefined,'sl-head sl-status');
- const status=i.paused?'Tạm dừng':i.practice?'Phiên thử • Không bán':!sale(i)?'Xem trước':active(i)?'Đang mở':i.status==='upcoming'?(i.start>clock()?'Sắp mở':'Đang cập nhật'):i.status==='empty'?'Không có lượt đặt':i.status==='open'?'Đang chốt':'Đã kết thúc';
+ const status=stale()&&active(i)?'Đang cập nhật':i.paused?'Tạm dừng':i.practice?'Phiên thử • Không bán':!sale(i)?'Xem trước':active(i)?'Đang mở':i.status==='upcoming'?(i.start>clock()?'Sắp mở':'Đang cập nhật'):i.status==='empty'?'Không có lượt đặt':i.status==='open'?'Đang chốt':'Đã kết thúc';
  const flags=make('div',undefined,'sl-flags'),position=bidPosition(i);
- flags.append(make('span',status,active(i)?'sl-live':'sl-muted'));
+ flags.append(make('span',status,active(i)&&!stale()?'sl-live':'sl-muted'));
  if(position)flags.append(position);
  head.append(flags);
  if(i.status==='upcoming'&&i.start>clock())head.append(countdown('Mở sau',i.start));
@@ -676,16 +673,21 @@ function lot(i){
   }else more.append(desc)
  }
  const price=make('div',undefined,'sl-price');
- price.append(p(!i.bids?'Giá khởi điểm':i.status==='open'?'Giá hiện tại':'Giá chốt'),make('strong',vnd(i.price??i.opening)));
+ price.append(p(stale()&&active(i)?'Giá gần nhất':!i.bids?'Giá khởi điểm':i.status==='open'?'Giá hiện tại':'Giá chốt'),make('strong',vnd(i.price??i.opening)));
  const stats=make('div',undefined,'sl-stats');
  if(i.category&&kindsOf(i)!=='other')stats.append(make('span',kinds[i.category]));
  if(i.bids)stats.append(button(i.bids+' lượt đặt',()=>recent(i),'sl-link'));
  else stats.append(make('span','Chưa có lượt đặt'));
  if(i.participants)stats.append(make('span',i.participants+' người'));
  if(validCode(i.shareCode))stats.append(shareButton(i));
- info.append(price,stats);
+ info.append(price);
+ if(position&&active(i)&&Number.isSafeInteger(i.myMax)&&i.myMax>0){
+  const own=pair('Giá tối đa của bạn',vnd(i.myMax));
+  own.classList.add('sl-cap');info.append(own)
+ }
+ info.append(stats);
  if(i.end)more.append(pair('Kết thúc',when(i.end)));
- if(active(i))more.append(pair('Bước giá hiện tại',vnd(i.step||stepFor(i.price))));
+ if(active(i)&&!stale())more.append(pair('Bước giá hiện tại',vnd(i.step||stepFor(i.price))));
  if(grid&&more.children.length>1)info.append(more);
  actions(i,info);
  if(direct&&desc)info.append(desc);
@@ -748,13 +750,15 @@ function catalogue(all,q){
 function render(){
  const all=state.lots||[];
  const q=fold(query.value.trim());
- const key=JSON.stringify([all,state.manager,state.partner,state.live,state.auctionBanned,state.wallet,phoneKey(),filter,grid,order.value,kind.value,q,low,high,all.map(i=>[active(i),!!payable(i),i.start>clock(),i.end>clock()])]);
+ const key=JSON.stringify([stale(),all,state.manager,state.partner,state.live,state.auctionBanned,state.wallet,phoneKey(),filter,grid,order.value,kind.value,q,low,high,all.map(i=>[active(i),!!payable(i),i.start>clock(),i.end>clock()])]);
  if(key===renderKey)return;
  renderKey=key;
  const staff=pick('manager');
  staff.hidden=!(state.manager||state.partner);
- staff.href=state.partner?partnerPath:deskPath;
- staff.textContent=state.partner?'Kho Supplies':'Quản lý phiên';
+ if(!staff.hidden){
+  staff.href=state.partner?partnerPath:deskPath;
+  staff.textContent=state.partner?'Kho Supplies':'Quản lý phiên'
+ }
  if(!direct){renderWins(all);legacy()}
  phonePanel();
  const list=direct?all.filter(i=>i.shareCode===target):catalogue(all,q);
@@ -826,7 +830,7 @@ function bid(i,seed=i.next){
 function paint(data){
  if(!Array.isArray(data.lots)||!Number.isFinite(data.now))throw Error('service');
  offset=data.now*1000-Date.now();
- state=data;
+ state=data;misses=0;
  if(phoneOK())phoneBlocked=false;
  render();tick();syncPhone();
  if(verifyStart&&!state.auctionBanned&&phoneStage()&&!modal.open){
@@ -840,12 +844,12 @@ function message(text,good=false){
 }
 function problem(e){
  const text=Object.hasOwn(msg,e.message)?msg[e.message]:msg.service;
- if(e.message==='session'){clearPersonal();message('')}
+ if(e.message==='session')clearPersonal();
  if(modal.open)pick('error').textContent=text;
- else message(text);
- if(!state){
+ else if(state)message(text);
+ else{
   const retry=make('div',undefined,'sl-panel sl-empty');
-  retry.append(make('h2','Chưa tải được phiên đấu giá'),p(text),button('Thử lại',()=>e.message==='session'?location.reload():reload(true),'sl-link'));lots.replaceChildren(retry)
+  retry.append(p(e.message==='session'?text:'Đang cập nhật các phiên đấu giá…'),button('Thử lại',()=>e.message==='session'?location.reload():reload(true),'sl-link'));lots.replaceChildren(retry)
  }
 }
 async function submit(op,data){
@@ -910,7 +914,15 @@ async function reload(force=false){
    if(out){message('Bạn đã bị vượt giá ở phiên '+labelOf(out)+'.');bidToast=true}
    else if(notice.classList.contains('sl-positive')&&!data.lots.some(i=>active(i)&&i.leading))message('')
   }
- }catch(e){if(seq===readSequence)problem(e)}
+ }catch(e){
+  if(seq!==readSequence)return;
+  if(e.message==='session'){problem(e);return}
+  misses++;
+  if(misses===2){
+   if(bidToast)message('');
+   if(state)render();else problem(e)
+  }
+ }
  finally{reading=false;pick('refresh').removeAttribute('aria-busy')}
 }
 root.querySelector('[data-sl="close"]').onclick=()=>{if(!busy)modal.close()};
@@ -925,7 +937,7 @@ lang.onchange=()=>{
  if(lang.value==='en')u.searchParams.set('lang','en');else u.searchParams.delete('lang');
  location.assign(u)
 };
-if(en)import('https://scm-ai-manager.onrender.com/scm/auction/english.js?v=1').then(m=>{
+if(en)import('https://scm-ai-manager.onrender.com/scm/auction/english.js?v=2').then(m=>{
  tr=m.translate;m.start(root)
 }).catch(()=>{lang.value='vi';message('English is unavailable. Please refresh to try again.')});
 if(!logged&&(verifyVisit||direct||en))root.querySelector('[data-scm-account="guest"]').href=loginPath;
@@ -936,7 +948,7 @@ document.addEventListener('visibilitychange',()=>{if(!document.hidden){tick();re
 setInterval(()=>{
  if(document.hidden)return;
  tick();
- const period=phonePolling()?5000:state?.lots.some(i=>i.status==='open')?3000:12000;
+ const period=misses?(misses<4?2000:5000):phonePolling()?5000:state?.lots.some(i=>i.status==='open')?3000:12000;
  if(Date.now()-lastReload>=period)reload()
 },1000);
 reload()

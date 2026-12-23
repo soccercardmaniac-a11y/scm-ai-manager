@@ -200,6 +200,9 @@ def install(mcp,key,secret,info,engine):
                     require(tx.one("""SELECT 1 FROM scma_intent WHERE code=? AND cid=?
                            AND (oid IS NOT NULL OR lot=?)""",data['code'],cid,PRIVATE),'offline')
             result=engine.handle(cid,data)
+            # Store order IDs belong to the private fulfilment and owner APIs only.
+            for lot in result.get('lots',[]):
+                lot.pop('orderId',None)
             result['manager']=manager
             if email is not None:
                 result['email']=email

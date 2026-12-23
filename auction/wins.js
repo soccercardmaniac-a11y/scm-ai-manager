@@ -24,7 +24,7 @@ const owned=i=>i?.sale===true&&i.winner===true;
 const amount=i=>i.due??i.price;
 const messages={
  session:'Phiên đăng nhập đã thay đổi. Hãy tải lại trang để xác minh tài khoản.',
- service:'Chưa tải được giỏ thắng đấu giá. Bạn có thể kiểm tra lại sau.',
+ service:'Giỏ thắng đấu giá đang cập nhật.',
  changed:'Giỏ hàng đã thay đổi. Hãy kiểm tra lại từng món trước khi thanh toán.',
  discount:'Hãy gỡ mã giảm giá hoặc ưu đãi trong giỏ trước khi thanh toán món đấu giá.',
  separate:'Trong giỏ có món thắng khác hoặc khoản cọc cũ. Hãy kiểm tra giỏ và thanh toán từng phiên riêng.',
@@ -32,7 +32,7 @@ const messages={
  review:'SCM đang đối soát giao dịch. Nếu đã chuyển khoản, đừng chuyển lại.',
  retry:'Chưa xác nhận được lần thêm trước. Hãy tải lại trang và kiểm tra giỏ trước khi tiếp tục.',
  expired:'Đã hết hạn thanh toán. Nếu đã chuyển tiền, hãy liên hệ SCM để đối soát.',
- checkout:'Chưa xác minh được món thắng với Sapo. Hãy kiểm tra lại giỏ. Nếu đã chuyển tiền, đừng chuyển lại.',
+ checkout:'Chưa xác nhận được món thắng. Hãy kiểm tra lại giỏ. Nếu đã chuyển tiền, đừng chuyển lại.',
  offline:'Tạm thời chưa thể thanh toán. Hãy thử cập nhật sau.'
 };
 let offset=0,version='',controller=null,paying=false,moving=false;
@@ -97,9 +97,8 @@ function card(i){
  info.append(text('h3',i.title),text('strong',vnd(amount(i)),'sw-price'));
  const state=i.checkoutStatus;
  if(i.partnerSupply)info.append(text('p','Kho Supplies · Giao riêng nếu mua cùng hàng kho SCM.'));
- if(i.orderId)info.append(text('p','Mã đơn Sapo · '+i.orderId));
  if(state==='review'||state==='pending'){
-  status.append(text('strong',state==='review'?'SCM đang đối soát':'Chờ Sapo xác nhận','sw-check'));
+  status.append(text('strong',state==='review'?'SCM đang đối soát':'Chờ xác nhận thanh toán','sw-check'));
   info.append(text('p','Nếu đã chuyển khoản, đừng chuyển lại.'))
  }else if(i.status==='paid'||state==='paid'||i.paid){
   status.append(text('strong','Đã thanh toán','sw-paid'));
@@ -135,7 +134,7 @@ function render(view){
  const active=wins.filter(i=>i.status==='won').sort((a,b)=>a.deadline-b.deadline);
  const past=wins.filter(i=>i.status!=='won').sort((a,b)=>b.end-a.end);
  const rows=active.map(card);
- if(active.length)rows.push(text('p','Hạn thanh toán tính riêng cho từng món. Không áp dụng mã giảm giá. Tại Sapo, chọn giao hàng hoặc Keep Stack miễn phí để nhận sau. Sau khi thanh toán, Keep Stack không giới hạn thời gian.','sw-help'));
+ if(active.length)rows.push(text('p','Hạn thanh toán tính riêng cho từng món. Không áp dụng mã giảm giá. Khi thanh toán, chọn giao hàng hoặc Keep Stack miễn phí để nhận sau. Sau khi thanh toán, Keep Stack không giới hạn thời gian.','sw-help'));
  if(past.length){
   const history=text('details');history.open=!active.length;
   history.append(text('summary','Lịch sử và Keep Stack ('+past.length+')'),...past.map(card));rows.push(history)
@@ -232,7 +231,7 @@ async function pay(i){
  controller?.abort();
  const current=controller=new AbortController(),timer=setTimeout(()=>current.abort(),45000);
  paying=true;list.querySelectorAll('button').forEach(b=>b.disabled=true);
- note.textContent='Đang xác minh món thắng và giỏ hàng với Sapo…';
+ note.textContent='Đang kiểm tra giỏ hàng…';
  try{
   if(navigator.locks)await navigator.locks.request('scm-win-checkout',{ifAvailable:true},lock=>{
    if(!lock)fail('pending');

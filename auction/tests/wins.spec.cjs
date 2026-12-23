@@ -71,7 +71,7 @@ async function mount(t,options={}){
  await page.waitForFunction(()=>!document.getElementById('sw-list').textContent.includes('Đang kiểm tra phiên thắng'));
  f.pay=()=>page.locator('.sw-pay').click();
  f.status=()=>page.locator('#sw-list').innerText();
- f.error=()=>page.waitForFunction(()=>{const s=document.querySelector('.sw-notice')?.textContent;return s&&!s.startsWith('Đang xác minh')});
+ f.error=()=>page.waitForFunction(()=>{const s=document.querySelector('.sw-notice')?.textContent;return s&&!s.startsWith('Đang kiểm tra giỏ hàng')});
  return f
 }
 test('Liquid-safe inline script, authenticated wins only, mobile countdown and no writes on load',async t=>{
@@ -135,7 +135,8 @@ test('pending, review, preparing, expired, paid and collected lines never initia
   {...win,status:'paid',fulfillment:'stack'},{...win,status:'paid',fulfillment:'stack',collectedAt:now-20}
  ]});
  await f.page.locator('summary').click();
- for(const label of ['40501','Chờ Sapo xác nhận','đối soát','Đang chuẩn bị','Đã hết hạn','SCM giữ miễn phí','Đã nhận hàng'])assert.ok((await f.status()).includes(label));
+ assert.doesNotMatch(await f.status(),/40501|Sapo/);
+ for(const label of ['Chờ xác nhận thanh toán','đối soát','Đang chuẩn bị','Đã hết hạn','SCM giữ miễn phí','Đã nhận hàng'])assert.ok((await f.status()).includes(label));
  assert.equal(await f.page.locator('.sw-pay').count(),0);
  assert.equal(f.tickets,0)
 });

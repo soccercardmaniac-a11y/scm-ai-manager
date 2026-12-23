@@ -38,6 +38,40 @@ class SaleDesk(unittest.TestCase):
         with self.db.tx() as tx:
             sale.place(tx,'222',dict(lot=lot,price=246810,key=str(uuid.uuid4()),version=0),self.t)
 
+    def test_private_maximum_through_http_including_reloads(self):
+        from mcp.server.fastmcp import FastMCP
+        from starlette.testclient import TestClient
+        import scm_identity
+        from test_scm_partner import sign
+        lot=self.start()
+        with self.db.tx() as tx:
+            for version,(cid,price) in enumerate([('222',400000),('333',330000)]):
+                sale.place(tx,cid,dict(lot=lot,price=price,key=str(uuid.uuid4()),version=version),self.t)
+        self.engine.public=lambda:self.db.snapshot()
+        def response(user,request):
+            dto=self.db.snapshot(user)
+            dto['lots'][0]['orderId']='internal-only'
+            return dto
+        self.engine.handle=response
+        server=FastMCP('test',host='0.0.0.0',stateless_http=True,json_response=True)
+        scm_identity.install(server,'test',KEY,self.info,self.engine)
+        with TestClient(server.streamable_http_app()) as c, patch('scm_sms.ready',return_value=False), patch(
+                'scm_contact.profile',return_value=({'present':True},'')):
+            for user,limit in [('222',400000),('333',330000),('999',None),(OWNER,None),(None,None),('222',400000)]:
+                r=c.post('/scm/auction/v1',json=dict(op='view',proof=sign(user) if user else None),
+                         headers={'origin':scm_identity.HOST})
+                self.assertEqual(r.status_code,200)
+                self.assertIn('no-store',r.headers['cache-control'])
+                item=r.json()['lots'][0]
+                self.assertEqual(item['price'],340000)
+                self.assertEqual(item.get('myMax'),limit)
+                self.assertEqual(bool(item.get('leading')),user=='222')
+                for key in ['leader','orderId','cid','receipt','fulfillment']:self.assertNotIn(key,item)
+                if user!='222':
+                    self.assertNotIn('400000',r.text)
+                    self.assertNotIn('400001',r.text)
+                if user!='333':self.assertNotIn('330000',r.text)
+
     def test_policy_and_access(self):
         for op in desk.LEGACY_STARTS:
             with self.subTest(op=op):

@@ -33,7 +33,10 @@ async function shop(t,{logged=true,manager=false,lots=[{...lot}],wallet=null,pho
   if(url.pathname==='/scm/auction/v1'){
    const req=request.postDataJSON();calls.push(req);
    if(req.op==='challenge')return route.fulfill({headers,json:{challenge:'a'.repeat(48),pages:[100000001,600000001]}});
-   if(req.op==='view')return route.fulfill({headers,json:state});
+   if(req.op==='view'){
+    if(session.fail){session.fail--;return route.fulfill({headers,status:503,body:'offline'})}
+    return route.fulfill({headers,json:state})
+   }
    if(change)return route.fulfill({headers,json:await change(req,state)});
   }
   errors.push(request.method()+' '+url.pathname);return route.abort()
@@ -81,7 +84,8 @@ test('signed-in customer without wallet submits private maximum only after expli
  assert.match(await page.locator('#sl-notice').innerText(),/Bạn đang dẫn đầu/);
  for(const mode of ['Tất cả','Của tôi','Lưới','Đang mở']){
   await click(mode);
-  assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/dẫn đầu|32\.78[34]/)
+  assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/dẫn đầu|32\.784/);
+  assert.equal(await page.locator('.sl-cap').textContent(),'Giá tối đa của bạn32.783₫')
  }
  await click('Đặt giá tối đa');assert.equal(await field.inputValue(),'32.784');
  assert.match(await page.locator('#sl-body').innerText(),/32\.783/)
@@ -222,7 +226,8 @@ test('contact-only mode saves missing contacts in sequence with no OTP, fake ver
  await page.fill('#sl-number','+84 912 345 678');await click('Lưu số điện thoại');
  await click('Quay lại đấu giá');
  assert.doesNotMatch(await page.locator('body').innerText(),/xác minh|OTP|912345678/i);
- assert.match(await page.locator('#sl-phone').innerText(),/•••678/);
+ assert.ok(await page.locator('#sl-phone').isHidden());
+ assert.doesNotMatch(await page.locator('#sl-phone').textContent(),/•••/);
  await click('Đặt giá tối đa');await page.locator('#sl-max').waitFor();
  assert.equal(calls.find(r=>r.op==='phoneSave').phone,'+84912345678');
  assert.deepEqual(calls.filter(r=>!['challenge','view'].includes(r.op)).map(r=>r.op),['emailSave','phoneSave']);
@@ -322,7 +327,8 @@ test('manual request, automatic queued transition, incorrect code and verified s
  assert.equal(req.id,sent.id);assert.equal(req.code,'001234');
  assert.equal(calls.filter(r=>r.op==='challenge').length,4);
  assert.ok(!page.url().includes('001234'));
- assert.match(await page.locator('#sl-phone').innerText(),/•••678/);
+ assert.ok(await page.locator('#sl-phone').isHidden());
+ assert.doesNotMatch(await page.locator('#sl-phone').textContent(),/•••/);
  assert.equal(await page.locator('#sl-phone button').count(),0)
 });
 test('SMS delivery and number correction preserve a pending request until the server accepts a change',async t=>{
@@ -381,14 +387,16 @@ test('auction ban updates in place and does not hide existing wins',async t=>{
  assert.equal(await page.locator('#sl-wins a[href="/cart"]').count(),1);
  assert.equal(calls.filter(o=>o.op==='offer').length,0)
 });
-test('persist signed-in positions across reload, filters, being outbid and close, with no ceiling or order info',async t=>{
+test('persist signed-in positions across reload, filters, being outbid and close, with private active ceiling only',async t=>{
  const leading={...lot,myMax:76543,leading:true,next:76544,shareCode:10006};
  const other={...lot,id:'other',title:'Phiên hai',myMax:18901,leading:false};
  const {page,click,calls}=await shop(t,{width:320,lots:[leading,other,{...lot,id:'new'}]});
  const check=async()=>{
   await page.locator('[data-lot="box"] .sl-flags').getByText('Bạn đang thắng',{exact:true}).waitFor();
   assert.equal(await page.locator('[data-lot="other"] .sl-behind').textContent(),'Bạn đang thua');
-  assert.doesNotMatch(await page.locator('#sl-lots').innerText(),/76\.54[34]|18\.901/);
+  assert.doesNotMatch(await page.locator('#sl-lots').innerText(),/76\.544/);
+  assert.equal(await page.locator('[data-lot="box"] .sl-cap strong').textContent(),'76.543₫');
+  assert.equal(await page.locator('[data-lot="other"] .sl-cap strong').textContent(),'18.901₫');
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
  };
  await check();
@@ -410,9 +418,14 @@ test('a shared page computes position from the viewing account only',async t=>{
  const own=await shop(t,{lots:[data],path});
  await own.page.reload();await own.page.locator('.sl-ahead').waitFor();
  assert.equal(await own.page.locator('.sl-ahead').textContent(),'Bạn đang thắng');
+ assert.equal(await own.page.locator('.sl-cap strong').textContent(),'78.245₫');
+ await own.click('Chia sẻ');
+ assert.doesNotMatch(await own.page.locator('#sl-modal').innerText(),/78245|78\.245/);
+ assert.equal(await own.page.getByLabel('Liên kết phiên đấu giá').inputValue(),'https://scmhobbystore.com/dau-gia?page=10006');
  for(const options of [{logged:false},{manager:true},{lots:[{...lot,shareCode:10006,leading:false,myMax:null}]}]){
   const {page}=await shop(t,{lots:[data],path,...options});
-  assert.equal(await page.locator('.sl-ahead,.sl-behind').count(),0)
+  assert.equal(await page.locator('.sl-ahead,.sl-behind,.sl-cap').count(),0);
+  assert.doesNotMatch(await page.locator('#sl-lots').innerText(),/78\.245/)
  }
 });
 
@@ -426,6 +439,7 @@ test('Vietnamese and English keep the current listing, update visible positions 
  await check('Winning');
  await page.reload();await check('Winning');
  await page.getByText('Reference price',{exact:true}).waitFor();
+ assert.equal(await page.locator('.sl-cap').textContent(),'Your max bid73.000₫');
  assert.equal(await page.locator('.sl-details h2').innerText(),'Đang mở');
  assert.equal(await page.locator('.sl-description > p').last().innerText(),'Giá tham khảo');
  item.leading=false;item.price=74000;
@@ -443,4 +457,35 @@ test('partner portal uses a customer proof without granting access to the owner 
  assert.deepEqual(calls.map(x=>x.op),['challenge']);
  const guest=await shop(t,{logged:false,path:'/dau-gia?doi-tac=1'});
  assert.match(await guest.page.getByRole('link',{name:'Đăng nhập SCM'}).getAttribute('href'),/doi-tac%3D1/)
+});
+
+test('transient background refresh stays quiet and stale prices never allow bidding',async t=>{
+ const leading={...lot,myMax:400000,price:340000,leading:true,next:400001};
+ const {page,session,calls}=await shop(t,{lots:[leading],clock:true});
+ await page.clock.pauseAt(new Date(await page.evaluate(()=>Date.now()+1200)));
+ const update=async()=>{
+  const n=calls.length;
+  await page.clock.fastForward(4000);
+  await page.locator('#sl-refresh:not([aria-busy])').waitFor();
+  assert.ok(calls.length>n)
+ };
+ session.fail=2;
+ await update();
+ assert.equal(await page.locator('#sl-notice').innerText(),'');
+ assert.equal(await page.locator('.sl-cap strong').textContent(),'400.000₫');
+ await update();
+ await page.getByText('Giá gần nhất',{exact:true}).waitFor();
+ assert.equal(await page.locator('.sl-cap,.sl-ahead,.sl-lot .sl-btn').count(),0);
+ assert.doesNotMatch(await page.locator('#scm-live').innerText(),/kết nối|503|offline|Sapo|•••/i);
+ leading.leading=false;leading.price=410000;leading.next=420000;
+ await update();
+ await page.getByText('Bạn đang thua',{exact:true}).waitFor();
+ assert.equal(await page.locator('.sl-cap strong').textContent(),'400.000₫');
+ assert.ok(calls.every(c=>['view','challenge'].includes(c.op)))
+});
+test('an unconfirmed bid is never hidden or automatically resubmitted',async t=>{
+ const {page,click,calls}=await shop(t,{change:()=>({error:'service'})});
+ await click('Đặt giá tối đa');await click('Xem lại giá');await click('Xác nhận đặt giá');
+ await page.getByText(/Chưa xác nhận được thao tác/).waitFor();
+ assert.equal(calls.filter(c=>c.op==='offer').length,1)
 });

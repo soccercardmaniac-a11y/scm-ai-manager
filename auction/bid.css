@@ -218,3 +218,4 @@
 #scm-live .sl-behind{background:#ffe9e7;color:#aa2531}
 #scm-live .sl-grid .sl-flags span{font-size:12px;padding:4px 7px}
 #scm-live #sl-lang{width:auto;font:600 14px Arial;color:var(--s-ink);border:1px solid #ccd9ec;border-radius:9px;background:#fff;height:38px;padding:0 8px;cursor:pointer}
+#scm-live .sl-pair.sl-cap{color:#0b4b9b;background:#edf5ff;border-radius:9px;gap:4px 10px;flex-wrap:wrap;padding:8px 10px}#scm-live .sl-cap span{color:inherit}

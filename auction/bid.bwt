@@ -14,7 +14,7 @@
 <div><div class="sl-kicker">SCM HOBBY STORE</div><h1 id="sl-title">Đấu giá</h1></div>
 <nav aria-label="Điều hướng đấu giá">
 <select id="sl-lang" data-sl-raw aria-label="Ngôn ngữ / Language"><option value="vi">Tiếng Việt</option><option value="en">English</option></select>
-<a id="sl-manager" class="sl-link" href="/dau-gia?quan-tri=1" hidden>Quản lý phiên</a>
+<a id="sl-manager" class="sl-link" hidden></a>
 {% if customer %}<a class="sl-link" data-scm-account="member" href="/account">Tài khoản</a>{% else %}<a class="sl-link" data-scm-account="guest" href="/account/login?returnUrl=/dau-gia">Đăng nhập</a>{% endif %}
 <a id="sl-cart" class="sl-cart" href="/cart"><svg aria-hidden="true" width="19" height="19" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round" stroke-linecap="round"><path d="M2 3h3l3 13h11l3-9H6"/><circle cx="9" cy="20" r="1"/><circle cx="18" cy="20" r="1"/></svg> Giỏ thắng đấu giá <span id="sl-badge" hidden></span></a>
 </nav>
