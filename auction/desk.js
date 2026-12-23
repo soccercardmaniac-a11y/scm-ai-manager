@@ -99,7 +99,7 @@ export async function mount(host,ticket){
  $('style').textContent=css;
  const main=$('main'),dialog=$('dialog'),notice=$('#notice');
  const section=new URLSearchParams(location.search).get('muc');
- let data,tab=section==='thanh-toan'?'dues':section==='keep-stack'?'kept':section==='doi-soat-cu'?'older':'lots',filter='',search='',current=null,photos=[],busy=false,dirty=false,expired=false;
+ let data,tab=section==='xac-minh'?'phones':section==='thanh-toan'?'dues':section==='keep-stack'?'kept':section==='doi-soat-cu'?'older':'lots',filter='',search='',current=null,photos=[],busy=false,dirty=false,expired=false;
  Object.assign(errors,{
   photo_format:'Định dạng ảnh chưa được hỗ trợ. Hãy chọn JPG, PNG hoặc WebP.',
   photo_read:'Không đọc được dữ liệu ảnh. Hãy tải ảnh gốc về thiết bị rồi chọn lại.',
@@ -173,6 +173,7 @@ export async function mount(host,ticket){
   const d=data.items.filter(i=>i.status==='won'&&!i.paid||i.checkoutStatus==='review').length;
   const k=data.items.filter(i=>kept(i)&&!i.collectedAt).length;
   const links=[['lots','Phiên đấu giá',0],['dues','Thanh toán',d],['kept','Keep Stack',k]];
+  if(data.phones)links.splice(2,0,['phones','Xác thực SĐT',data.phones.filter(r=>r.stage==='queued').length]);
   if(data.review.length)links.push(['older','Đối soát cũ',data.review.length]);
   if(data.withdrawals.length)links.push(['withdraw','Rút tiền cũ',n]);
   return '<nav aria-label="Mục quản lý">'+links.map(([key,t,n])=>`<button type="button" data-act="tab" data-id="${key}" aria-pressed="${key===tab}">${t}${n?' <span>'+n+'</span>':''}</button>`).join('')+'</nav>'
@@ -181,6 +182,7 @@ export async function mount(host,ticket){
   current=null;photos=[];dirty=false;
   const notice=data.live&&data.saleMode?'':`<div class="info">${icon('lock')}<div><b>Tạm ngừng mở phiên mới.</b> Bạn vẫn có thể lưu nháp và đăng giới thiệu.</div></div>`;
   page(head('Quản lý đấu giá',btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+'<div id="pane"></div>');
+  if(tab==='phones'&&data.phones)return phoneList();
   if(tab==='older')return previousPayments();
   if(tab==='dues')return paymentList();
   if(tab==='kept')return keptList();
@@ -240,7 +242,7 @@ export async function mount(host,ticket){
     <p class="muted">Bước giá tự thay đổi theo giá công khai. SCM giữ kín mức tối đa của từng người và tự trả giá hộ.</p>
     <div><h3>Lịch dự kiến</h3><p class="muted">Giờ Việt Nam (GMT+7). Để trống giờ bắt đầu nếu muốn mở ngay sau khi lưu nháp. Chọn giờ kết thúc ở tương lai.</p></div>
     ${datetime('start','Bắt đầu')}${datetime('stop','Kết thúc')}
-    <div class="note"><b>Thanh toán trong 24 giờ</b><p>Khi chốt, món hàng tự vào giỏ của người thắng. Khách trả đủ giá thắng và chọn giao hàng hoặc Keep Stack miễn phí tại cửa hàng.</p></div>
+    <div class="note"><b>Thanh toán trong 12 giờ</b><p>Khi chốt, món hàng tự vào giỏ của người thắng. Khách trả đủ giá thắng và chọn giao hàng hoặc Keep Stack miễn phí tại cửa hàng.</p></div>
     <button class="primary" type="submit">${icon('check')}Lưu nháp</button>
     <small>Chỉ bạn thấy bản nháp. Bạn sẽ xác nhận lần nữa trước khi mở bán.</small>
    </section></aside></div></form>`);
@@ -339,6 +341,12 @@ export async function mount(host,ticket){
   }
   return ''
  }
+ function paymentHours(i){
+  const seconds=i.deadline-i.stop;
+  if(seconds===86400)return 24;
+  if(seconds===43200)return 12;
+  return i.paymentHours===24?24:12
+ }
  const kept=i=>i.sale&&i.paid&&i.fulfillment==='stack';
  const order=i=>i.orderId?'#'+i.orderId:'Chưa có đơn';
  const method=i=>i.fulfillment==='stack'?(i.collectedAt?'Đã giao tại cửa hàng':'Keep Stack'):i.fulfillment==='ship'?'Giao hàng':'Chưa chọn';
@@ -346,7 +354,7 @@ export async function mount(host,ticket){
  function saleSummary(i){
   const state=payState(i);
   const payment=state==='review'?'Cần đối soát đơn trong Sapo trước khi giao hàng.':
-   state==='expired'?'Đã hết 24 giờ thanh toán. Hãy kiểm tra đơn Sapo trước khi đăng lại sản phẩm.':
+   state==='expired'?'Đã hết hạn thanh toán. Hãy kiểm tra đơn Sapo trước khi đăng lại sản phẩm.':
    state==='unpaid'?(
     i.checkoutStatus==='pending'?'Đã có đơn Sapo. Đang chờ xác nhận thanh toán qua QR. Nếu khách đã chuyển tiền, không yêu cầu chuyển lại.':
     i.checkoutStatus==='ready'?'Đã chuẩn bị thanh toán trên Sapo. Chờ khách đặt đơn và thanh toán.':
@@ -385,7 +393,7 @@ export async function mount(host,ticket){
   <div class="gallery">${pics.length?`<img class="mainphoto" alt="${esc(i.title)}" src="${pics[0].src}"><div class="bar">${pics.length<2?'':pics.map((p,k)=>`<button type="button" data-act="zoom" data-id="${k}"><img src="${p.src}" alt="Xem ảnh ${k+1}"></button>`).join('')}</div>`:i.image?`<img class="mainphoto" alt="${esc(i.title)}" src="${esc(i.image)}">`:illustration}</div>
   <div class="stack summary"><div class="bar">${badge(i.practice&&i.status==='open'?'oldtest':i.pilot?(i.status==='open'?'testing':i.status==='empty'?'finished':i.status):i.status)}<small>${esc(i.id)}</small></div>
   <h2>${esc(i.title)}</h2>${i.description?`<p class="lines">${esc(i.description)}</p>`:''}
-  <div class="stats">${i.pilot?'':stat('Giá khởi điểm',cash(i.opening))+stat(i.proxy?'Bước giá tự động':'Bước giá',cash(i.step))}${i.phase==='listed'&&!i.sale?stat('Cọc mỗi người',cash(i.deposit??data.hold)):stat('Hạn trả tiền','24 giờ sau khi chốt')}</div>
+  <div class="stats">${i.pilot?'':stat('Giá khởi điểm',cash(i.opening))+stat(i.proxy?'Bước giá tự động':'Bước giá',cash(i.step))}${i.phase==='listed'&&!i.sale?stat('Cọc mỗi người',cash(i.deposit??data.hold)):stat('Hạn trả tiền',paymentHours(i)+' giờ sau khi chốt')}</div>
   <div class="stats">${stat('Bắt đầu · giờ VN',date(i.start))}${stat('Kết thúc · giờ VN',closing(i))}</div>
   ${i.phase==='listed'?`<div class="stats">${i.pilot?'':stat('Giá công khai',i.bids?cash(i.price):'Chưa có')+stat('Lượt trả giá',i.bids)}${stat('Người tham gia',i.participants)}</div>`:''}
   ${note?`<p class="note">${esc(note)}</p>`:''}
@@ -420,6 +428,45 @@ export async function mount(host,ticket){
  }
 
  const lotLink=i=>btn('detail',i.title,'link',i.id);
+ function phoneList(){
+  const rows=data.phones||[],waiting=rows.filter(r=>r.stage==='queued').length;
+  $('#pane').innerHTML=`<section class="panel"><div class="pad"><h2>Xác thực số điện thoại · ${waiting} chờ cấp mã</h2>
+   <p class="muted">Khách cần xác thực một lần trước khi trả giá. Chỉ cấp mã khi bạn có thể gọi hoặc nhắn SMS ngay đến số khách đã nhập. Mã có hiệu lực 5 phút và chỉ hiện một lần.</p></div>
+   ${rows.length?rows.map(r=>`<div class="bar between pad phone-row"><div><b>Khách #${esc(r.cid)} · ${esc(r.masked)}</b><p class="muted">${r.stage==='sent'?'Đã cấp mã · Hết hạn '+date(r.expires):'Yêu cầu lúc '+date(r.created)}</p></div>${r.stage==='sent'?'<span class="badge pending">Chờ khách nhập mã</span>':btn('phoneIssue','Cấp mã','primary',r.id,'lock')}</div>`).join(''):'<p class="pad">Chưa có yêu cầu xác thực. Danh sách tự cập nhật khi bạn mở mục này.</p>'}</section>`
+ }
+ let checkingPhones=false;
+ setInterval(async()=>{
+  const visible=()=>!expired&&!document.hidden&&!busy&&!current&&tab==='phones'&&!!$('#pane')&&!!data?.phones;
+  if(checkingPhones||!visible())return;
+  checkingPhones=true;
+  try{
+   const fresh=await api('overview');
+   if(visible()&&fresh.phones&&JSON.stringify(fresh.phones)!==JSON.stringify(data.phones)){
+    data=fresh;phoneList();
+    const tabButton=$('nav [data-id="phones"]'),n=data.phones.filter(r=>r.stage==='queued').length;
+    if(tabButton)tabButton.innerHTML='Xác thực SĐT'+(n?' <span>'+n+'</span>':'')
+   }
+  }catch(e){if(visible())fail(e)}
+  finally{checkingPhones=false}
+ },20000);
+ async function issuePhone(id){
+  const row=data.phones.find(r=>r.id===id&&r.stage==='queued');
+  if(!row)throw Error('changed');
+  if(!await ask('Cấp mã cho khách #'+row.cid+'?', 'Bạn sẽ thấy số '+row.masked+' đầy đủ và mã dùng một lần. SCM không tự gửi SMS. Chỉ gửi mã đến đúng số hiện trong cửa sổ tiếp theo.','Cấp mã ngay'))return;
+  const item=await change('phoneIssue',{id});
+  if(!/^0[35789][0-9]{8}$/.test(item.phone)||!/^\d{6}$/.test(item.code))throw Error('service');
+  dialog.innerHTML=`<h2 id="question">Xác thực khách #${esc(row.cid)}</h2><p>Gọi hoặc nhắn SMS đến đúng số <strong>${esc(item.phone)}</strong>. Không gửi mã qua kênh khác.</p>
+   <div class="phone-code"><b>${esc(item.code)}</b><div>Hết hạn lúc ${date(item.expires)}</div></div>
+   <p>Khách tự nhập mã trên website để hoàn tất. Mã sẽ ẩn khi đóng cửa sổ.</p>
+   <div class="bar"><a class="button" href="tel:${item.phone}">Gọi điện</a><a class="button" href="sms:${item.phone}">Mở SMS</a><button id="close-code" type="button">Đóng</button></div>`;
+  await new Promise(resolve=>{
+   const timer=setTimeout(()=>dialog.close(),300000);
+   $('#close-code').onclick=()=>dialog.close();
+   dialog.onclose=()=>{clearTimeout(timer);dialog.replaceChildren();resolve()};
+   dialog.showModal()
+  });
+  await refresh()
+ }
  function keptList(){
   const keptItems=data.items.filter(kept);
   const waiting=keptItems.filter(i=>!i.collectedAt);
@@ -440,7 +487,7 @@ export async function mount(host,ticket){
    items.map(i=>[lotLink(i),who(i.leader),cash(i.price),i.sale?date(i.deadline):'Phiên cũ',paymentBadge(payState(i)),esc(order(i)),esc(method(i))]));
   $('#pane').innerHTML=`<div class="stack">
    ${review.length?'<section class="panel"><h2 class="pad">Đơn thắng cần đối soát</h2>'+table(review)+'<p class="pad">Kiểm tra giao dịch Sapo trước khi giao hàng hoặc đăng lại.</p></section>':''}
-   <section class="panel">${wins.length?`<div class="bar between pad"><h2>Chờ thanh toán · ${pending.length}</h2><b>Chờ thu ${cash(due)}</b></div>${pending.length?table(pending.sort((a,b)=>(a.deadline||0)-(b.deadline||0))):''}`:noItems('Chưa có phiên thắng','Khi chốt phiên, món hàng tự vào giỏ của người thắng. Khách có 24 giờ để thanh toán.')}</section>
+   <section class="panel">${wins.length?`<div class="bar between pad"><h2>Chờ thanh toán · ${pending.length}</h2><b>Chờ thu ${cash(due)}</b></div>${pending.length?table(pending.sort((a,b)=>(a.deadline||0)-(b.deadline||0))):''}`:noItems('Chưa có phiên thắng','Khi chốt phiên, món hàng tự vào giỏ của người thắng. Khách có 12 giờ để thanh toán.')}</section>
    ${history.length?'<section class="panel"><h2 class="pad">Đã thanh toán và hết hạn</h2>'+table(history)+'</section>':''}
    </div>`
  }
@@ -474,11 +521,11 @@ export async function mount(host,ticket){
    hide:'Thẻ sẽ được ẩn khỏi trang khách và chuyển về bản nháp để bạn chỉnh sửa.',
    archive:'Bản nháp sẽ chuyển vào Lưu trữ. Bạn có thể khôi phục bằng bộ lọc trạng thái.',
    restore:'Đưa thẻ về danh sách bản nháp riêng tư.',
-   publishNow:`Đây là phiên bán thật, công khai ngay khi bạn xác nhận.\nKhởi điểm ${cash(i.opening)}. Bước giá đầu tiên ${cash(i.step)}.\nGiữ nguyên giờ chốt ${date(i.stop)} (giờ Việt Nam). Người thắng có 24 giờ để thanh toán. Sau khi mở, thông tin phiên được khóa.`,
-   publishSale:`Mở lúc ${date(i.start)}, chốt lúc ${date(i.stop)} (giờ Việt Nam).\nKhởi điểm ${cash(i.opening)}. Bước giá tự điều chỉnh, ban đầu ${cash(i.step)}.\nĐây là phiên bán thật. Sau khi lên lịch, thông tin được khóa. Người thắng có 24 giờ để thanh toán.`,
+   publishNow:`Đây là phiên bán thật, công khai ngay khi bạn xác nhận.\nKhởi điểm ${cash(i.opening)}. Bước giá đầu tiên ${cash(i.step)}.\nGiữ nguyên giờ chốt ${date(i.stop)} (giờ Việt Nam). Người thắng có 12 giờ để thanh toán. Sau khi mở, thông tin phiên được khóa.`,
+   publishSale:`Mở lúc ${date(i.start)}, chốt lúc ${date(i.stop)} (giờ Việt Nam).\nKhởi điểm ${cash(i.opening)}. Bước giá tự điều chỉnh, ban đầu ${cash(i.step)}.\nĐây là phiên bán thật. Sau khi lên lịch, thông tin được khóa. Người thắng có 12 giờ để thanh toán.`,
    collected:`Khách #${i.leader} · Đơn Sapo ${order(i)} · ${cash(i.price)}.\nChỉ xác nhận sau khi đã kiểm tra người nhận và giao đúng món hàng. Thao tác này kết thúc giữ hàng tại cửa hàng.`,
    finishSale:i.bids?
-    `${i.bids} lượt trả giá · ${i.participants} người tham gia.\nGiá chốt ${cash(i.price)}. Món hàng sẽ vào giỏ người đang dẫn đầu. Khách có 24 giờ từ khi chốt để thanh toán.\nPhiên sẽ kết thúc ngay thay vì ${date(i.stop)}. Không thể mở lại.`:
+    `${i.bids} lượt trả giá · ${i.participants} người tham gia.\nGiá chốt ${cash(i.price)}. Món hàng sẽ vào giỏ người đang dẫn đầu. Khách có 12 giờ từ khi chốt để thanh toán.\nPhiên sẽ kết thúc ngay thay vì ${date(i.stop)}. Không thể mở lại.`:
     `Chưa có lượt trả giá. Phiên sẽ kết thúc ngay và không có người thắng. Không tạo đơn hàng. Không thể mở lại.`,
    cancel:`Phiên có ${i.bids} lượt trả giá của ${i.participants} người tham gia. ${i.sale?'Sẽ không có người thắng.':'Tiền cọc đang giữ sẽ được hoàn vào ví của khách.'} Không thể mở lại phiên này.`,
    invoice:`Kiểm tra sản phẩm Sapo giá ${cash(i.due)}, SKU SCMA-WIN-${i.id.toUpperCase()}. Người thắng sẽ dùng sản phẩm này để thanh toán.`
@@ -511,6 +558,7 @@ export async function mount(host,ticket){
  async function doAction(action,id){
   if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;
   switch(action){
+   case 'phoneIssue':return issuePhone(id);
    case 'checkPhotos':return checkPhotos();
    case 'add':return editor();
    case 'edit':return editor(current.item);
@@ -530,7 +578,7 @@ export async function mount(host,ticket){
    case 'zoom':$('.mainphoto').src=photos[+id].src;return;
    case 'customer':{
     const c=await api('customer',{customer:id},true);
-    return ask('Khách #'+id,[c.last_name+' '+c.first_name,c.phone||'Chưa có số điện thoại',c.email||'Chưa có email'].join('\n'),'Đóng')
+    return ask('Khách #'+id,[c.last_name+' '+c.first_name,c.verifiedPhone?'SĐT đấu giá đã xác thực · '+c.verifiedPhone:(c.phone||'Chưa có số điện thoại'),c.email||'Chưa có email'].join('\n'),'Đóng')
    }
    case 'approved':case 'sent':case 'rejected':return withdraw(action,id);
    default:return move(action,id)

@@ -11,6 +11,7 @@ import threading
 import time
 
 from scm_bank import bank_id, norm, GATEWAY
+from scm_auctions import payment_hours
 from scm_evidence import canonical_id, instant, vnd
 from scm_identity import ADMIN, require, Stop
 
@@ -117,7 +118,8 @@ def _create(db,api,c,q):
 
 
 def _checkout(q):
-    return dict(verified=True,variant=q['variant'],amount=q['price'],sku=q['sku'],expires=q['until_ts'])
+    return dict(verified=True,variant=q['variant'],amount=q['price'],sku=q['sku'],
+                expires=min(q['until_ts'],q['deadline']),deadline=q['deadline'],paymentHours=payment_hours(q))
 
 
 def prepare(engine,cid,data):
@@ -329,6 +331,8 @@ def sweep(engine):
     db=engine.db
     with db.tx() as tx:
         now=db.now()
+        # Continue looking for delayed bank notifications after the deadline.
+        # This reconciliation period does not extend the accepted paid_at time.
         due=tx.rows("""SELECT p.lot FROM scma_winpay p JOIN scma_sale s ON p.lot=s.lot
              WHERE (p.cleanup=1 AND (p.state<>'ready' OR p.until_ts<=?))
                 OR p.state='preparing'

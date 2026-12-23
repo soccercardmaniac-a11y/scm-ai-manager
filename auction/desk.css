@@ -148,3 +148,6 @@ dialog label{display:block;margin-bottom:20px}
  th,td{padding:11px 13px}
  dialog{padding:19px}
 }
+.phone-row{border-top:1px solid var(--border)}
+.phone-code{text-align:center;border-radius:12px;background:#eef5ff;padding:18px 10px;font-size:14px}
+.phone-code b{display:block;font-size:32px;color:var(--blue);letter-spacing:5px;font-variant-numeric:tabular-nums}

@@ -81,6 +81,12 @@ function tick(){
  }
  if(changed)refresh()
 }
+function paymentHours(i){
+ const seconds=i.deadline-i.end;
+ if(seconds===86400)return 24;
+ if(seconds===43200)return 12;
+ return i.paymentHours===24?24:12
+}
 function card(i){
  const row=text('article',null,'sw-row'),info=text('div',null,'sw-info'),status=text('div',null,'sw-status');
  const prefix=base+'/media/'+i.id+'/';
@@ -106,7 +112,7 @@ function card(i){
   else status.append(text('strong','Đang chuẩn bị thanh toán','sw-check'))
  }
  if(i.status==='won'&&!i.paid&&state!=='paid'&&valid(i.deadline)&&i.deadline>clock()){
-  info.append(text('p','Thanh toán trước '+when(i.deadline)+' (giờ Việt Nam)'));
+  info.append(text('p','Thanh toán trong '+paymentHours(i)+' giờ từ lúc thắng, trước '+when(i.deadline)+' (giờ Việt Nam)'));
   const timer=text('time');timer.setAttribute('aria-live','off');timer.dataset.end=i.deadline;
   timer.dateTime=new Date(i.deadline*1000).toISOString();status.prepend(timer)
  }
@@ -128,7 +134,7 @@ function render(view){
  const active=wins.filter(i=>i.status==='won').sort((a,b)=>a.deadline-b.deadline);
  const past=wins.filter(i=>i.status!=='won').sort((a,b)=>b.end-a.end);
  const rows=active.map(card);
- if(active.length)rows.push(text('p','Bạn có 24 giờ từ lúc thắng để thanh toán. Không áp dụng mã giảm giá. Tại Sapo, chọn giao hàng hoặc Keep Stack miễn phí để nhận sau. Sau khi thanh toán, Keep Stack không giới hạn thời gian.','sw-help'));
+ if(active.length)rows.push(text('p','Hạn thanh toán tính riêng cho từng món. Không áp dụng mã giảm giá. Tại Sapo, chọn giao hàng hoặc Keep Stack miễn phí để nhận sau. Sau khi thanh toán, Keep Stack không giới hạn thời gian.','sw-help'));
  if(past.length){
   const history=text('details');history.open=!active.length;
   history.append(text('summary','Lịch sử và Keep Stack ('+past.length+')'),...past.map(card));rows.push(history)

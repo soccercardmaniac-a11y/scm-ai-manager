@@ -122,3 +122,17 @@
  #scm-live .sl-top nav{width:100%}
  #scm-live #sl-manager:not([hidden])~.sl-cart{width:100%}
 }
+#scm-live #sl-phone{display:flex;align-items:center;justify-content:space-between;gap:10px 16px;flex-wrap:wrap;padding:16px 18px;margin-bottom:14px;background:#edf5ff;border-color:#bed7fe}
+#sl-phone>div{flex:1 1 225px}
+#scm-live #sl-phone .sl-btn{width:auto;min-height:44px;margin:0;font-size:15px}
+#scm-live #sl-phone h2{font-size:17px}
+#scm-live #sl-phone p{font-size:14px;margin-top:3px}
+#scm-live #sl-phone.sl-verified{background:var(--s-mint);border-color:#bde7d9;color:var(--s-green)}
+#scm-live #sl-phone.sl-verified p{color:var(--s-green)}
+#scm-live #sl-body .sl-phone-form{margin:12px 0 0}
+#scm-live .sl-phone-form input{margin-top:7px}
+#scm-live .sl-phone-form #sl-code{text-align:center;letter-spacing:.28em;font-size:23px;font-variant-numeric:tabular-nums}
+#scm-live .sl-phone-form .sl-consent{font-size:14px}
+#scm-live #sl-body .sl-phone-action{width:100%;margin-top:6px;min-height:42px}
+#scm-live #sl-body .sl-phone-note{color:#113c75;background:#eff6ff;border-radius:10px;padding:12px 14px}
+@media(max-width:559px){#scm-live #sl-phone .sl-btn{width:100%}}

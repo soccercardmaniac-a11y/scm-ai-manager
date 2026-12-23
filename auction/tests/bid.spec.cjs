@@ -12,9 +12,9 @@ const lot={sale:true,proxy:true,deposit:0,id:'box',title:'DAKA Barcelona 2025–
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined})});
 after(async()=>{if(browser)await browser.close()});
-async function shop(t,{logged=true,manager=false,lots=[{...lot}],wallet=null,change,path='/dau-gia',width=375}={}){
+async function shop(t,{logged=true,manager=false,lots=[{...lot}],wallet=null,phone,clock=false,change,path='/dau-gia',width=375}={}){
  const page=await browser.newPage({viewport:{width,height:832}}),calls=[],errors=[];
- const state={verified:logged,manager,live:true,opened:false,lots,wallet,now};
+ const state={verified:logged,manager,live:true,opened:false,lots,wallet,phone,now};
  page.setDefaultTimeout(2800);page.on('pageerror',e=>errors.push(e.message));
  const html=markup.replace(/{% comment %}.*{% endcomment %}/,'')
   .replace(/{% assign scm_page[\s\S]*?{% endif %}/,()=>logged?proof(1):'<span id="sl-page" hidden>1</span>')
@@ -36,6 +36,7 @@ async function shop(t,{logged=true,manager=false,lots=[{...lot}],wallet=null,cha
   errors.push(request.method()+' '+url.pathname);return route.abort()
  });
  t.after(async()=>{await page.close();assert.deepEqual(errors,[])});
+ if(clock)await page.clock.install();
  await page.goto('https://shop.test'+path);
  if(!path.includes('quan-tri'))await page.waitForSelector('#sl-lots .sl-lot,#sl-lots .sl-empty h2');
  return {page,calls,state,session,click:label=>page.getByRole('button',{name:label,exact:true}).click()}
@@ -67,7 +68,7 @@ test('signed-in customer without wallet submits private maximum only after expli
  for(const n of ['2.0','24.999','10.000.000.001','1e7']){
   await field.fill(n);await click('Xem lại giá');assert.match(await page.locator('#sl-error').innerText(),/Nhập số tiền/)
  }
- await field.fill('32783');await click('Xem lại giá');await click('Sửa giá');await click('Xem lại giá');
+ await field.fill('32783');await click('Xem lại giá');assert.match(await page.locator('#sl-body').innerText(),/12 giờ từ lúc thắng/);await click('Sửa giá');await click('Xem lại giá');
  assert.deepEqual(calls.map(r=>r.op),['challenge','view']);
  await click('Xác nhận đặt giá');await page.waitForSelector('#sl-modal',{state:'hidden'});
  const req=calls.find(r=>r.op==='offer');assert.deepEqual(Object.keys(req).sort(),['key','lot','op','price','proof','version']);
@@ -83,10 +84,10 @@ test('version conflict refreshes minimum and requires a new choice before sendin
  assert.equal(calls.filter(r=>r.op==='offer').length,1)
 });
 test('only winner sees valid payment deadline, expired and paid Keep Stack never offer another checkout',async t=>{
- const win={...lot,winner:true,status:'won',deadline:now+85000,end:now-1400,due:20000};
+ const win={...lot,winner:true,status:'won',paymentHours:12,deadline:now+41800,end:now-1400,due:20000};
  const {page,click}=await shop(t,{lots:[win,{...win,id:'paid',status:'paid',fulfillment:'stack'},{...win,id:'expired',status:'expired',deadline:now-1},{...win,id:'other',winner:false}]});
  assert.equal(await page.locator('#sl-badge').textContent(),'1');assert.equal(await page.locator('#sl-lots a[href="/cart"]').count(),1);
- assert.match(await page.locator('[data-lot="box"] time').textContent(),/^23:36:/);
+ assert.match(await page.locator('[data-lot="box"] time').textContent(),/^11:36:/);
  assert.match(await page.locator('[data-lot="paid"]').innerText(),/Keep Stack/);
  assert.match(await page.locator('[data-lot="expired"]').innerText(),/hết hạn/);
  await click('Đã thắng');assert.equal(await page.locator('.sl-lot').count(),3);
@@ -113,3 +114,117 @@ test('fresh challenge detects a new account and clears personal details',async t
  session.account=12;await page.locator('#sl-refresh').click();await page.getByText(/Phiên đăng nhập đã hết/).first().waitFor();
  assert.doesNotMatch(await page.locator('body').innerText(),/77.777/)
 });
+
+test('prior winners keep their original 24 hour deadline',async t=>{
+ const {page}=await shop(t,{lots:[{...lot,winner:true,status:'won',deadline:now+85000,end:now-1400,due:20000}]});
+ assert.match(await page.locator('.sl-lot').innerText(),/24 giờ từ lúc thắng/);
+ assert.match(await page.locator('.sl-lot time').textContent(),/^23:36:/)
+});
+const unverified={required:true,verified:false,masked:'',mode:'manual',pending:null};
+const queued={id:'b'.repeat(32),stage:'queued',masked:'09••• ••678',expires:now+86400};
+const sent={...queued,stage:'sent',expires:now+300};
+const confirmed={...unverified,verified:true,masked:'09••• ••678'};
+const phonePath='/dau-gia?xac-minh=1';
+test('customer must verify before offering, older wins stay payable without a phone',async t=>{
+ const win={...lot,id:'older',winner:true,status:'won',deadline:now+85000,end:now-1400,due:20000};
+ const {page,calls,click}=await shop(t,{lots:[lot,win],phone:unverified});
+ assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0);
+ assert.equal(await page.locator('[data-lot="older"] a[href="/cart"]').count(),1);
+ assert.match(await page.locator('#sl-phone').innerText(),/Xác minh số điện thoại/);
+ await click('Xác minh để đặt giá');
+ await page.fill('#sl-number','1234');await click('Gửi yêu cầu xác minh');
+ assert.match(await page.locator('#sl-error').innerText(),/di động Việt Nam/);
+ assert.deepEqual(calls.map(r=>r.op),['challenge','view'])
+});
+test('guest verification link keeps return path and manager is not prompted',async t=>{
+ const guest=await shop(t,{logged:false,path:phonePath});
+ for(const url of await guest.page.locator('a[href*="/account/login"]').evaluateAll(links=>links.map(a=>a.href))){
+  assert.equal(new URL(url).searchParams.get('returnUrl'),phonePath)
+ }
+ assert.ok(await guest.page.isVisible('#sl-phone'));
+ const manager=await shop(t,{manager:true,path:phonePath});
+ assert.equal(await manager.page.locator('#sl-phone a').getAttribute('href'),'/dau-gia?quan-tri=1&muc=xac-minh');
+ assert.equal(await manager.page.isVisible('dialog'),false)
+});
+test('manual request, automatic queued transition, incorrect code and verified status never auto-bid',async t=>{
+ const {state,page,calls,click}=await shop(t,{clock:true,path:phonePath,phone:unverified,change:(r,s)=>{
+  if(r.op==='phoneRequest')s.phone={...unverified,pending:queued};
+  if(r.op==='phoneConfirm'){
+   if(r.code!=='001234')return {error:'phone_code'};
+   s.phone=confirmed
+  }
+  return {verified:true,phone:s.phone,now}
+ }});
+ await page.locator('#sl-number').waitFor();
+ assert.match(await page.locator('#sl-body').innerText(),/nhân viên SCM/);
+ assert.match(await page.locator('#sl-body').innerText(),/đồng ý/);
+ await page.fill('#sl-number','+84 912 345 678');await click('Gửi yêu cầu xác minh');
+ await page.getByRole('button',{name:'Kiểm tra trạng thái'}).waitFor();
+ assert.equal(calls.find(r=>r.op==='phoneRequest').phone,'+84912345678');
+ assert.doesNotMatch(await page.locator('#sl-body').innerText(),/912345678/);
+ assert.equal(await page.locator('#sl-code').count(),0);
+ state.phone={...unverified,pending:sent};
+ await page.clock.fastForward(6500);await page.locator('#sl-code').waitFor();
+ assert.match(await page.locator('#sl-body').innerText(),/5 phút/);
+ await page.fill('#sl-code','000');await click('Xác nhận mã');
+ assert.equal(calls.filter(r=>r.op==='phoneConfirm').length,0);
+ await page.fill('#sl-code','000000');await click('Xác nhận mã');
+ await page.getByText(/Mã chưa đúng/).waitFor();
+ await page.fill('#sl-code','001234');await click('Xác nhận mã');
+ await page.getByText('Xác minh thành công',{exact:true}).waitFor();
+ assert.equal(await page.locator('#sl-code').count(),0);
+ assert.equal(await page.locator('#sl-number').count(),0);
+ await click('Quay lại đấu giá');
+ await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).waitFor();
+ assert.equal(calls.filter(r=>r.op==='offer').length,0);
+ const req=calls.filter(r=>r.op==='phoneConfirm').at(-1);
+ assert.equal(req.id,sent.id);assert.equal(req.code,'001234');
+ assert.equal(calls.filter(r=>r.op==='challenge').length,4);
+ assert.ok(!page.url().includes('001234'));
+ assert.match(await page.locator('#sl-phone').innerText(),/•••678/);
+ assert.equal(await page.locator('#sl-phone button').count(),0)
+});
+test('SMS delivery and number correction preserve a pending request until the server accepts a change',async t=>{
+ let delayed=true;
+ const {page,click,calls}=await shop(t,{path:phonePath,phone:{...unverified,mode:'sms',pending:queued},change:(r,s)=>{
+  if(delayed)return {error:'phone_wait'};
+  s.phone={...unverified,mode:'sms',pending:{...sent,id:'c'.repeat(32),masked:'•••789'}};
+  return {verified:true,phone:s.phone,now}
+ }});
+ await click('Sửa số điện thoại');
+ assert.doesNotMatch(await page.locator('#sl-body').innerText(),/gọi|nhân viên/i);
+ await page.fill('#sl-number','098 1234 789');await click('Gửi yêu cầu xác minh');
+ await page.getByText(/Chưa thể gửi mã/).waitFor();
+ delayed=false;await click('Gửi yêu cầu xác minh');
+ await page.locator('#sl-code').waitFor();
+ assert.equal(calls.filter(r=>r.op==='phoneRequest').at(-1).phone,'0981234789');
+ assert.match(await page.locator('#sl-body').innerText(),/•••789/);
+ assert.doesNotMatch(await page.locator('#sl-body').innerText(),/gọi|nhân viên/i)
+});
+test('server-side phone gate invalidates stale bidding UI without resubmitting',async t=>{
+ const {page,click,calls}=await shop(t,{change:(_,s)=>{s.phone=unverified;return {error:'phone_required'}}});
+ await click('Đặt giá tối đa');await click('Xem lại giá');await click('Xác nhận đặt giá');
+ await page.locator('#sl-number').waitFor();await click('Đóng');
+ await page.getByRole('button',{name:'Xác minh để đặt giá'}).waitFor();
+ assert.equal(calls.filter(r=>r.op==='offer').length,1)
+});
+test('server timer expiry disables old code and permits an explicit new request',async t=>{
+ const {page,click,calls}=await shop(t,{clock:true,path:phonePath,phone:{...unverified,pending:{...sent,expires:now+2}}});
+ await page.locator('#sl-code').waitFor();await page.clock.fastForward(3200);
+ await page.getByText('Yêu cầu đã hết hạn',{exact:true}).waitFor();
+ assert.equal(await page.locator('#sl-code').count(),0);
+ await page.locator('dialog').getByRole('button',{name:'Yêu cầu mã mới'}).click();
+ await page.locator('#sl-number').waitFor();
+ assert.equal(calls.filter(r=>r.op==='phoneConfirm').length,0)
+});
+
+for(const [error,message] of [['phone_expired',/Yêu cầu đã hết hạn/],['phone_attempts',/quá nhiều lần/],['phone_in_use',/đã được sử dụng/]]){
+ test('blocked codes never grant bidding access after '+error,async t=>{
+  const {page,calls,click}=await shop(t,{path:phonePath,phone:{...unverified,pending:sent},change:()=>({error})});
+  await page.fill('#sl-code','012345');await click('Xác nhận mã');
+  await page.locator('#sl-number').waitFor();
+  assert.match(await page.locator('#sl-error').innerText(),message);
+  assert.equal(calls.filter(r=>r.op==='offer').length,0);
+  assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0)
+ })
+}

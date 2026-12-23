@@ -8,7 +8,7 @@ from scm_public import PILOT,PRIVATE,WALLET,VARIANT,verified
 import scm_topup
 import scm_exercise
 import scm_proxy
-import scm_auctions,scm_winpay
+import scm_auctions,scm_winpay,scm_phone
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS scma_member(cid TEXT PRIMARY KEY,created BIGINT NOT NULL,free BIGINT DEFAULT 0 NOT NULL CHECK(free>=0),held BIGINT DEFAULT 0 NOT NULL CHECK(held>=0),wait BIGINT DEFAULT 0 NOT NULL CHECK(wait>=0));
 CREATE TABLE IF NOT EXISTS scma_lot(id TEXT PRIMARY KEY,title TEXT NOT NULL,image TEXT NOT NULL,start BIGINT NOT NULL,stop BIGINT NOT NULL,opening BIGINT NOT NULL CHECK(opening>=1000000),step BIGINT NOT NULL CHECK(step>0),status TEXT NOT NULL,leader TEXT,price BIGINT NOT NULL,bids BIGINT NOT NULL DEFAULT 0,due BIGINT,paid INTEGER NOT NULL DEFAULT 0,variant TEXT,sku TEXT);
@@ -86,7 +86,7 @@ class Tx:
         row=self.do(sql,*args).fetchone()
         return dict(row) if row else None
 class Ledger:
-    def __init__(self,path,gateway,variant='',accept=False,clock=time.time):
+    def __init__(self,path,gateway,variant='',accept=False,clock=time.time,*,before_upgrade=None):
         self.path=path
         self.pg=path.startswith(('postgresql://','postgres://'))
         self.gateway=gateway
@@ -95,13 +95,15 @@ class Ledger:
         self.now=lambda:int(clock())
         self.desk=not self.pg
         self.bid_mode=False
+        if self.desk and os.path.isfile(path):
+            scm_auctions.migrate_deadlines(path,before_upgrade)
         with self.tx() as tx:
             for cmd in SCHEMA.split(';'):
                 if cmd.strip():tx.do(cmd)
             if self.desk:
                 from scm_desk import DB_SCHEMA
                 for cmd in DB_SCHEMA:tx.do(cmd)
-                for schema in (scm_auctions.SCHEMA,scm_winpay.SCHEMA):
+                for schema in (scm_auctions.SCHEMA,scm_winpay.SCHEMA,scm_phone.SCHEMA):
                     for cmd in schema.split(';'):
                         if cmd.strip():tx.do(cmd)
     @contextmanager
@@ -174,7 +176,9 @@ class Ledger:
               'expired' if test else 'review',lot)
 
     def advance(self,tx,t):
-        if getattr(self,'bid_mode',False):scm_auctions.advance(tx,t)
+        if getattr(self,'bid_mode',False):
+            scm_auctions.advance(tx,t)
+            scm_phone.clean(tx,t)
         for lot in tx.rows("SELECT * FROM scma_lot WHERE status='open' AND stop<=?",t):self.settle(tx,lot,t)
         if getattr(self,'desk',False):
             # No-sale exercises may discover an on-time transfer after QR
@@ -480,6 +484,8 @@ class Ledger:
                 scm_exercise.attach(self,tx,out,cid)
                 if getattr(self,'bid_mode',False):
                     out['saleMode']=True
+                    out['paymentHours']=scm_auctions.PAYMENT_HOURS
+                    if cid:out['phone']=scm_phone.status(tx,cid,t)
                     out.pop('pilot',None)
                     if out.get('wallet'):
                         w=out['wallet']
@@ -554,10 +560,13 @@ class Engine:
 
     def attach(self):
         try:
+            before_upgrade=None
             if not self.path.startswith(('postgresql://','postgres://')):
                 from scm_disk import check_existing,backup,isolated_test
                 reopened=check_existing(self.path)
-            candidate=Ledger(self.path,self.provider.gateway,os.getenv('SCM_HOLD_VARIANT',''),enabled())
+                before_upgrade=backup
+            candidate=Ledger(self.path,self.provider.gateway,os.getenv('SCM_HOLD_VARIANT',''),enabled(),
+                             before_upgrade=before_upgrade)
             candidate.bid_mode=candidate.desk
             candidate.validate()
             if candidate.bid_mode:
@@ -580,7 +589,8 @@ class Engine:
                              audit='balanced',member_storage='available')
             self.info.update(bid_mode=candidate.bid_mode,winner_cart='active' if candidate.bid_mode else 'offline')
             if candidate.bid_mode:
-                self.info.update(mode='no_deposit',new_deposits=False,payment_hours=24)
+                self.info.update(mode='no_deposit',new_deposits=False,payment_hours=scm_auctions.PAYMENT_HOURS,
+                                 phone_verification='owner_code',phone_required_for_bids=True)
                 with candidate.tx() as tx:
                     self.info['legacy_holds']=tx.one("SELECT count(*) n FROM scma_hold WHERE status='held'")['n']
                     self.info['legacy_open_sales']=tx.one("SELECT count(*) n FROM scma_lot WHERE status='open' AND id NOT IN (SELECT lot FROM scma_exercise) AND id NOT IN (?,?)",PILOT,PRIVATE)['n']
@@ -615,6 +625,7 @@ class Engine:
                 require(ready(self),'offline',503)
                 if op=='winCheckout':return scm_winpay.prepare(self,cid,data)
                 with self.db.tx() as tx:
+                    scm_phone.required(tx,cid)
                     t=self.db.now()
                     self.db.advance(tx,t)
                     scm_auctions.place(tx,cid,data,t)

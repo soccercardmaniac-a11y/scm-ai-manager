@@ -8,7 +8,7 @@ const js=readFileSync(join(__dirname,'../wins.js'),'utf8');
 const css=readFileSync(join(__dirname,'../wins.css'),'utf8');
 const shop='https://shop.test',api='https://scm-ai-manager.onrender.com/scm/auction/v1';
 const now=1850000000,id='SCM-112233445566',sku='SCM-WIN-'+'B'.repeat(24),variant='123456789';
-const win={id,title:'DAKA <script>alert(1)</script>',sale:true,winner:true,status:'won',price:111000,due:111000,end:now-15,deadline:now+86385};
+const win={id,title:'DAKA <script>alert(1)</script>',sale:true,winner:true,status:'won',price:111000,due:111000,end:now-15,paymentHours:12,deadline:now+43185};
 const lease={verified:true,sku,variant,amount:win.price,expires:win.deadline};
 const line={sku,variant_id:Number(variant),quantity:1,price:win.price,line_price:win.price};
 const retail={sku:'TOPLOADER',variant_id:58585,quantity:2,price:35000,line_price:70000};
@@ -80,7 +80,7 @@ test('Liquid-safe inline script, authenticated wins only, mobile countdown and n
  assert.match(await f.status(),/DAKA <script>alert\(1\)<\/script>/);
  assert.doesNotMatch(await f.status(),/Losing|deposit/);
  assert.equal(await f.page.locator('#sw-list script').count(),0);
- assert.match(await f.status(),/Còn 23:59:\d\d/);
+ assert.match(await f.status(),/Còn 11:59:\d\d/);
  assert.match(await f.status(),/Keep Stack/);
  assert.equal(await f.page.evaluate(()=>document.body.scrollWidth<=window.innerWidth),true);
  assert.deepEqual([f.views,f.tickets,f.adds,f.reads],[1,0,0,0])
@@ -169,3 +169,12 @@ for(const [name,options] of Object.entries({
   assert.equal(f.adds,options.added?1:0)
  })
 }
+
+test('mixed purchases show independent 12 and 24 hour payment windows',async t=>{
+ const f=await mount(t,{lots:[win,{...win,id:'SCM-123456789ABC',paymentHours:undefined,deadline:win.end+86400}]});
+ const rows=f.page.locator('.sw-row');
+ assert.match(await rows.nth(0).innerText(),/12 giờ từ lúc thắng/);
+ assert.match(await rows.nth(1).innerText(),/24 giờ từ lúc thắng/);
+ assert.match(await rows.nth(1).innerText(),/Còn 23:59:/);
+ assert.equal(f.tickets,0)
+});

@@ -4,13 +4,17 @@ Caller owns a serialized Ledger transaction (including role/identity checks).
 Only the sale's public price can enter the winner's private cart. No payment,
 withdrawal or inventory change is triggered by a bid, settlement or expiry.
 """
+from contextlib import closing
 import json
 import re
+import sqlite3
 
 from scm_identity import require
 
 
 DAY = 86400
+PAYMENT_HOURS = 12
+PAYMENT_SECONDS = PAYMENT_HOURS * 3600
 LIMIT = 10_000_000_000
 # Exclusive upper boundaries in VND. These are local price bands, not FX rates.
 BANDS = (
@@ -38,7 +42,7 @@ CREATE TABLE IF NOT EXISTS scma_sale(
     CHECK((leader IS NULL AND bids=0) OR (leader IS NOT NULL AND bids>0)),
     CHECK((status IN ('open','empty','cancelled') AND deadline IS NULL) OR
           (status IN ('won','expired','paid') AND leader IS NOT NULL
-           AND deadline IS NOT NULL AND deadline=stop+86400))
+           AND deadline IS NOT NULL AND deadline-stop IN (43200,86400)))
 );
 CREATE TABLE IF NOT EXISTS scma_sale_finish(
     lot TEXT PRIMARY KEY REFERENCES scma_sale(lot),
@@ -72,6 +76,66 @@ CREATE TABLE IF NOT EXISTS scma_sale_bid(
 """
 
 
+def _old_sale_table(db):
+    row = db.execute("SELECT sql FROM sqlite_master WHERE type='table' AND name='scma_sale'").fetchone()
+    if not row:
+        return None
+    sql = row[0]
+    if 'deadline-stopin(43200,86400)' in ''.join(sql.lower().split()):
+        return None
+    # Fail closed on a different schema. Never try to infer the store's columns.
+    require(len(re.findall(r'\bdeadline\s*=\s*stop\s*\+\s*86400\b', sql, re.I)) == 1,
+            'sale_schema')
+    return sql
+
+
+def migrate_deadlines(path, before_upgrade=None):
+    """Allow both 12h and historical 24h deadlines without changing any data.
+
+    SQLite needs a table rebuild to widen a CHECK. This one-use connection
+    disables FK actions only during the locked rebuild. No referencing table
+    is renamed. Any error, including a failed post-check, rolls back the DDL.
+    """
+    with closing(sqlite3.connect(path, timeout=8, isolation_level=None)) as db, db:
+        if not _old_sale_table(db):
+            return
+        db.execute('PRAGMA synchronous=FULL')
+        db.execute('PRAGMA foreign_keys=OFF')
+        db.execute('PRAGMA legacy_alter_table=ON')
+        db.execute('BEGIN IMMEDIATE')
+        old = _old_sale_table(db)
+        if not old:
+            return
+        if before_upgrade:
+            before_upgrade(path, restore=True)
+        require(db.execute('PRAGMA foreign_key_check').fetchone() is None, 'sale_reference')
+        objects = db.execute("""SELECT sql FROM sqlite_master WHERE tbl_name='scma_sale'
+                                AND type IN ('index','trigger') AND sql IS NOT NULL
+                                ORDER BY rowid""").fetchall()
+        new = re.sub(r'\bdeadline\s*=\s*stop\s*\+\s*86400\b',
+                     'deadline-stop IN (43200,86400)', old, flags=re.I)
+        new, replacements = re.subn(r'^CREATE TABLE\s+"?scma_sale"?\s*\(',
+                                    'CREATE TABLE scma_sale_upgrade(', new, flags=re.I)
+        require(replacements == 1, 'sale_schema')
+        db.execute(new)
+        db.execute("""INSERT INTO scma_sale_upgrade(rowid,lot,start,stop,opening,status,leader,price,bids,deadline)
+                      SELECT rowid,* FROM scma_sale""")
+        for a,b in [('scma_sale','scma_sale_upgrade'),('scma_sale_upgrade','scma_sale')]:
+            require(db.execute(f'SELECT rowid,* FROM {a} EXCEPT SELECT rowid,* FROM {b}').fetchone() is None,
+                    'sale_copy')
+        db.execute('DROP TABLE scma_sale')
+        db.execute('ALTER TABLE scma_sale_upgrade RENAME TO scma_sale')
+        for (sql,) in objects:
+            db.execute(sql)
+        require(db.execute('PRAGMA foreign_key_check').fetchone() is None, 'sale_reference')
+        require(db.execute('PRAGMA integrity_check').fetchall() == [('ok',)], 'sale_integrity')
+
+
+def payment_hours(row):
+    # Historical deadlines remain authoritative even after expiry or collection.
+    return (row['deadline'] - row['stop']) // 3600 if row['deadline'] is not None else PAYMENT_HOURS
+
+
 def increment(price):
     for upper, step in BANDS:
         if price < upper:
@@ -103,8 +167,8 @@ def advance(tx, t):
     # more than a day finalizes the lot and immediately expires its unpaid win.
     tx.do("""UPDATE scma_sale SET
              status=CASE WHEN leader IS NULL THEN 'empty' ELSE 'won' END,
-             deadline=CASE WHEN leader IS NULL THEN NULL ELSE stop+86400 END
-             WHERE status='open' AND stop<=?""", t)
+             deadline=CASE WHEN leader IS NULL THEN NULL ELSE stop+? END
+             WHERE status='open' AND stop<=?""", PAYMENT_SECONDS, t)
     tx.do("UPDATE scma_sale SET status='expired' WHERE status='won' AND deadline<=?", t)
 
 
@@ -225,8 +289,8 @@ def public(tx, cid, t):
     advance(tx, t)
     rows = tx.rows("""SELECT s.*,i.title,i.photos FROM scma_sale s JOIN scma_item i ON i.id=s.lot
                     WHERE i.phase='listed' AND s.status<>'cancelled'
-                      AND (s.status='open' OR s.stop>? OR s.leader=?)
-                    ORDER BY s.start DESC, s.lot""", t - DAY, cid)
+                      AND (s.status='open' OR COALESCE(s.deadline,s.stop+?)>? OR s.leader=?)
+                    ORDER BY s.start DESC, s.lot""", DAY, t, cid)
     result = []
     for row in rows:
         key = row['lot']
@@ -237,6 +301,7 @@ def public(tx, cid, t):
         item = dict(id=key, title=row['title'], image=photo_url(key, json.loads(row['photos'])[0]),
                     start=row['start'], end=row['stop'], price=row['price'], opening=row['opening'],
                     step=increment(row['price']), bids=row['bids'], deposit=0, sale=True, proxy=True,
+                    paymentHours=payment_hours(row),
                     status='won' if not winner and status in ('paid', 'expired') else status,
                     next=_floor(row, cid, mine), participants=_people(tx, key),
                     recentBids=[dict(price=b['price'], at=b['at'], mine=b['cid'] == cid) for b in recent])
@@ -259,6 +324,7 @@ def admin(tx, t):
     for row in rows:
         status = _status(row, t)
         row.update(status=status, sale=True, deposit=0, proxy=True, step=increment(row['price']),
+                   paymentHours=payment_hours(row),
                    due=row['price'] if status in ('won', 'paid', 'expired') else None,
                    paid=status == 'paid')
         result[row['lot']] = row

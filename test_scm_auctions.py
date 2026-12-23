@@ -195,8 +195,9 @@ class Auctions(unittest.TestCase):
         self.assertNotIn('deadline', self.card(A))
         self.assertNotIn('due', self.card())
         win = self.card(B)
+        self.assertEqual(win['paymentHours'], 12)
         self.assertEqual((win['status'], win['winner'], win['due'], win['deadline']),
-                         ('won', True, 6001, self.stop + 86400))
+                         ('won', True, 6001, self.stop + 43200))
         self.t = win['deadline']-1
         self.assertEqual(self.card(B)['status'], 'won')
         self.t += 1
@@ -211,7 +212,7 @@ class Auctions(unittest.TestCase):
         self.t = self.stop + 99999
         self.db = Ledger(self.db.path, '', clock=lambda: self.t)
         self.assertEqual(self.card(A)['status'], 'expired')
-        self.assertEqual(self.card(A)['deadline'], self.stop + 86400)
+        self.assertEqual(self.card(A)['deadline'], self.stop + 43200)
 
     def test_paid_result_private_and_persistent_for_keep_stack(self):
         self.publish()

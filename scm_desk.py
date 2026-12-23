@@ -21,6 +21,7 @@ from scm_public import PILOT,PRIVATE,WALLET,SCHEMA as CHECKOUT_SCHEMA,launch,pre
 import scm_exercise
 import scm_checkout
 import scm_auctions
+import scm_phone
 
 ROOT = Path(__file__).resolve().parent
 SERVICE = 'https://scm-ai-manager.onrender.com/scm/auction'
@@ -63,7 +64,8 @@ def decorate(tx, out):
             item=dict(id=lot, title=row['title'], image=photos[0], start=row['start'], end=row['stop'],
                       price=row['opening'], step=row['step'], status='preview', bids=0)
             if out.get('saleMode'):
-                item.update(step=scm_auctions.increment(row['opening']),deposit=0,proxy=True)
+                item.update(step=scm_auctions.increment(row['opening']),deposit=0,proxy=True,
+                            paymentHours=scm_auctions.PAYMENT_HOURS)
             out['lots'].append(item)
         elif lot in visible:
             item=visible[lot]
@@ -224,7 +226,8 @@ def lots(tx,now,sale_mode=False):
             l=active.pop(item['id'])
             item.update(l)
         elif sale_mode:
-            item.update(step=scm_auctions.increment(item['opening']),deposit=0,proxy=True)
+            item.update(step=scm_auctions.increment(item['opening']),deposit=0,proxy=True,
+                        paymentHours=scm_auctions.PAYMENT_HOURS)
         if item['phase']=='preview' and item['stop'] and item['stop']<=now:
             item['status']='expired'
     for l in active.values():
@@ -309,7 +312,7 @@ def overview(engine):
             withdrawals=tx.rows("SELECT id,cid,amount,at,status,payout FROM scma_withdrawal ORDER BY CASE WHEN status IN ('pending','approved') THEN 0 ELSE 1 END,at DESC"),
             review=tx.rows("SELECT lot,cid,oid,amount,code,kind,created FROM scma_intent WHERE status='review' ORDER BY created DESC"))
         if sale_mode:
-            out.update(maximum=scm_auctions.LIMIT,
+            out.update(maximum=scm_auctions.LIMIT,paymentHours=scm_auctions.PAYMENT_HOURS,phones=scm_phone.queue(tx,t),
                        bands=(*scm_auctions.BANDS,(scm_auctions.LIMIT+1,scm_auctions.increment(scm_auctions.LIMIT))))
         else:
             out.update(privateQR=tx.one('SELECT status,expires FROM scma_intent WHERE lot=?',PRIVATE),
@@ -348,7 +351,12 @@ def customer(engine,data):
     with engine.provider.client() as c:
         obj=engine.provider.read(c,'customers/'+cid+'.json',fields='id,first_name,last_name,email,phone')['customer']
     require(canonical_id(obj.get('id'))==cid,'account')
-    return {k:obj.get(k) or '' for k in ('first_name','last_name','email','phone')}
+    result={k:obj.get(k) or '' for k in ('first_name','last_name','email','phone')}
+    if getattr(engine.db,'bid_mode',False):
+        with engine.db.tx() as tx:
+            row=tx.one('SELECT phone FROM scma_phone WHERE cid=?',cid)
+            if row:result['verifiedPhone']=row['phone']
+    return result
 
 
 def check_product(engine,op,data):
@@ -508,6 +516,10 @@ def handle(secret,engine,info,data):
         info['desk_verified']=True
         return result
     if op=='detail':return detail(engine.db,data)
+    if op=='phoneIssue':
+        require(getattr(engine.db,'bid_mode',False),'offline')
+        throttle('phone-issue:'+cid,20)
+        return scm_phone.issue(engine.db,secret,cid,data)
     if op=='checkPhotos':
         throttle('photo-test:'+cid,12)
         return check_photos(engine.db,data.get('photos'))

@@ -54,6 +54,8 @@ class Payment(TestCase):
         self.t+=11
         self.checkout=dict(op='winCheckout',lot=lot,amount=1,customer='244')
         for n,(cid,price) in enumerate([('222',300000),('333',100000)]):
+            with self.db.tx() as tx:
+                tx.do('INSERT INTO scma_phone VALUES(?,?,?)',cid,'0900000'+cid,self.t)
             self.call(cid,dict(op='offer',price=price,version=n,key=str(uuid.uuid4()),lot=lot))
         self.t=seller.T+600
         self.db.tick()
@@ -78,6 +80,7 @@ class Payment(TestCase):
         return o,rows
 
     def test_private_cart_and_no_deposits(self):
+        self.assertEqual(self.won()['deadline'],self.t+43200)
         for op in ('open','bid','pay','topup','maxBid','join','directQR','holdTest','checkout','practiceBid'):
             self.assertRaises(Stop,self.call,'222',dict(op=op))
         self.assertRaises(Stop,self.call,'333',self.checkout)
@@ -85,6 +88,7 @@ class Payment(TestCase):
         self.assertIsNone(self.db.snapshot('222')['wallet'])
         self.assertEqual(self.won()['due'],110000)
         self.assertEqual(self.api.calls,0)
+        self.assertEqual(self.start()['paymentHours'],12)
         self.assertEqual(self.start(),self.start())
         self.assertEqual(self.api.calls,1)
         self.assertTrue(self.api.p['published_on'])

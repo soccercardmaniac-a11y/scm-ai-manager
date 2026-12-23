@@ -17,6 +17,24 @@ class AccountAction(TestCase):
         self.files={shop.ACCOUNT:OLD,shop.CART:CART+shop.REMOVE}
         self.writes=[]
 
+    def test_previous_winner_cart_replaced_only_if_intact(self):
+        old='<section id="scm-wins">24 giờ</section>\n'
+        pinned=(len(old),shop.hashlib.sha256(old.encode()).hexdigest())
+        with patch.object(shop,'OLD_CART_BLOCKS',(pinned,)):
+            previous=old+CART+shop.REMOVE
+            new=shop.sale_updated(shop.CART,previous.replace('\n','\r\n'))
+            self.assertEqual(new,shop.cart_block()+CART+shop.REMOVE)
+            self.assertEqual(new.count('id="scm-wins"'),1)
+            self.assertRaises(shop.Stop,shop.sale_updated,shop.CART,previous.replace('24 giờ','23 giờ'))
+            self.assertRaises(shop.Stop,shop.sale_updated,shop.CART,previous.replace(CART,CART+'!'))
+
+    def test_previous_account_checkout_and_logout_survive_phone_update(self):
+        previous=BASE.replace('</ul>',shop.WINS+shop.LOGOUT+'</ul>')+shop.ACCOUNT_STYLE+shop.WINS_STYLE
+        new=shop.sale_updated(shop.ACCOUNT,previous)
+        self.assertEqual(new.replace(shop.PHONE,''),previous)
+        self.assertEqual(new.count('href="/dau-gia?xac-minh=1"'),1)
+        self.assertEqual(shop.sale_updated(shop.ACCOUNT,new),new)
+
     def publish(self,deadline=1200,*,edit=False,save=True):
         def api(c,method,path):
             if edit:self.files[shop.ACCOUNT]+='<!-- concurrent change -->'

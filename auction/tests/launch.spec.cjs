@@ -24,17 +24,21 @@ async function detail(t,props={},live=true){
   if(u.host==='shop.test'&&u.pathname==='/desk.js')return r.fulfill({contentType:'application/javascript',body:desk});
   if(u.pathname!=='/scm/auction/desk'){errors.push(u.pathname);return r.abort()}
   const d=req.postDataJSON(),ok=json=>r.fulfill({headers,json});
-  if(d.op==='overview')return ok({live,saleMode:true,minimum:1,maximum:1e10,items:[item],review:[],withdrawals:[],now});
+  if(d.op==='overview')return ok({live,phones:item.phones,saleMode:true,minimum:1,maximum:1e10,items:[item],review:[],withdrawals:[],now});
   if(d.op==='detail')return ok({item,history:[],bids:[],holds:[],orders:[],now});
   if(d.op==='photo')return ok({image:'/9j/2Q=='});
   writes.push(d);
+  if(d.op==='phoneIssue'){
+   item.phones[0].stage='sent';
+   return ok({code:'032105',phone:'0900000111',expires:now+300})
+  }
   if(d.op==='finishSale'){
    if(item.bump){
     Object.assign(item,{bids:2,price:2000,participants:2});
     return ok({error:'changed'})
    }
    Object.assign(item,{status:item.bids?'won':'empty',leader:item.bids?'22':null,winnerCart:!!item.bids,
-    scheduledStop:item.stop,stop:now,deadline:item.bids?now+86400:null})
+    scheduledStop:item.stop,stop:now,paymentHours:12,deadline:item.bids?now+43200:null})
   }
   if(d.op==='publishNow')Object.assign(item,{phase:'listed',sale:true,status:'open',start:now});
   return ok({id,saved:true})
@@ -52,7 +56,7 @@ test('missed start needs explicit live sale confirmation, never changes original
  await button('Mở ngay').click();
  const dialog=page.getByRole('dialog');
  const message=await dialog.innerText();
- assert.match(message,/bán thật/);assert.match(message,/11:45:00 24\/12\/26/);assert.match(message,/1\.000₫/);
+ assert.match(message,/bán thật/);assert.match(message,/12 giờ/);assert.match(message,/11:45:00 24\/12\/26/);assert.match(message,/1\.000₫/);
  assert.ok(!message.includes('\\n'));
  await button('Quay lại').click();
  assert.equal(writes.length,0);
@@ -88,7 +92,7 @@ test('early close is separate from cancelling and confirms the full price and de
  assert.ok(await button('Hủy phiên').isEnabled());
  await button('Kết thúc ngay').click();
  const message=await page.getByRole('dialog').innerText();
- assert.match(message,/Giá chốt 1\.000₫/);assert.match(message,/24 giờ/);
+ assert.match(message,/Giá chốt 1\.000₫/);assert.match(message,/12 giờ/);
  await button('Quay lại').click();assert.deepEqual(writes,[]);
  await button('Kết thúc ngay').click();await button('Xác nhận kết thúc').click();
  await page.getByText('Đã đưa vào giỏ người thắng.',{exact:false}).waitFor();
@@ -97,7 +101,7 @@ test('early close is separate from cancelling and confirms the full price and de
  assert.equal(x.price,1000);assert.equal(x.stop,now+86340);assert.equal(x.bids,1);assert.equal(x.participants,1);
  assert.equal(x.rev,5);assert.equal(x.id,id);
  assert.equal(await button('Kết thúc ngay').count(),0);
- assert.ok(await page.getByText('11:46:00 24/12/26',{exact:true}).isVisible())
+ assert.ok(await page.getByText('23:46:00 23/12/26',{exact:true}).isVisible())
 });
 test('rejects stale price and asks for a new explicit confirmation',async t=>{
  const {page,button,writes}=await detail(t,{...running,bump:true});
@@ -114,4 +118,34 @@ test('empty auction clearly promises no winner or order',async t=>{
  const {button,page}=await detail(t,{...running,bids:0,leader:null,participants:0});
  await button('Kết thúc ngay').click();
  assert.match(await page.getByRole('dialog').innerText(),/không có người thắng/)
+});
+
+test('manager still sees the original deadline for a winner before the change',async t=>{
+ const {page}=await detail(t,{...running,status:'won',start:now-3600,stop:now-60,deadline:now-60+86400});
+ await page.getByText('24 giờ sau khi chốt',{exact:true}).waitFor();
+ assert.ok(await page.getByText('11:45:00 24/12/26',{exact:true}).isVisible())
+});
+test('phone queue masks phone until deliberate issuance, drops plaintext on close',async t=>{
+ const token='c'.repeat(32);
+ const {page,button,writes}=await detail(t,{phones:[{id:token,cid:'222',stage:'queued',created:now,expires:now+86400,masked:'09••• ••111'}]});
+ await button('Danh sách phiên').click();
+ await page.getByRole('button',{name:/Xác thực SĐT/}).click();
+ await button('Cấp mã').click();
+ await button('Quay lại').click();
+ assert.equal(writes.length,0);
+ assert.equal(await page.getByText('0900000111').count(),0);
+ await button('Cấp mã').click();
+ await button('Cấp mã ngay').click();
+ const modal=page.getByRole('dialog');
+ await modal.getByText('032105').waitFor();
+ assert.equal(writes.length,1);
+ assert.equal(writes[0].id,token);
+ assert.equal(writes[0].confirm,'phoneIssue');
+ assert.equal(await modal.locator('a').nth(0).getAttribute('href'),'tel:0900000111');
+ assert.equal(await modal.locator('a').nth(1).getAttribute('href'),'sms:0900000111');
+ await button('Đóng').click();
+ await page.getByText('Chờ khách nhập mã').waitFor();
+ assert.equal(await page.getByText('032105').count(),0);
+ assert.equal(await button('Cấp mã').count(),0);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
 });

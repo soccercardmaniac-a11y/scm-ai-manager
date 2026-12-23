@@ -75,14 +75,16 @@ class SaleDesk(unittest.TestCase):
         details=desk.detail(self.db,dict(id=lot))
         item=details['item']
         self.assertEqual((item['status'],item['leader'],item['price'],item['due']),('won','222',price,price))
-        self.assertEqual((item['scheduledStop'],item['stop'],item['deadline']),(T+600,closed,closed+86400))
+        self.assertEqual(item['paymentHours'],12)
+        self.assertEqual((item['scheduledStop'],item['stop'],item['deadline']),(T+600,closed,closed+43200))
         self.assertTrue(item['winnerCart'])
         self.assertEqual([a['at'] for a in details['history'] if a['action']=='finishSale'],[closed])
         winner=self.db.snapshot('222')
         self.assertIsNone(winner.get('wallet'))
         card=winner['lots'][0]
         self.assertTrue(card['winner'])
-        self.assertEqual((card['end'],card['due'],card['deadline'],card['deposit']),(closed,price,closed+86400,0))
+        self.assertEqual(card['paymentHours'],12)
+        self.assertEqual((card['end'],card['due'],card['deadline'],card['deposit']),(closed,price,closed+43200,0))
         for cid in (None,'333'):
             other=self.db.snapshot(cid)['lots'][0]
             for key in ['winner','due','deadline','leader','orderId']:self.assertNotIn(key,other)
@@ -94,7 +96,7 @@ class SaleDesk(unittest.TestCase):
                              dict(stop=closed,rev=command['rev']+1))
             for table in ['scma_member','scma_hold','scma_intent','scma_event','scma_winpay']:
                 self.assertIsNone(tx.one('SELECT 1 FROM '+table))
-        self.t=closed+86399
+        self.t=closed+43199
         self.assertEqual(self.db.snapshot('222')['lots'][0]['status'],'won')
         self.t+=1
         self.assertEqual(self.db.snapshot('222')['lots'][0]['status'],'expired')
@@ -152,7 +154,7 @@ class SaleDesk(unittest.TestCase):
         self.t=T+600
         self.assertRaises(Stop,desk.mutate,self.engine,OWNER,command)
         item=desk.detail(self.db,dict(id=lot))['item']
-        self.assertEqual((item['status'],item['stop'],item['deadline']),('won',self.t,self.t+86400))
+        self.assertEqual((item['status'],item['stop'],item['deadline']),('won',self.t,self.t+43200))
 
     def test_publish_now_from_draft_or_preview(self):
         for preview,start in [(False,None),(True,T-60),(False,T)]:
@@ -207,9 +209,11 @@ class SaleDesk(unittest.TestCase):
         draft=desk.detail(self.db,dict(id=lot))['item']
         key=draft['photos'][0]
         self.assertEqual(draft['step'],sale.increment(1))
+        self.assertEqual(draft['paymentHours'],12)
         self.assertRaisesRegex(Stop,'missing',desk.photo_bytes,self.db,lot,key,True)
         self.write('preview',id=lot,rev=1)
         self.assertEqual(self.db.snapshot()['lots'][0]['deposit'],0)
+        self.assertEqual(self.db.snapshot()['lots'][0]['paymentHours'],12)
         self.assertRaisesRegex(Stop,'changed',self.write,'publishSale',id=lot,rev=1)
         command=cmd('publishSale',id=lot,rev=2)
         self.assertEqual(desk.mutate(self.engine,OWNER,command),desk.mutate(self.engine,OWNER,command))
@@ -252,7 +256,7 @@ class SaleDesk(unittest.TestCase):
         self.t=T+600
         details=desk.detail(self.db,dict(id=lot))
         item=details['item']
-        self.assertEqual((item['leader'],item['due'],item['deadline']),('222',1,self.t+86400))
+        self.assertEqual((item['leader'],item['due'],item['deadline']),('222',1,self.t+43200))
         self.assertEqual(details['bids'][0]['price'],1)
         self.assertNotIn('246810',json.dumps(details))
         self.assertEqual(details['holds'],[])
@@ -260,7 +264,7 @@ class SaleDesk(unittest.TestCase):
         self.assertRaisesRegex(Stop,'missing',desk.customer,self.engine,dict(customer='333'))
         self.engine.provider.read=lambda *a,**kw:dict(customer=dict(id='222',first_name='An'))
         self.assertEqual(desk.customer(self.engine,dict(customer='222'))['first_name'],'An')
-        self.t+=86400
+        self.t+=43200
         self.assertEqual(desk.detail(self.db,dict(id=lot))['item']['status'],'expired')
 
     def test_stack_requires_matching_paid_order_and_only_once(self):

@@ -1,6 +1,7 @@
 """Scoped Sapo UI release. Only revise the exact two reviewed account/cart templates."""
 from pathlib import Path
 import json
+import hashlib
 import time
 from auction_release import BASE, THEME
 from scm_identity import require, Stop
@@ -56,6 +57,8 @@ update();
 
 WINS=TOPUP.replace('scm-topup','scm-wins').replace('/dau-gia?nap-vi=1','/cart#scm-wins').replace('Nạp tiền vào ví SCM','Giỏ thắng đấu giá')
 WINS_STYLE=TOPUP_STYLE.replace('scm-topup','scm-wins').replace('scm-account-topup','scm-account-wins')
+PHONE="""{% if customer %}<li class="scm-phone-row"><a href="/dau-gia?xac-minh=1">Xác thực số điện thoại đấu giá</a></li>{% endif %}
+                    """
 
 
 def cart_block():
@@ -66,14 +69,21 @@ def cart_block():
             +'<style>'+css+'</style><script>'+js+'</script></section>{% endif %}\n')
 
 
+OLD_CART_BLOCKS=((16266,'59732c2d5359924734d3723689a8c1e3e03ae8773dc8092cab3ea28e2839b9d6'),)
+
 def original(key,text):
     if key==CART and text.rstrip('\r\n').endswith(REMOVE):
         body=text.rstrip('\r\n')[:-len(REMOVE)]
-        if 'id="scm-wins"' in body:body=body.removeprefix(cart_block())
+        if 'id="scm-wins"' in body:
+            current=cart_block()
+            if body.startswith(current):return body[len(current):]
+            for count,expected in OLD_CART_BLOCKS:
+                if hashlib.sha256(body[:count].encode()).hexdigest()==expected:
+                    return body[count:]
         return body
     if key==ACCOUNT:
         current=text.replace('\r\n','\n').rstrip('\r\n')
-        for row,style in ((WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(TOPUP+LOGOUT,ACCOUNT_STYLE+TOPUP_STYLE),(LOGOUT,ACCOUNT_STYLE)):
+        for row,style in ((PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(TOPUP+LOGOUT,ACCOUNT_STYLE+TOPUP_STYLE),(LOGOUT,ACCOUNT_STYLE)):
             if current.endswith(style) and current.count(row+'</ul>')==1:
                 return current[:-len(style)].replace(row+'</ul>','</ul>',1)
     return text
@@ -92,7 +102,7 @@ def sale_updated(key,text):
     if key==CART:
         return cart_block()+base+REMOVE
     require(base.count('</ul>')==1 and '/account/logout' not in base and 'scm-wins' not in base,'anchor')
-    return base.replace('</ul>',WINS+LOGOUT+'</ul>')+ACCOUNT_STYLE+WINS_STYLE
+    return base.replace('</ul>',PHONE+WINS+LOGOUT+'</ul>')+ACCOUNT_STYLE+WINS_STYLE
 
 
 def run(c,api,asset,info):
