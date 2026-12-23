@@ -27,7 +27,7 @@ class El{
 async function view(options={}){
  const el=Object.fromEntries(['scm-live','sl-wallet','sl-lots','sl-modal','sl-demo','sl-body','sl-dialog-title','sl-error','sl-notice','sl-proof','sl-fund','sl-count','sl-settle'].map(s=>[s,new El(s)]));
  el['sl-proof'].content={textContent:options.guest?'':'11.unused'};
- if(options.panel)el['sl-contact']={content:{textContent:'buyer@example.test'},remove(){}};
+ if(options.panel||options.preview)el['sl-contact']={content:{textContent:'buyer@example.test'},remove(){}};
  const root=el['scm-live'],lots=el['sl-lots'],wallet=el['sl-wallet'],body=el['sl-body'];
  root.append(lots,wallet,new El('.sl-rules'),new El('[data-sl="refresh"]'),new El('[data-sl="close"]'));
  lots.append(new El('empty'));
@@ -39,18 +39,26 @@ async function view(options={}){
  const ticket={code:'SCMA'+'F'.repeat(24),amount:20000,expires:now+300,variant:'244307329',status:'created',kind:'topup',...options.ticket};
  if(options.resume)w.topup=ticket;
  const cart={item_count:0,items:[],note:'',...options.cart};
- const actions=[],calls=[];
+ const actions=[],calls=[],noteWrites=[];
  const json=d=>({ok:true,json:()=>structuredClone(d)});
  const fetch=async(url,params)=>{
   if(url.includes('?page='))return {ok:true,text:()=>'<template id="sl-proof">11.'+url.split('?page=')[1]+'.'+'a'.repeat(64)+'</template>'};
-  if(url==='/cart.js'){actions.push('read');return json(cart)}
+  if(url==='/cart.js'){
+   actions.push('read');
+   if(options.failPreview&&actions.length===1)return {ok:false};
+   return json(cart)
+  }
   if(url==='/cart/add.js'){
    actions.push('add');
    if(options.lost)throw Error('lost response');
    Object.assign(cart,{item_count:1,items:[{variant_id:Number(params.body.get('variantId')),quantity:Number(params.body.get('quantity'))}],total_price:20000,...options.added});
    return json(cart)
   }
-  if(url==='/cart/update.js'){actions.push('note');cart.note=params.body.get('note');return json(cart)}
+  if(url==='/cart/update.js'){
+   actions.push('note');
+   noteWrites.push({before:structuredClone(cart),fields:Object.fromEntries(params.body)});
+   cart.note=params.body.get('note');return json(cart)
+  }
   const o=JSON.parse(params.body);
   if(o.op==='challenge')return json({challenge:'a'.repeat(48),pages:[100000001,600000001]});
   if(o.op==='view')return json(state);
@@ -75,12 +83,14 @@ async function view(options={}){
  const find=(e,text)=>e.all().find(b=>b.textContent===text);
  const click=async(e,text)=>{const b=find(e,text);assert.ok(b,text);await b.click();await turn()};
  await turn();
- return {lot:lots,wallet,body,w,item,cart,ticket,window,calls,actions,find,click,el}
+ return {lot:lots,wallet,body,w,item,cart,ticket,window,calls,actions,noteWrites,find,click,el}
 }
 const start='Nạp ví 20.000₫ qua QR',confirm='Xác nhận nạp qua Sapo',join='Cọc 20.000₫ bằng ví SCM';
 const resume='Tiếp tục nạp ví',again='Tôi chưa đặt đơn · Mở lại Sapo';
 const old={kind:'deposit',status:'review',expires:1,legacySwitch:true,code:'SCMA'+'B'.repeat(24)};
 const exact={item_count:1,items:[{variant_id:244307329,quantity:1}],total_price:20000,total_discount:0,note:'SCMA'+'F'.repeat(24)};
+const stale={kind:'topup',status:'expired',expires:1,variant:'244307329',amount:20000,code:'SCMA'+'C'.repeat(24)};
+const staleLine={...exact,note:stale.code,items:[{...exact.items[0],sku:'SCM-AUCTION-HOLD-20000',requires_shipping:false}]};
 
 test('Sign-in and explicit activation before funding. No public inline QR',async()=>{
  const guest=await view({guest:true,state:{opened:false,wallet:null}});
@@ -129,8 +139,9 @@ test('Hand only an exact wallet cart to the compact Sapo panel after confirmatio
  const s=await view({panel});
  await s.click(s.wallet,start);
  assert.equal(shown.length,0);
+ assert.deepEqual(s.actions,['read']);
  await s.click(s.body,confirm);
- assert.deepEqual(s.actions,['read','topup','read','checkout','read','add','read','note','read']);
+ assert.deepEqual(s.actions,['read','read','topup','read','checkout','read','add','read','note','read']);
  assert.equal(shown.length,1);
  const [checkout]=shown;
  assert.equal(checkout.buyer,'buyer@example.test');
@@ -157,6 +168,148 @@ test('Refuse unrelated cart or note before mint, before lease and after lease',a
  ]){
   const s=await view(options);await s.click(s.lot,start);await s.click(s.body,confirm);
   assert.deepEqual(s.actions,actions)
+ }
+});
+test('Signed-in funding preview checks the empty cart without starting a payment',async()=>{
+ const s=await view({preview:true,search:'?nap-vi=1'});
+ assert.deepEqual(s.actions,['read']);
+ assert.match(s.body.all().map(e=>e.textContent).join(' '),/Giỏ trống/i);
+ assert.deepEqual(s.calls,[]);
+ assert.notEqual(s.find(s.body,confirm).disabled,true)
+});
+test('Activating a wallet from the funding link still previews the cart before confirmation',async()=>{
+ const s=await view({preview:true,search:'?nap-vi=1',state:{opened:false,wallet:null}});
+ await s.click(s.body,'Xác nhận kích hoạt');
+ assert.deepEqual(s.actions,['open','read']);
+ assert.match(s.body.all().map(e=>e.textContent).join(' '),/Giỏ trống/i);
+ assert.notEqual(s.find(s.body,confirm).disabled,true)
+});
+test('A failed cart read shows a connection problem and permits a safe retry',async()=>{
+ const s=await view({preview:true,failPreview:true});
+ await s.click(s.wallet,start);
+ assert.equal(s.find(s.body,confirm).disabled,true);
+ assert.match(s.body.all().map(e=>e.textContent).join(' '),/Chưa đọc được giỏ Sapo/);
+ await s.click(s.body,'Kiểm tra lại giỏ');
+ assert.notEqual(s.find(s.body,confirm).disabled,true);
+ assert.deepEqual(s.actions,['read','read']);
+ assert.deepEqual(s.calls,[])
+});
+test('Replacing a personal note requires consent to the exact value seen in the preview',async()=>{
+ for(const mode of ['denied','changed','approved']){
+  const s=await view({preview:true,cart:{note:'keep',total_price:0}});
+  await s.click(s.wallet,start);
+  assert.deepEqual(s.actions,['read']);
+  const choice=s.body.all().find(e=>e.tag==='input'&&e.type==='checkbox');
+  assert.ok(choice);
+  assert.ok(!choice.checked);
+  if(mode!=='denied'){choice.checked=true;choice.onchange?.()}
+  if(mode==='changed')s.cart.note='new note';
+  const go=s.find(s.body,confirm);
+  if(!go.disabled)await s.click(s.body,confirm);
+  if(mode==='approved'){
+   assert.equal(s.actions.at(-1),'/checkout');
+   assert.equal(s.noteWrites.length,1);
+   assert.equal(s.noteWrites[0].before.note,'keep');
+   assert.equal(s.cart.note,s.ticket.code)
+  }else{
+   assert.deepEqual(s.actions.filter(x=>x!=='read'),[]);
+   assert.equal(s.cart.note,mode==='changed'?'new note':'keep')
+  }
+ }
+});
+test('A closed wallet reference in an empty cart is replaced only after verifying the dedicated item',async()=>{
+ for(const status of ['expired','voided']){
+  const s=await view({wallet:{topup:{...stale,status}},cart:{total_price:0,note:stale.code}});
+  await s.click(s.wallet,start);
+  assert.deepEqual(s.actions,[]);
+  await s.click(s.body,confirm);
+  assert.deepEqual(s.actions.filter(x=>x!=='read'),['topup','checkout','add','note','/checkout']);
+  assert.equal(s.noteWrites.length,1);
+  const [{before,fields}]=s.noteWrites;
+  assert.equal(before.note,stale.code);
+  assert.equal(before.total_price,20000);
+  assert.deepEqual(before.items,exact.items);
+  assert.deepEqual(fields,{note:s.ticket.code});
+  assert.equal(s.cart.note,s.ticket.code)
+ }
+});
+test('Reusing the exact expired wallet line does not add a second item',async()=>{
+ const s=await view({wallet:{topup:stale},cart:staleLine});
+ await s.click(s.wallet,start);await s.click(s.body,confirm);
+ assert.deepEqual(s.actions.filter(x=>x!=='read'),['topup','checkout','note','/checkout']);
+ assert.deepEqual(s.noteWrites,[{before:staleLine,fields:{note:s.ticket.code}}]);
+ assert.equal(s.cart.item_count,1)
+});
+test('The previous hidden line becomes visible again when Sapo restores the wallet item',async()=>{
+ const s=await view({wallet:{topup:stale},cart:{note:stale.code},afterLease:staleLine});
+ await s.click(s.lot,start);await s.click(s.body,confirm);
+ assert.deepEqual(s.actions.filter(x=>x!=='read'),['topup','checkout','note','/checkout']);
+ assert.equal(s.cart.item_count,1);
+ assert.equal(s.cart.note,s.ticket.code)
+});
+test('Cart add resets the stale note without changing quantity or price',async()=>{
+ const s=await view({wallet:{topup:stale},cart:{note:stale.code},added:{note:null}});
+ await s.click(s.lot,start);await s.click(s.body,confirm);
+ assert.deepEqual(s.actions.filter(x=>x!=='read'),['topup','checkout','add','note','/checkout']);
+ assert.equal(s.cart.note,s.ticket.code)
+});
+test('A normal purchase keeps its own items and delivery notes on funding preview and retry',async()=>{
+ const goods={note:'Leave at the counter',item_count:1,items:[{variant_id:1234,quantity:1}],total_price:35000};
+ const s=await view({preview:true,cart:goods});
+ await s.click(s.lot,start);
+ assert.equal(s.find(s.body,confirm).disabled,true);
+ assert.equal(s.find(s.body,'Xem giỏ hàng').href,'/cart');
+ assert.deepEqual(s.cart,goods);
+ assert.deepEqual(s.actions,['read']);
+ Object.assign(s.cart,{items:[],item_count:0,total_price:0,note:null});
+ await s.click(s.body,'Kiểm tra lại giỏ');
+ assert.equal(s.find(s.body,confirm).disabled,false);
+ assert.deepEqual(s.actions,['read','read'])
+});
+test('Empty cart can resume its own current note without minting another ticket',async()=>{
+ const s=await view({resume:true,cart:{note:exact.note,total_price:0}});
+ await s.click(s.lot,resume);await s.click(s.body,again);
+ assert.deepEqual(s.calls.map(c=>c.op),['checkout']);
+ assert.equal(s.actions.filter(x=>x==='add').length,1);
+ assert.equal(s.actions.at(-1),'/checkout');
+ assert.equal(s.cart.note,s.ticket.code)
+});
+test('Whitespace and zero-valued Sapo cart representations are accepted',async()=>{
+ for(const cart of [{note:' \t\n '},{item_count:'0',total_price:0},{items:null,total_price:0},{item_count:'0',items:null,total_price:0,note:null}]){
+  const s=await view({cart});await s.click(s.wallet,start);await s.click(s.body,confirm);
+  assert.deepEqual(s.actions.filter(x=>x!=='read'),['topup','checkout','add','note','/checkout']);
+  assert.equal(s.cart.note,s.ticket.code)
+ }
+});
+test('Stale references never authorize retail items, inconsistent totals or unrelated notes',async()=>{
+ for(const changes of [
+  {note:'keep'},{note:old.code},{note:stale.code+' plus gift wrap'},
+  {note:stale.code,total_price:35000},{note:stale.code,total_discount:1},
+  {...staleLine,total_price:35000},{...staleLine,note:old.code},{...staleLine,items:[...staleLine.items,{variant_id:5,quantity:1}]},
+  ...[{variant_id:5},{quantity:2},{requires_shipping:true},{sku:'RETAIL'}].map(x=>({...staleLine,items:[{...staleLine.items[0],...x}]}))
+ ]){
+  const s=await view({wallet:{topup:stale},cart:changes});
+  await s.click(s.wallet,start);await s.click(s.body,confirm);
+  assert.deepEqual(s.actions,['read'],JSON.stringify(changes));
+  assert.equal(s.cart.note,changes.note)
+ }
+});
+test('Only a valid old wallet ticket can be replaced automatically',async()=>{
+ for(const changes of [{amount:1},{variant:'123'},{kind:'deposit'},{code:'ordinary note'}]){
+  const topup={...stale,...changes};
+  const s=await view({wallet:{topup},cart:{note:topup.code}});
+  await s.click(s.wallet,start);await s.click(s.body,confirm);
+  assert.deepEqual(s.actions,['read'],JSON.stringify(changes));
+  assert.equal(s.cart.note,topup.code)
+ }
+});
+test('A note changed in another tab is never overwritten during recovery',async()=>{
+ for(const stage of ['afterTopup','afterLease','added']){
+  const s=await view({wallet:{topup:stale},cart:{note:stale.code},[stage]:{note:'keep'}});
+  await s.click(s.wallet,start);await s.click(s.body,confirm);
+  assert.equal(s.cart.note,'keep');
+  assert.deepEqual(s.noteWrites,[]);
+  assert.ok(!s.actions.includes('/checkout'))
  }
 });
 test('An exact resume never touches the existing item. Any mismatch blocks even the lease',async()=>{
