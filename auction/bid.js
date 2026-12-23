@@ -517,16 +517,16 @@ function actions(i,box){
  if(i.winner){if(filter==='wins'&&logged&&state.verified)winnerInfo(i,box);return}
  if(i.status==='upcoming'){box.append(p('Bắt đầu lúc '+when(i.start)));return}
  if(i.ownListing){box.append(p(i.partnerSingle?'Phiên của bạn · Thẻ lẻ':'Phiên của bạn · Kho Supplies'));return}
- if(!active(i)||state.manager||state.auctionBanned||stale())return;
- if(!state.live||!opened(i)){box.append(p(i.next>cap?'Đã đạt mức giới hạn.':'Tạm dừng nhận giá.'));return}
- 
- if(direct&&!i.leading)box.append(pair('Đặt từ',vnd(i.next)));
- if(!logged){box.append(login('Đăng nhập để đặt giá'));return}
- if(needsProfile()){
-  const stage=phoneStage();
-  box.append(button(stage==='email'?'Bổ sung email để đặt giá':stage==='contact'?'Bổ sung số để đặt giá':stage==='unavailable'?'Kiểm tra thông tin':'Xác minh để đặt giá',()=>openPhone()));return
+ if(!active(i)||state.auctionBanned||stale())return;
+ const cta=en?'Place bid':'Đấu giá';
+ if(state.manager){
+  box.append(button(cta,()=>show(cta,make('h3',labelOf(i)),p(en?'Preview only. Store owners cannot bid.':'Chế độ xem của chủ shop. Tài khoản quản trị không thể trả giá.'))));return
  }
- if(allowed(i))box.append(button(en?'Place bid':'Đấu giá',()=>bid(i)))
+ if(!state.live||!opened(i)){box.append(p(i.next>cap?'Đã đạt mức giới hạn.':'Tạm dừng nhận giá.'));return}
+ if(direct&&!i.leading)box.append(pair('Đặt từ',vnd(i.next)));
+ if(!logged)box.append(login(cta));
+ else if(needsProfile())box.append(button(cta,()=>openPhone()));
+ else if(allowed(i))box.append(button(cta,()=>bid(i)))
 }
 // Live catalogue
 const kinds={box:'Box',pack:'Pack',single:'Thẻ lẻ',supplies:'Supplies',other:'Khác'};

@@ -162,7 +162,9 @@ test('opening a shared link as its winner never surfaces private order, wallet o
 test('manager cannot bid and can open signed in administration',async t=>{
  const {page}=await shop(t,{manager:true,width:1280});assert.equal(await page.isVisible('#sl-manager'),true);
  assert.equal(await page.getByRole('link',{name:'Quản lý đối tác',exact:true}).getAttribute('href'),'/dau-gia?doi-tac=1');
- assert.equal(await page.locator('.sl-lot .sl-btn').count(),0);
+ await page.locator('.sl-lot').getByRole('button',{name:'Đấu giá',exact:true}).click();
+ assert.match(await page.locator('#sl-body').innerText(),/quản trị không thể trả giá/);
+ assert.equal(await page.locator('#sl-max').count(),0);
  const desk=await shop(t,{manager:true,path:'/dau-gia?quan-tri=1'});await desk.page.getByText('desk mount ok').waitFor();
  assert.equal(desk.calls.find(r=>r.op==='view').desk,true)
 });
@@ -226,7 +228,7 @@ test('email form uses a fresh signed session and never submits an offer or repea
  }});
  assert.equal(await page.locator('#sl-wins a[href="/cart"]').count(),1);
  assert.equal(await page.getByRole('button',{name:'Đấu giá',exact:true}).count(),0);
- await click('Bổ sung email để đặt giá');
+ await click('Đấu giá');
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  for(const invalid of ['','sample','abc@example','@example.test']){
   await page.fill('#sl-email',invalid);await click('Lưu email');
@@ -256,7 +258,7 @@ test('contact-only mode saves missing contacts in sequence with no OTP, fake ver
   if(req.op==='phoneSave'){s.phone={...s.phone,present:true,masked:'09••• ••678'};return {verified:true,now,phone:s.phone}}
   return {error:'invalid'}
  }});
- await click('Bổ sung email để đặt giá');
+ await click('Đấu giá');
  await page.fill('#sl-email','contact@example.test');await click('Lưu và tiếp tục');
  await page.fill('#sl-number','0123');await click('Lưu số điện thoại');
  assert.match(await page.locator('#sl-error').innerText(),/di động Việt Nam/);
@@ -296,7 +298,7 @@ test('stale email response from offer opens the update form and never retries th
  const {page,click,calls}=await shop(t,{change:(r,s)=>{s.email=emailMissing;return {error:'email_required'}}});
  await click('Đấu giá');await click('Xem lại giá');await click('Xác nhận đặt giá');
  await page.locator('#sl-email').waitFor();await click('Đóng');
- await page.getByRole('button',{name:'Bổ sung email để đặt giá'}).waitFor();
+ await page.getByRole('button',{name:'Đấu giá'}).waitFor();
  assert.equal(calls.filter(r=>r.op==='offer').length,1)
 });
 test('unavailable contact checks keep bidding locked until a successful refresh',async t=>{
@@ -314,7 +316,7 @@ test('customer must verify before offering, older wins stay payable without a ph
  assert.equal(await page.getByRole('button',{name:'Đấu giá',exact:true}).count(),0);
  assert.equal(await page.locator('#sl-wins a[href="/cart"]').count(),1);
  assert.match(await page.locator('#sl-phone').innerText(),/Xác minh số điện thoại/);
- await click('Xác minh để đặt giá');
+ await click('Đấu giá');
  await page.fill('#sl-number','1234');await click('Gửi yêu cầu xác minh');
  assert.match(await page.locator('#sl-error').innerText(),/di động Việt Nam/);
  assert.deepEqual(calls.map(r=>r.op),['challenge','view'])
@@ -389,7 +391,7 @@ test('server-side phone gate invalidates stale bidding UI without resubmitting',
  const {page,click,calls}=await shop(t,{change:(_,s)=>{s.phone=unverified;return {error:'phone_required'}}});
  await click('Đấu giá');await click('Xem lại giá');await click('Xác nhận đặt giá');
  await page.locator('#sl-number').waitFor();await click('Đóng');
- await page.getByRole('button',{name:'Xác minh để đặt giá'}).waitFor();
+ await page.getByRole('button',{name:'Đấu giá'}).waitFor();
  assert.equal(calls.filter(r=>r.op==='offer').length,1)
 });
 test('server timer expiry disables old code and permits an explicit new request',async t=>{
@@ -563,5 +565,16 @@ test('graded boxes show their actual card count without inferring packs',async t
   assert.match(await page.locator('.sl-facts').innerText(),/3 (thẻ|cards)/);
   assert.doesNotMatch(await page.locator('.sl-facts').innerText(),/pack/i);
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ }
+});
+
+test('the bid call to action stays visible to visitors and owner previews on both browse layouts',async t=>{
+ for(const [path,label] of [['/dau-gia','Đấu giá'],['/dau-gia?lang=en&hien-thi=danh-sach','Place bid']]){
+  const guest=await shop(t,{logged:false,path});
+  assert.match(await guest.page.locator('.sl-lot').getByRole('link',{name:label,exact:true}).getAttribute('href'),/^\/account\/login/);
+  const owner=await shop(t,{manager:true,path});
+  await owner.page.locator('.sl-lot').getByRole('button',{name:label,exact:true}).click();
+  assert.equal(await owner.page.locator('#sl-max').count(),0);
+  assert.ok(owner.calls.every(d=>['view','challenge'].includes(d.op)));
  }
 });
