@@ -37,7 +37,31 @@ async function shop(t,width=375){
  const click=name=>page.getByRole('button',{name,exact:true}).click();
  return {page,lots,ids,click}
 }
-test('list and grid keep filters, square pictures, direct actions, details and live updates at mobile and desktop widths',async t=>{
+test('grid and list keep sharing beside the price and reserve extra information for the detail page',async t=>{
+ const {page,click}=await shop(t,320);
+ const cards=page.locator('.sl-lot');
+ for(const view of ['Lưới','Danh sách']){
+  await click(view);
+  assert.equal(await cards.locator('.sl-price').getByRole('button',{name:'Chia sẻ',exact:true}).count(),5);
+  assert.equal(await cards.locator('.sl-stats,.sl-more,details,.sl-description').count(),0);
+  assert.doesNotMatch((await cards.allInnerTexts()).join('\n'),/Chưa có lượt đặt|\d+ lượt đặt|\d+ người|Xem nhanh|Đặt từ|Bước giá hiện tại|Supplies/);
+  for(const width of [320,390,1280]){
+   await page.setViewportSize({width,height:840});
+   const inline=await cards.locator('.sl-price').evaluateAll(prices=>prices.every(price=>{
+    const label=price.querySelector('p').getBoundingClientRect(),share=price.querySelector('.sl-share').getBoundingClientRect();
+    return share.width>0&&share.left>=label.right-1&&share.top<label.bottom&&share.bottom>label.top
+   }));
+   assert.ok(inline,view+' at '+width)
+  }
+ }
+ await page.locator('[data-lot="pack"] h2 a').click();
+ const detail=page.locator('.sl-product [data-lot="pack"]');
+ await detail.locator('.sl-description').waitFor();
+ assert.match(await detail.locator('.sl-stats').textContent(),/Pack8 lượt đặt8 người/);
+ assert.match(await detail.innerText(),/Bước giá hiện tại/);
+ assert.match(await detail.innerText(),/Đặt từ\s*76\.000₫/)
+});
+test('list and grid keep filters, square pictures, direct actions and live updates at mobile and desktop widths',async t=>{
  const {page,lots,ids,click}=await shop(t,320);
  assert.equal(await page.locator('.sl-grid .sl-lot').count(),5);
  assert.equal(await page.getByRole('button',{name:'Lưới',exact:true}).getAttribute('aria-pressed'),'true');
@@ -54,10 +78,10 @@ test('list and grid keep filters, square pictures, direct actions, details and l
  }
  assert.equal(await page.locator('.sl-grid .sl-btn[href*="/account/login"]').count(),4);
  assert.equal(await page.locator('.sl-grid .sl-share').count(),4);
- await page.locator('[data-lot="box"] summary').click();
  lots[0].price=80000;lots[0].bids=1;
  await page.locator('#sl-refresh').click();await page.locator('[data-lot="box"] .sl-price').getByText('80.000₫').waitFor();
- assert.ok(await page.isVisible('[data-lot="box"] .sl-description'));
+ assert.ok(await page.locator('[data-lot="box"] .sl-price').getByText('Giá hiện tại').isVisible());
+ assert.equal(await page.locator('.sl-lot :is(.sl-stats,details,.sl-description)').count(),0);
  await page.reload();await page.waitForSelector('.sl-grid .sl-lot');
  await click('Danh sách');assert.equal(await page.locator('.sl-grid').count(),0);
  assert.equal(new URL(page.url()).searchParams.get('hien-thi'),'danh-sach');
@@ -180,7 +204,8 @@ test('a lot opens from the photo, title and card without interfering with action
  lots[0].specs={boxes:1,packs:10,cards:6,notes:'Có thể gặp thẻ đánh số. <img onerror=bad>'};
  lots[0].photos=['/img','/img?second'];
  await page.locator('#sl-refresh').click();
- await box.getByText('10 pack/box · 6 thẻ/pack').waitFor();
+ await page.locator('#sl-refresh:not([aria-busy])').waitFor();
+ assert.equal(await box.locator('.sl-description,details').count(),0);
  const detail='https://shop.test/dau-gia?page=45670101';
  const check=async()=>{
   await page.waitForURL(detail);await box.locator('.sl-facts').waitFor();

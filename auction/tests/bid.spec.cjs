@@ -70,7 +70,7 @@ test('signed-in customer without wallet submits private maximum only after expli
   return s
  }});
  assert.equal(await page.isVisible('#sl-legacy'),false);
- await click('Đặt giá tối đa');const field=page.locator('#sl-max');
+ await click('Đấu giá');const field=page.locator('#sl-max');
  assert.equal(await field.inputValue(),'25.000');
  await click('Tăng một bước');assert.equal(await field.inputValue(),'30.000');
  for(const n of ['2.0','24.999','10.000.000.001','1e7']){
@@ -87,12 +87,29 @@ test('signed-in customer without wallet submits private maximum only after expli
   assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/dẫn đầu|32\.784/);
   assert.equal(await page.locator('.sl-cap').textContent(),'Giá tối đa của bạn32.783₫')
  }
- await click('Đặt giá tối đa');assert.equal(await field.inputValue(),'32.784');
+ await click('Đấu giá');assert.equal(await field.inputValue(),'32.784');
  assert.match(await page.locator('#sl-body').innerText(),/32\.783/)
+});
+test('compact bid buttons open the private maximum form in both languages without placing an offer',async t=>{
+ const item={...lot,shareCode:10006,category:'single'};
+ for(const [suffix,bid,share,label] of [
+  ['','Đấu giá','Chia sẻ','Giá tối đa của bạn (đồng)'],
+  ['?lang=en&hien-thi=danh-sach','Place bid','Share','Your maximum bid (VND)']
+ ]){
+  const {page,calls}=await shop(t,{lots:[item],path:'/dau-gia'+suffix,width:320});
+  const card=page.locator('.sl-lot');
+  await card.locator('.sl-price').getByRole('button',{name:share,exact:true}).waitFor();
+  assert.doesNotMatch(await card.innerText(),/Đặt từ|Minimum bid|25\.000|Xem nhanh|Quick view|Thẻ lẻ|Singles/);
+  await card.getByRole('button',{name:bid,exact:true}).click();
+  assert.equal(await page.locator('#sl-modal').getByLabel(label,{exact:true}).inputValue(),'25.000');
+  assert.match(await page.locator('#sl-bound').innerText(),/25\.000₫.*5\.000₫/);
+  assert.equal(new URL(page.url()).searchParams.has('page'),false);
+  assert.ok(calls.every(c=>['challenge','view'].includes(c.op)))
+ }
 });
 test('version conflict refreshes minimum and requires a new choice before sending another bid',async t=>{
  const {page,click,calls}=await shop(t,{change:(_,s)=>{Object.assign(s.lots[0],{price:30000,bids:4,next:35000});return {error:'price'}}});
- await click('Đặt giá tối đa');await click('Xem lại giá');await click('Xác nhận đặt giá');
+ await click('Đấu giá');await click('Xem lại giá');await click('Xác nhận đặt giá');
  await page.getByText(/Giá vừa thay đổi/).waitFor();
  assert.match(await page.locator('#sl-bound').innerText(),/35.000/);
  assert.equal(calls.filter(r=>r.op==='offer').length,1)
@@ -110,7 +127,8 @@ test('public cards never show order details even to the winner, who can still pa
   assert.equal(await page.locator('#sl-lots a[href="/cart"],#sl-lots time').count(),0);
   assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/thanh toán|Keep Stack|bàn giao|giữ món|93\.855/i);
   assert.doesNotMatch(await page.locator('#sl-wins').textContent(),/Keep Stack|bàn giao|hết hạn/i);
-  assert.match(await page.locator('[data-lot="paid"]').textContent(),/Đã kết thúc.+Giá chốt20\.000₫3 lượt đặt2 người/)
+  assert.match(await page.locator('[data-lot="paid"]').textContent(),/Đã kết thúc.+Giá chốt20\.000₫/);
+  assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/3 lượt đặt|2 người/)
  };
  await checkCards();await click('Lưới');await checkCards();await click('Của tôi');await checkCards();
  await page.getByRole('searchbox').fill('Daka');await checkCards();
@@ -131,6 +149,11 @@ test('opening a shared link as its winner never surfaces private order, wallet o
  assert.match(await page.locator('#sl-lots').textContent(),/Đã kết thúc.+Giá chốt20\.000₫/);
  assert.equal(await page.locator('#sl-wins:visible,#sl-legacy:visible,#sl-alerts a,#sl-badge:visible,#sl-lots a[href="/cart"]').count(),0);
  assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/thanh toán|Keep Stack|giữ món|83\.129|SCM999|Một món riêng khác/i);
+ assert.match(await page.locator('.sl-stats').textContent(),/3 lượt đặt2 người/);
+ await click('3 lượt đặt');
+ assert.match(await page.locator('#sl-modal').innerText(),/Lịch sử trả giá[\s\S]*20\.000₫/);
+ assert.doesNotMatch(await page.locator('#sl-modal').innerText(),/83\.129|SCM999|55\.555|Keep Stack/);
+ await click('Đóng');
  await click('Chia sẻ');
  assert.equal(await page.getByLabel('Liên kết phiên đấu giá').inputValue(),'https://scmhobbystore.com/dau-gia?page=45670102');
  assert.doesNotMatch(await page.locator('#sl-modal').textContent(),/thanh toán|Keep Stack|SCM999|83\.129|55\.555|Một món riêng khác/i);
@@ -172,7 +195,7 @@ const emailOnFile={required:true,present:true,masked:'s•••@e•••.test
 const emailMissing={required:true,present:false,masked:'',source:'missing'};
 const phonePath='/dau-gia?xac-minh=1';
 test('safe multiline description and zero-start help remain legible on phones',async t=>{
- const {page}=await shop(t,{width:320,logged:false,lots:[{...lot,opening:0,price:0,next:1000,bids:0,description:'Một hộp FC Barcelona.\r\n\r\n<sample>\nDòng cuối.'}]});
+ const {page}=await shop(t,{width:320,logged:false,path:'/dau-gia?page=10042',lots:[{...lot,shareCode:10042,opening:0,price:0,next:1000,bids:0,description:'Một hộp FC Barcelona.\r\n\r\n<sample>\nDòng cuối.'}]});
  assert.equal(await page.locator('.sl-description p').count(),2);
  assert.equal(await page.locator('sample').count(),0);
  assert.match(await page.locator('.sl-rules').innerText(),/email và số điện thoại/);
@@ -188,7 +211,7 @@ test('email form uses a fresh signed session and never submits an offer or repea
   s.email={...emailOnFile,source:'auction'};return {verified:true,now,email:s.email}
  }});
  assert.equal(await page.locator('#sl-wins a[href="/cart"]').count(),1);
- assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Đấu giá',exact:true}).count(),0);
  await click('Bổ sung email để đặt giá');
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  for(const invalid of ['','sample','abc@example','@example.test']){
@@ -202,7 +225,7 @@ test('email form uses a fresh signed session and never submits an offer or repea
  assert.deepEqual(calls.map(r=>r.op),['challenge','view','challenge','emailSave']);
  assert.ok(!page.url().includes('bidder'));
  assert.doesNotMatch(await page.locator('body').innerText(),/bidder@example/);
- await click('Đặt giá tối đa');await page.locator('#sl-max').waitFor()
+ await click('Đấu giá');await page.locator('#sl-max').waitFor()
 });
 test('when both contacts are missing, save the email then verify the phone without automatic submission',async t=>{
  const {page,click,calls}=await shop(t,{email:emailMissing,phone:unverified,path:phonePath,change:(r,s)=>{
@@ -210,7 +233,7 @@ test('when both contacts are missing, save the email then verify the phone witho
  }});
  await page.fill('#sl-email','bidder@example.test');await click('Lưu và tiếp tục');
  await page.locator('#sl-number').waitFor();
- assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Đấu giá',exact:true}).count(),0);
  assert.deepEqual(calls.map(r=>r.op),['challenge','view','challenge','emailSave'])
 });
 test('contact-only mode saves missing contacts in sequence with no OTP, fake verified label or automatic offer',async t=>{
@@ -228,7 +251,7 @@ test('contact-only mode saves missing contacts in sequence with no OTP, fake ver
  assert.doesNotMatch(await page.locator('body').innerText(),/xác minh|OTP|912345678/i);
  assert.ok(await page.locator('#sl-phone').isHidden());
  assert.doesNotMatch(await page.locator('#sl-phone').textContent(),/•••/);
- await click('Đặt giá tối đa');await page.locator('#sl-max').waitFor();
+ await click('Đấu giá');await page.locator('#sl-max').waitFor();
  assert.equal(calls.find(r=>r.op==='phoneSave').phone,'+84912345678');
  assert.deepEqual(calls.filter(r=>!['challenge','view'].includes(r.op)).map(r=>r.op),['emailSave','phoneSave']);
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
@@ -236,7 +259,7 @@ test('contact-only mode saves missing contacts in sequence with no OTP, fake ver
 test('a Sapo number in contact-only mode enables bidding without an OTP',async t=>{
  const {page,click,calls}=await shop(t,{phone:{...unverified,mode:'contact',source:'sapo',present:true,masked:'09••• ••678'}});
  assert.doesNotMatch(await page.locator('#sl-phone').innerText(),/xác minh|OTP/i);
- await click('Đặt giá tối đa');await page.locator('#sl-max').waitFor();
+ await click('Đấu giá');await page.locator('#sl-max').waitFor();
  assert.deepEqual(calls.map(r=>r.op),['challenge','view'])
 });
 test('an active code can still be confirmed before adding a missing email',async t=>{
@@ -245,7 +268,7 @@ test('an active code can still be confirmed before adding a missing email',async
  }});
  await page.fill('#sl-code','001234');await click('Xác nhận mã');
  await page.locator('#sl-email').waitFor();
- assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Đấu giá',exact:true}).count(),0);
  assert.equal(calls.filter(r=>r.op==='offer').length,0)
 });
 test('account change during email edit clears the form and discards the new address',async t=>{
@@ -257,24 +280,24 @@ test('account change during email edit clears the form and discards the new addr
 });
 test('stale email response from offer opens the update form and never retries the bid',async t=>{
  const {page,click,calls}=await shop(t,{change:(r,s)=>{s.email=emailMissing;return {error:'email_required'}}});
- await click('Đặt giá tối đa');await click('Xem lại giá');await click('Xác nhận đặt giá');
+ await click('Đấu giá');await click('Xem lại giá');await click('Xác nhận đặt giá');
  await page.locator('#sl-email').waitFor();await click('Đóng');
  await page.getByRole('button',{name:'Bổ sung email để đặt giá'}).waitFor();
  assert.equal(calls.filter(r=>r.op==='offer').length,1)
 });
 test('unavailable contact checks keep bidding locked until a successful refresh',async t=>{
  const {page,click,calls,state}=await shop(t,{email:{...emailMissing,source:'unavailable'}});
- assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Đấu giá',exact:true}).count(),0);
  assert.match(await page.locator('#sl-phone').innerText(),/chưa kiểm tra được email/);
  state.email=emailOnFile;
  await click('Kiểm tra lại');
- await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Đấu giá',exact:true}).waitFor();
  assert.equal(calls.filter(r=>r.op==='offer').length,0)
 });
 test('customer must verify before offering, older wins stay payable without a phone',async t=>{
  const win={...lot,id:'older',winner:true,status:'won',deadline:now+85000,end:now-1400,due:20000};
  const {page,calls,click}=await shop(t,{lots:[lot,win],phone:unverified});
- assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Đấu giá',exact:true}).count(),0);
  assert.equal(await page.locator('#sl-wins a[href="/cart"]').count(),1);
  assert.match(await page.locator('#sl-phone').innerText(),/Xác minh số điện thoại/);
  await click('Xác minh để đặt giá');
@@ -321,7 +344,7 @@ test('manual request, automatic queued transition, incorrect code and verified s
  assert.equal(await page.locator('#sl-code').count(),0);
  assert.equal(await page.locator('#sl-number').count(),0);
  await click('Quay lại đấu giá');
- await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Đấu giá',exact:true}).waitFor();
  assert.equal(calls.filter(r=>r.op==='offer').length,0);
  const req=calls.filter(r=>r.op==='phoneConfirm').at(-1);
  assert.equal(req.id,sent.id);assert.equal(req.code,'001234');
@@ -350,7 +373,7 @@ test('SMS delivery and number correction preserve a pending request until the se
 });
 test('server-side phone gate invalidates stale bidding UI without resubmitting',async t=>{
  const {page,click,calls}=await shop(t,{change:(_,s)=>{s.phone=unverified;return {error:'phone_required'}}});
- await click('Đặt giá tối đa');await click('Xem lại giá');await click('Xác nhận đặt giá');
+ await click('Đấu giá');await click('Xem lại giá');await click('Xác nhận đặt giá');
  await page.locator('#sl-number').waitFor();await click('Đóng');
  await page.getByRole('button',{name:'Xác minh để đặt giá'}).waitFor();
  assert.equal(calls.filter(r=>r.op==='offer').length,1)
@@ -372,18 +395,18 @@ for(const [error,message] of [['phone_expired',/Yêu cầu đã hết hạn/],['
   await page.locator('#sl-number').waitFor();
   assert.match(await page.locator('#sl-error').innerText(),message);
   assert.equal(calls.filter(r=>r.op==='offer').length,0);
-  assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0)
+  assert.equal(await page.getByRole('button',{name:'Đấu giá',exact:true}).count(),0)
  })
 }
 
 test('auction ban updates in place and does not hide existing wins',async t=>{
  const win={...lot,id:'alreadywon',winner:true,due:10000,status:'won',end:now-60,deadline:now+43140};
  const {page,state,click,calls}=await shop(t,{lots:[{...lot},win]});
- await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).waitFor();
+ await page.getByRole('button',{name:'Đấu giá',exact:true}).waitFor();
  state.auctionBanned=true;
  await page.locator('#sl-refresh').click();
  await page.locator('#sl-phone').getByText(/khóa vĩnh viễn/).waitFor();
- assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Đấu giá',exact:true}).count(),0);
  assert.equal(await page.locator('#sl-wins a[href="/cart"]').count(),1);
  assert.equal(calls.filter(o=>o.op==='offer').length,0)
 });
@@ -485,7 +508,7 @@ test('transient background refresh stays quiet and stale prices never allow bidd
 });
 test('an unconfirmed bid is never hidden or automatically resubmitted',async t=>{
  const {page,click,calls}=await shop(t,{change:()=>({error:'service'})});
- await click('Đặt giá tối đa');await click('Xem lại giá');await click('Xác nhận đặt giá');
+ await click('Đấu giá');await click('Xem lại giá');await click('Xác nhận đặt giá');
  await page.getByText(/Chưa xác nhận được thao tác/).waitFor();
  assert.equal(calls.filter(c=>c.op==='offer').length,1)
 });
@@ -498,14 +521,14 @@ test('only the correct partner sees the singles warehouse shortcut and their own
  await page.getByText('Kho thẻ lẻ',{exact:true}).waitFor();
  assert.equal(await page.locator('#sl-manager').getAttribute('href'),'/dau-gia?doi-tac=1');
  assert.match(await page.locator('#sl-lots').innerText(),/Phiên của bạn · Thẻ lẻ/);
- assert.equal(await page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).count(),0);
+ assert.equal(await page.getByRole('button',{name:'Đấu giá',exact:true}).count(),0);
  await page.locator('#sl-lang').selectOption('en');
  await page.getByText('Your listing · Singles',{exact:true}).waitFor();
  await page.getByText('Singles inventory',{exact:true}).waitFor();
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  assert.ok(calls.every(c=>['challenge','view'].includes(c.op)));
  const customer=await shop(t,{lots:[{...mine,ownListing:false}],path:'/dau-gia?page=10024'});
- await customer.page.getByRole('button',{name:'Đặt giá tối đa',exact:true}).waitFor();
+ await customer.page.getByRole('button',{name:'Đấu giá',exact:true}).waitFor();
  assert.equal(await customer.page.locator('#sl-manager').isVisible(),false);
  assert.doesNotMatch(await customer.page.locator('#sl-lots').innerText(),/Phiên của bạn|Kho Supplies/)
 });

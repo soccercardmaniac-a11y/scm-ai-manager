@@ -108,7 +108,8 @@ function galleryFor(item,path){
  const enlarge=path?link('',path,'sl-photo'):button('',()=>zoom(index),'sl-photo');
  const image=make('img');image.alt=labelOf(item);image.loading=direct?'eager':'lazy';image.src=pics[index];image.decoding='async';
  enlarge.setAttribute('aria-label',(path?'Xem chi tiết ':'Xem ảnh lớn của ')+labelOf(item));
- enlarge.append(image,make('span',path?'Xem chi tiết →':pics.length>1?'Xem '+pics.length+' ảnh':'Phóng to'));
+ enlarge.append(image);
+ if(!path)enlarge.append(make('span',pics.length>1?'Xem '+pics.length+' ảnh':'Phóng to'));
  const zoom=index=>{
   const large=make('img');large.src=pics[index];large.alt=labelOf(item);large.style.cssText='width:100%;max-height:64vh;object-fit:contain';
   const nav=make('div',undefined,'sl-head');
@@ -116,7 +117,7 @@ function galleryFor(item,path){
   show(labelOf(item),large,nav)
  };
  gallery.append(enlarge);
- if(pics.length>1){
+ if(!path&&pics.length>1){
   const thumbs=make('div',undefined,'sl-thumbs');
   pics.forEach((src,k)=>{
    const b=button('',()=>{
@@ -519,13 +520,13 @@ function actions(i,box){
  if(!active(i)||state.manager||state.auctionBanned||stale())return;
  if(!state.live||!opened(i)){box.append(p(i.next>cap?'Đã đạt mức giới hạn.':'Tạm dừng nhận giá.'));return}
  
- if(!i.leading)box.append(pair('Đặt từ',vnd(i.next)));
+ if(direct&&!i.leading)box.append(pair('Đặt từ',vnd(i.next)));
  if(!logged){box.append(login('Đăng nhập để đặt giá'));return}
  if(needsProfile()){
   const stage=phoneStage();
   box.append(button(stage==='email'?'Bổ sung email để đặt giá':stage==='contact'?'Bổ sung số để đặt giá':stage==='unavailable'?'Kiểm tra thông tin':'Xác minh để đặt giá',()=>openPhone()));return
  }
- if(allowed(i))box.append(button('Đặt giá tối đa',()=>bid(i)))
+ if(allowed(i))box.append(button(en?'Place bid':'Đấu giá',()=>bid(i)))
 }
 // Live catalogue
 const kinds={box:'Box',pack:'Pack',single:'Thẻ lẻ',supplies:'Supplies',other:'Khác'};
@@ -660,45 +661,37 @@ function lot(i){
  else if(!i.paused&&i.status==='open'&&i.end>clock())head.append(countdown('Còn',i.end));
  const title=make('h2');title.dataset.slRaw='';
  if(path){
-  title.append(link(labelOf(i),path,'sl-open'));
+  title.title=labelOf(i);title.append(link(labelOf(i),path,'sl-open'));
   article.classList.add('sl-clickable');
   article.onclick=e=>{
-   if(e.target.closest('button,a,details,input')||window.getSelection()?.toString())return;
+   if(e.target.closest('button,a,input')||window.getSelection()?.toString())return;
    location.assign(path)
   }
  }else title.textContent=labelOf(i);
  info.append(head,title);
  if(i.sellerRating?.count)info.append(p('★ '+i.sellerRating.score+'/5 · '+i.sellerRating.count+(en?' seller ratings':' đánh giá người bán')));
- const more=grid?make('details'):info;
- if(grid)more.append(make('summary','Xem nhanh'));
- const desc=i.description||i.specs||i.partnerSupply||i.partnerSingle?productInfo(i):null;
- if(!direct&&desc){
-  if(path&&!grid){
-   const {packs,cards,boxes}=i.specs||{};
-   if(packs&&cards)info.append(p(packs+' pack'+(boxes?'/box':'')+' · '+cards+' thẻ/pack'));
-   else if(i.specs?.graded)info.append(p(i.specs.graded+' thẻ đã chấm điểm'));
-   info.append(link('Chi tiết sản phẩm →',path,'sl-link'))
-  }else more.append(desc)
- }
- const price=make('div',undefined,'sl-price');
- price.append(p(stale()&&active(i)?'Giá gần nhất':!i.bids?'Giá khởi điểm':i.status==='open'?'Giá hiện tại':'Giá chốt'),make('strong',vnd(i.price??i.opening)));
- const stats=make('div',undefined,'sl-stats');
- if(i.category&&kindsOf(i)!=='other')stats.append(make('span',kinds[i.category]));
- if(i.bids)stats.append(button(i.bids+' lượt đặt',()=>recent(i),'sl-link'));
- else stats.append(make('span','Chưa có lượt đặt'));
- if(i.participants)stats.append(make('span',i.participants+' người'));
- if(validCode(i.shareCode))stats.append(shareButton(i));
+ const amount=i.price??i.opening;
+ const price=make('div',undefined,!direct&&amount>=1e7?'sl-price sl-long':'sl-price');
+ price.append(p(stale()&&active(i)?'Giá gần nhất':!i.bids?'Giá khởi điểm':i.status==='open'?'Giá hiện tại':'Giá chốt'),make('strong',vnd(amount)));
+ if(path)price.append(shareButton(i));
  info.append(price);
  if(position&&active(i)&&Number.isSafeInteger(i.myMax)&&i.myMax>0){
   const own=pair('Giá tối đa của bạn',vnd(i.myMax));
   own.classList.add('sl-cap');info.append(own)
  }
- info.append(stats);
- if(i.end)more.append(pair('Kết thúc',when(i.end)));
- if(active(i)&&!stale())more.append(pair('Bước giá hiện tại',vnd(i.step||stepFor(i.price))));
- if(grid&&more.children.length>1)info.append(more);
+ if(direct){
+  const stats=make('div',undefined,'sl-stats');
+  if(i.category&&kindsOf(i)!=='other')stats.append(make('span',kinds[i.category]));
+  if(i.bids)stats.append(button(i.bids+' lượt đặt',()=>recent(i),'sl-link'));
+  else stats.append(make('span','Chưa có lượt đặt'));
+  if(i.participants)stats.append(make('span',i.participants+' người'));
+  if(validCode(i.shareCode))stats.append(shareButton(i));
+  info.append(stats);
+  if(i.end)info.append(pair('Kết thúc',when(i.end)));
+  if(active(i)&&!stale())info.append(pair('Bước giá hiện tại',vnd(i.step||stepFor(i.price))))
+ }
  actions(i,info);
- if(direct&&desc)info.append(desc);
+ if(direct&&(i.description||i.specs||i.partnerSupply||i.partnerSingle))info.append(productInfo(i));
  article.append(info);return article
 }
 const filters=[['all','Tất cả'],['open','Đang mở'],['mine','Của tôi'],['wins','Đã thắng']];
@@ -773,9 +766,7 @@ function render(){
  if(direct)document.title=(list.length?labelOf(list[0]):'Đấu giá')+' | SCM Hobby Store';
  const previous=document.activeElement;
  const row=previous?.closest('[data-lot]')?.dataset.lot;
- const open=new Set(Array.from(lots.querySelectorAll('details[open]'),d=>d.closest('[data-lot]').dataset.lot));
  const nodes=list.map(lot);
- for(const node of nodes)if(open.has(node.dataset.lot))node.querySelector('details')?.setAttribute('open','');
  if(direct&&!nodes.length){
   const empty=make('div',undefined,'sl-panel sl-empty');
   empty.append(make('h2','Phiên này không còn hiển thị'),link('Xem các phiên khác',home));
@@ -784,7 +775,7 @@ function render(){
  lots.replaceChildren(...nodes);
  if(row){
   const current=nodes.find(n=>n.dataset.lot===row);
-  Array.from(current?.querySelectorAll('button,summary,a')||[]).find(b=>tr(b.textContent)===previous.textContent)?.focus({preventScroll:true})
+  Array.from(current?.querySelectorAll('button,a')||[]).find(b=>tr(b.textContent)===previous.textContent)?.focus({preventScroll:true})
  }
 }
 function amountField(i,seed){
