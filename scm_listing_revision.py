@@ -136,6 +136,89 @@ def add_reference(db,job):
         return 'published'
 
 
+BOX_CODES = frozenset(range(10007, 10014))
+
+
+def _box_change(tx, job, now):
+    """Resolve an exact public listing to an active shop lot inside the writer lock."""
+    code = job['shareCode']
+    row = tx.one("""SELECT i.id,i.description,i.photos,i.rev,i.title,i.opening,i.stop
+                    FROM scma_share h JOIN scma_item i ON i.id=h.lot
+                    JOIN scma_sale s ON s.lot=i.id
+                    WHERE h.id=? AND i.phase='listed' AND s.status='open'
+                    AND i.start=s.start AND s.start<=? AND i.stop=s.stop AND s.stop>?
+                    AND NOT EXISTS (SELECT 1 FROM scma_partner_lot p WHERE p.lot=i.id)""",
+                 code-scm_desk.SHARE_OFFSET,now,now)
+    require(row, 'inactive')
+    lot = row['id']
+    require(job.get('lot',lot)==lot and row['title']==job['title']
+            and type(job['opening']) is int and row['opening']==job['opening']==0
+            and row['stop']==scm_desk.integer(job['end'],1,10**10), 'mismatch')
+    old, new = job['beforeSpecs'], job['specs']
+    require(type(old) is dict and type(new) is dict and new.get('boxes')==1)
+    require(new.get('referencePrice')==old.get('referencePrice'),'reference')
+    for field in ('boxes','packs','cards','graded'):
+        if field in old:require(new.get(field)==old[field],'quantities')
+    require(scm_desk.string(job['before'],2400,True)==job['before'])
+    require(scm_desk.string(job['after'],2400)==job['after'])
+    require(job['before']!=job['after'] or old!=new)
+    op = ['box-details',lot,code,job['before'],old,job['after'],new]
+    digest = hashlib.sha256(json.dumps(op,ensure_ascii=False,sort_keys=True).encode()).hexdigest()
+    previous = tx.one("SELECT subject,cid,digest FROM scma_staff_log WHERE opid=?",digest)
+    specs = scm_desk.get_specs(tx,lot)
+    if previous:
+        require(previous==dict(subject=lot,cid='release',digest=digest)
+                and row['description']==job['after'] and specs==new,'conflict')
+        return row,False
+    require(row['description']==job['before'],'description_conflict')
+    require(specs==old,'specs_conflict')
+    updated = tx.do("""UPDATE scma_item SET description=?,rev=rev+1,updated=?
+                       WHERE id=? AND rev=? AND description=? AND phase='listed'""",
+                    job['after'],now,lot,row['rev'],job['before'])
+    require(updated.rowcount==1,'conflict')
+    scm_desk.set_specs(tx,lot,new)
+    tx.do("INSERT INTO scma_staff_log(opid,cid,digest,at,action,subject) VALUES(?,?,?,?,?,?)",
+          digest,'release',digest,now,'Cập nhật mô tả và quy cách box',lot)
+    return row,True
+
+
+def _boxes(db, bundle):
+    """Apply the seven corrections together, including their public readback and audit."""
+    if not db or not db.bid_mode or not db.live:return 'inactive'
+    code = None
+    try:
+        jobs = bundle['listings']
+        expires = scm_desk.integer(bundle['expires'],1,10**10)
+        require(type(jobs) is list and len(jobs)==len(BOX_CODES))
+        require(all(type(j) is dict and type(j.get('shareCode')) is int for j in jobs))
+        require({j['shareCode'] for j in jobs}==BOX_CODES,'mismatch')
+        with db.tx() as tx:
+            now=db.now()
+            require(0<expires-now<3600,'expired')
+            changed=0
+            records=[]
+            for job in jobs:
+                code=job['shareCode']
+                row,written=_box_change(tx,job,now)
+                records.append((job,row,dict(id=row['id'],status='open')))
+                changed+=int(written)
+            # Use the storefront's serializer. Never run settlement, payment or bid logic.
+            scm_desk.decorate(tx,dict(lots=[item for _,_,item in records],now=now,saleMode=True))
+            for job,row,item in records:
+                code=job['shareCode']
+                photos=[scm_desk.photo_url(row['id'],key) for key in json.loads(row['photos'])]
+                require(item.get('description')==job['after'] and item.get('specs')==job['specs']
+                        and item.get('shareCode')==code and photos and item.get('photos')==photos,'details')
+            require(db.now()<min(expires,min(j['end'] for j in jobs)),'expired')
+        return dict(state='published' if changed else 'current',count=len(jobs),
+                    changed=changed,verified=True,shareCodes=sorted(BOX_CODES))
+    except (Stop,KeyError,TypeError,ValueError) as exc:
+        # Leave the transaction before reporting failures. Never return raw order or member data.
+        result=dict(state=exc.reason if isinstance(exc,Stop) else 'invalid',count=0,verified=False)
+        if code is not None:result['shareCode']=code
+        return result
+
+
 def publish(engine):
     if engine.info.get('backup') != 'verified' or engine.info.get('audit') != 'balanced':
         return 'storage'
@@ -143,6 +226,9 @@ def publish(engine):
     if config.get('reference'):
         return add_reference(engine.db,dict(config['reference'],expires=config['expires']))
     if not config.get('listing'):
+        boxes=ROOT/'auction_box_revision.json'
+        if boxes.is_file():
+            return _boxes(engine.db,json.loads(boxes.read_text(encoding='utf-8')))
         return 'inactive'
     job = dict(config['listing'], expires=config['expires'])
     if 'append_sha256' not in job:

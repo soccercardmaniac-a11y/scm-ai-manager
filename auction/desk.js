@@ -227,8 +227,8 @@ export async function mount(host,ticket){
 
  function specsBlock(specs){
   if(!specs)return '';
-  const {boxes,packs,cards,notes,referencePrice}=specs;
-  const values=(boxes?stat('Số box',boxes):'')+(packs?stat(boxes?'Pack / box':'Số pack',packs):'')+(cards?stat('Thẻ / pack',cards):'')+(referencePrice?stat('Giá tham khảo',cash(referencePrice)):'');
+  const {boxes,packs,cards,graded,notes,referencePrice}=specs;
+  const values=(boxes?stat('Số box',boxes):'')+(packs?stat(boxes?'Pack / box':'Số pack',packs):'')+(cards?stat('Thẻ / pack',cards):'')+(graded?stat('Thẻ đã chấm điểm',graded):'')+(referencePrice?stat('Giá tham khảo',cash(referencePrice)):'');
   return `<section class="specs"><h3>Quy cách sản phẩm</h3>${values?'<div class="stats">'+values+'</div>':''}${notes?'<p class="lines">'+esc(notes)+'</p>':''}</section>`
  }
  function editor(i={}){
@@ -246,7 +246,7 @@ export async function mount(host,ticket){
      <section class="specs" aria-labelledby="specs-title">
       <h3 id="specs-title">Quy cách sản phẩm <small>(tùy chọn)</small></h3>
       <p class="muted">Bán theo pack thì để trống số box. Nếu chưa rõ số lượng, hãy để trống ô tương ứng.</p>
-      <div class="quantities">${quantity('boxes','Số box')}${quantity('packs','Số pack')}${quantity('cards','Thẻ / pack')}</div>
+      <div class="quantities">${quantity('boxes','Số box')}${quantity('packs','Số pack')}${quantity('cards','Thẻ / pack')}${quantity('graded','Tổng thẻ đã chấm điểm')}</div>
       <output id="specs-summary" class="muted" aria-live="polite"></output>
       <label>Giá tham khảo (₫)<input name="referencePrice" type="number" min="1" max="10000000000" step="1" inputmode="numeric" placeholder="VD 1450000" value="${esc(i.specs?.referencePrice)}"></label>
       <small>Nhập giá cho toàn bộ sản phẩm trong phiên. Để trống để ẩn. Giá này không ảnh hưởng đến lượt đặt hay số tiền thanh toán.</small>
@@ -277,6 +277,8 @@ export async function mount(host,ticket){
    const complete=packs.value&&cards.value&&[boxes,packs,cards].every(x=>x.validity.valid);
    const total=(boxes.valueAsNumber||1)*packs.valueAsNumber*cards.valueAsNumber;
    $('#specs-summary').textContent=complete?'Tổng số thẻ trong phiên dự kiến là '+total.toLocaleString('vi-VN')+' thẻ.':'';
+   const graded=f.elements.graded;
+   graded.setCustomValidity(complete&&graded.valueAsNumber>total?'Số thẻ đã chấm điểm vượt tổng số thẻ trong phiên.':'');
    const n=f.elements.opening.valueAsNumber;
    const step=data.bands?.find(([upper])=>n<upper)?.[1];
    $('#hint-opening').textContent=n===0?'0₫ · Lượt đầu từ '+cash(step):n>0?cash(n):'';
@@ -334,7 +336,7 @@ export async function mount(host,ticket){
   if(start&&stop&&start>=stop)throw Error('time');
   if(!d.get('title').trim())throw Error('invalid');
   const specs={};
-  for(const key of ['boxes','packs','cards','referencePrice'])if(d.get(key))specs[key]=Number(d.get(key));
+  for(const key of ['boxes','packs','cards','graded','referencePrice'])if(d.get(key))specs[key]=Number(d.get(key));
   if(d.get('notes').trim())specs.notes=d.get('notes').trim();
   const res=await change('save',{specs,id:i.id,rev:i.rev,title:d.get('title').trim(),description:d.get('description').trim(),start,stop,
     opening:Number(d.get('opening')),category:d.get('category'),photos:photos.map(p=>p.value)});

@@ -301,8 +301,10 @@ def string(value,limit,allow_blank=False):
 
 def set_specs(tx, lot, specs):
     """Save only explicit, public product attributes. An empty object clears them."""
-    require(type(specs) is dict and specs.keys() <= {'boxes','packs','cards','notes','referencePrice'}, 'invalid')
-    clean={k:integer(specs[k],1,10000) for k in ('boxes','packs','cards') if k in specs}
+    require(type(specs) is dict and specs.keys() <= {'boxes','packs','cards','graded','notes','referencePrice'}, 'invalid')
+    clean={k:integer(specs[k],1,10000) for k in ('boxes','packs','cards','graded') if k in specs}
+    if 'graded' in clean and 'packs' in clean and 'cards' in clean:
+        require(clean['graded']<=clean.get('boxes',1)*clean['packs']*clean['cards'],'invalid')
     if 'referencePrice' in specs:
         clean['referencePrice']=integer(specs['referencePrice'],1,scm_auctions.LIMIT)
     notes=string(specs.get('notes',''),800,True)

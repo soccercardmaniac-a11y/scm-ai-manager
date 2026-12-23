@@ -42,6 +42,7 @@ class Details(TestCase):
     def test_reject_untrusted_fields_or_invalid_amounts(self):
         lot=self.write('save',**self.fields,specs={'cards':4})
         for invalid in [None,[],True,42,{'orderId':1},{'boxes':True},{'cards':'3'},{'cards':2.7},
+                        {'graded':0},{'graded':True},{'packs':6,'cards':4,'graded':25},
                         {'packs':0},{'cards':-3},{'packs':10001},{'notes':'x'*801},{'notes':'a\x00'},{'notes':4}]:
             with self.subTest(invalid=invalid):
                 self.assertRaisesRegex(Stop,'invalid',self.write,'save',**self.fields,id=lot,rev=1,specs=invalid)

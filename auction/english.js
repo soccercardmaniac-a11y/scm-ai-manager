@@ -74,6 +74,7 @@ const labels = {
  'Số lượng':'Quantity',
  'Mỗi box':'Per box',
  'Mỗi pack':'Per pack',
+ 'Đã chấm điểm':'Graded',
  'Tổng cộng':'Total',
  'Cấu hình sản phẩm':'What’s included',
  'Chi tiết sản phẩm':'Item details',
@@ -308,6 +309,7 @@ Object.assign(labels,{
 
 const units=(count,unit)=>count+' '+unit+(count==='1'?'':unit==='box'?'es':'s');
 const dynamic=[
+ [/^(\d+) thẻ đã chấm điểm$/,(_,n)=>units(n,'graded card')],
  [/^(\d+) ngày (\d{2}:\d{2}:\d{2})$/,(_,n,t)=>units(n,'day')+' '+t],
  [/^(\d+) phiên(?: · (.+))?$/,(_,n,range)=>units(n,'auction')+(range?' · '+translate(range):'')],
  [/^(\d+) lượt đặt$/,(_,n)=>units(n,'bid')],

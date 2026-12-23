@@ -516,3 +516,14 @@ test('auction displays only public rating figures and preserves the personal ret
  const dest=await page.getByRole('link',{name:'Đăng nhập SCM',exact:true}).getAttribute('href');
  assert.equal(new URL(dest,'https://shop.test').searchParams.get('returnUrl'),'/dau-gia?doi-tac=1&kho=1')
 });
+
+test('graded boxes show their actual card count without inferring packs',async t=>{
+ const item={...lot,title:'SCM SLABAY',shareCode:10007,specs:{boxes:1,graded:3,referencePrice:320000}};
+ for(const lang of ['vi','en']){
+  const {page}=await shop(t,{lots:[item],logged:false,path:'/dau-gia?page=10007&lang='+lang,width:320});
+  await page.locator('.sl-facts').getByText(lang==='vi'?'Đã chấm điểm':'Graded',{exact:true}).waitFor();
+  assert.match(await page.locator('.sl-facts').innerText(),/3 (thẻ|cards)/);
+  assert.doesNotMatch(await page.locator('.sl-facts').innerText(),/pack/i);
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ }
+});

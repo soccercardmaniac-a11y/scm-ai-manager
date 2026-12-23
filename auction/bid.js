@@ -620,6 +620,7 @@ function productInfo(i){
   el.append(make('strong',n.toLocaleString('vi-VN')+' '+unit),make('span',caption));facts.append(el)
  }
  fact(boxes,'box','Số lượng');
+ fact(i.specs?.graded,'thẻ','Đã chấm điểm');
  fact(packs,'pack',boxes?'Mỗi box':'Số lượng');
  fact(cards,'thẻ','Mỗi pack');
  if(packs&&cards)fact((boxes||1)*packs*cards,'thẻ','Tổng cộng');
@@ -671,6 +672,7 @@ function lot(i){
   if(path&&!grid){
    const {packs,cards,boxes}=i.specs||{};
    if(packs&&cards)info.append(p(packs+' pack'+(boxes?'/box':'')+' · '+cards+' thẻ/pack'));
+   else if(i.specs?.graded)info.append(p(i.specs.graded+' thẻ đã chấm điểm'));
    info.append(link('Chi tiết sản phẩm →',path,'sl-link'))
   }else more.append(desc)
  }

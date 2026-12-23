@@ -128,3 +128,121 @@ class ListingRevision(unittest.TestCase):
             tx.do('UPDATE scma_item SET photos=? WHERE id=?',json.dumps(photos+['a'*64,'b'*64,'c'*64]),self.lot)
         self.assertEqual(correction.publish(self.engine),'conflict')
         self.assertEqual(self.db.snapshot()['lots'][0]['description'],self.job['before'])
+
+
+class BoxRevision(unittest.TestCase):
+    def setUp(self):
+        test_scm_desk.Desk.setUp(self)
+        self.db.live=self.db.bid_mode=True
+        self.engine.provider=object()
+        root=Path(self.db.path).parent
+        self.enterContext(patch.object(correction,'ROOT',root))
+        (root/'portal_release.json').write_text('{}')
+        self.path=root/'auction_box_revision.json'
+        # Use real share triggers and auction publication. One adjacent sale stays untouched.
+        for n in range(1,14):
+            specs=dict(boxes=1,referencePrice=300000+n,notes='Thông tin cũ')
+            values=dict(self.fields,title='1 Box mẫu '+str(n),specs=specs,opening=0,
+                        stop=T+600+n*120,category='box')
+            lot=scm_desk.mutate(self.engine,OWNER,cmd('save',**values))['id']
+            scm_desk.mutate(self.engine,OWNER,cmd('publishSale',id=lot,rev=1))
+        self.t=T+12
+        self.jobs=[]
+        for row in self.db.snapshot()['lots']:
+            code=row['shareCode']
+            if code<10007:continue
+            with self.db.tx() as tx:
+                scm_auctions.place(tx,'222',dict(lot=row['id'],price=55000,key=str(uuid.uuid4()),version=0),self.t)
+            new=dict(row['specs'],notes='Ảnh minh họa',packs=3,cards=4)
+            if code in (10007,10008):
+                del new['packs'],new['cards']
+                new['graded']=3
+            self.jobs.append(dict(shareCode=code,title=row['title'],opening=0,end=row['end'],
+                                  before=row['description'],beforeSpecs=row['specs'],
+                                  after='Thông tin mới\n\nChi tiết '+str(code),specs=new))
+        self.bundle=dict(expires=T+350,listings=self.jobs)
+
+    def release(self):
+        self.path.write_text(json.dumps(self.bundle,ensure_ascii=False),encoding='utf-8')
+        return correction.publish(self.engine)
+
+    def capture(self):
+        tables=['scma_sale','scma_sale_bid','scma_sale_offer','scma_share','scma_item',
+                'scma_specs','scma_staff_log']
+        with self.db.tx() as tx:
+            return {table:tx.rows('SELECT * FROM '+table+' ORDER BY rowid') for table in tables}
+
+    def test_storefront_preserves_prices_images_schedule_bids_and_roles(self):
+        prior=self.capture()
+        original={i['shareCode']:i for i in self.db.snapshot('222')['lots']}
+        self.assertEqual(self.release(),dict(state='published',count=7,verified=True,
+                         shareCodes=list(range(10007,10014)),changed=7))
+        updated=self.capture()
+        for name in ('scma_sale','scma_sale_bid','scma_sale_offer','scma_share'):
+            self.assertEqual(updated[name],prior[name])
+        self.assertEqual(len(updated['scma_staff_log']),len(prior['scma_staff_log'])+7)
+        for job in self.jobs:
+            item=original[job['shareCode']]
+            item.update(description=job['after'],specs=job['specs'])
+            detail=scm_desk.detail(self.db,dict(id=item['id']))
+            self.assertEqual(detail['item']['rev'],3)
+            self.assertEqual(detail['history'][0]['action'],'Cập nhật mô tả và quy cách box')
+        self.assertEqual({i['shareCode']:i for i in self.db.snapshot('222')['lots']},original)
+        self.assertEqual(self.release()['state'],'current')
+        self.assertEqual(self.capture(),updated)
+        # Even if a subsequent correction restores the old description, an old release cannot replay.
+        with self.db.tx() as tx:
+            job=self.jobs[-1]
+            tx.do('UPDATE scma_item SET description=? WHERE id=?',job['before'],original[job['shareCode']]['id'])
+        self.assertEqual(self.release()['state'],'conflict')
+
+    def test_atomic_rejection_on_last_mismatch_or_invalid_values(self):
+        prior=self.capture()
+        last=self.jobs[-1]
+        for wrong in [dict(lot='unrelated'),dict(title='1 Other'),dict(end=last['end']-1),
+                      dict(before='stale'),dict(beforeSpecs=dict(last['beforeSpecs'],notes='stale')),
+                      dict(specs=dict(last['specs'],cards=0)),dict(specs=dict(last['specs'],packs=-1)),
+                      dict(specs=dict(last['specs'],referencePrice=10)),dict(specs=dict(last['specs'],notes='a'*801)),
+                      dict(specs=dict(last['specs'],extra='untrusted')),dict(opening=1),
+                      dict(after=''),dict(after='x'*2401),dict(after='a\x00b'),
+                      dict(shareCode=self.jobs[0]['shareCode']),dict(shareCode=10006)]:
+            with self.subTest(wrong=list(wrong)):
+                self.jobs[-1]=dict(last,**wrong)
+                result=self.release()
+                self.assertFalse(result['verified'])
+                self.assertEqual(result['count'],0)
+                self.assertNotIn('SCM-',str(result))
+                self.assertEqual(self.capture(),prior)
+
+    def test_expiry_offline_or_partner_listing_blocks_all(self):
+        prior=self.capture()
+        for t in (self.t-1,self.t,self.t+3600):
+            self.bundle['expires']=t
+            self.assertEqual(self.release()['state'],'expired')
+        self.bundle['expires']=self.t+120
+        self.info['backup']='not_checked'
+        self.assertEqual(self.release(),'storage')
+        self.info['backup']='verified'
+        self.db.bid_mode=False
+        self.assertEqual(self.release(),'inactive')
+        self.db.bid_mode=True
+        self.assertEqual(self.capture(),prior)
+        with self.db.tx() as tx:
+            tx.do("INSERT INTO scma_partner VALUES('12','Kho mẫu',1,?)",self.t)
+            tx.do("INSERT INTO scma_partner_lot(lot,cid) SELECT lot,'12' FROM scma_share WHERE id=?",
+                  self.jobs[-1]['shareCode']-10000)
+        self.assertEqual(self.release()['state'],'inactive')
+        self.assertEqual(self.capture(),prior)
+
+    def test_readback_and_end_race_roll_back(self):
+        prior=self.capture()
+        with patch.object(scm_desk,'decorate',return_value=None):
+            self.assertEqual(self.release()['state'],'details')
+        self.assertEqual(self.capture(),prior)
+        with patch.object(self.db,'now',side_effect=[self.t,self.bundle['expires']]):
+            self.assertEqual(self.release()['state'],'expired')
+        self.assertEqual(self.capture(),prior)
+        self.t=min(j['end'] for j in self.jobs)
+        self.bundle['expires']=self.t+60
+        self.assertEqual(self.release()['state'],'inactive')
+        self.assertEqual(self.capture(),prior)
