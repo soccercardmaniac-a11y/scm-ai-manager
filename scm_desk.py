@@ -578,6 +578,8 @@ def write(engine,tx,data,t,op,checked,cid):
         phases,phase=transitions[op]
         require(item['phase'] in phases,'locked')
         if op in ('preview','publish','publishSale','publishNow'):
+            import scm_partner_stock
+            scm_partner_stock.check_publish(tx,id_)
             if sale_mode and scm_nonpayment.source(tx,id_):
                 require(checked==id_,'review')
                 scm_nonpayment.check_source(tx,id_)
@@ -713,6 +715,22 @@ def install(mcp,secret,engine,info):
     @mcp.custom_route('/scm/auction/partner.js',methods=['GET'])
     async def partner_script(request):
         return Response(partner_bundle,headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
+
+    @mcp.custom_route('/scm/auction/partner/rating/{token}',methods=['GET'])
+    async def public_seller_score(request):
+        key=request.path_params['token']
+        def aggregate():
+            if not re.fullmatch(r'(?:s-)?[0-9a-f]{20}',key) or not engine.ready():return
+            with engine.db.tx() as tx:
+                product=tx.one("SELECT token,stage,cid FROM scma_partner_product WHERE token=? AND stage='published'",key)
+                if product:
+                    return dict(scm_partner.stack.rating(tx,product['cid']),url=scm_partner.catalog._url(product))
+        try:
+            out=await run_in_threadpool(aggregate)
+            return JSONResponse(out or {},status_code=200 if out else 404,
+                                headers={**common,'Access-Control-Allow-Origin':HOST})
+        except Exception:
+            return Response(status_code=503,headers=common)
 
     @mcp.custom_route('/scm/auction/compact.js',methods=['GET'])
     async def compact_script(request):

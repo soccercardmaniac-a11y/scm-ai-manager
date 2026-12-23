@@ -13,6 +13,7 @@ import uuid
 
 from scm_evidence import canonical_id, vnd
 from scm_identity import ADMIN, HOST, require, Stop
+import scm_partner_stock as stock
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scma_partner_product(
@@ -57,9 +58,15 @@ def _url(row):
 
 
 def list_products(tx,cid):
-    rows=tx.rows("""SELECT pid,name,price,stage,token FROM scma_partner_product
-                    WHERE cid=? ORDER BY created DESC,token LIMIT 200""",cid)
-    return [dict(id=r['pid'],name=r['name'],price=r['price'],stage=r['stage'],url=_url(r)) for r in rows]
+    rows=tx.rows("""SELECT p.pid,p.name,p.price,p.stage,p.token,a.code FROM scma_partner_product p
+                    LEFT JOIN scma_partner_stock a ON a.token=p.token AND a.cid=p.cid
+                    WHERE p.cid=? ORDER BY p.created DESC,p.token LIMIT 200""",cid)
+    return [dict(id=r['pid'],name=r['name'],price=r['price'],stage=r['stage'],url=_url(r),
+                 **({'stockCode':r['code']} if r['code'] else {})) for r in rows]
+
+
+def _digest(values,hashes):
+    return hashlib.sha256(json.dumps([values,hashes],sort_keys=True).encode()).hexdigest()
 
 
 def _validate(data,kind):
@@ -72,8 +79,10 @@ def _validate(data,kind):
         return value
 
     require(type(data) is dict,'invalid')
-    require(data.keys()<={'op','proof','confirm','key','name','description','price','compare','grams',
-                          'variants','category','photos'},'invalid')
+    fields={'op','proof','confirm','key','name','description','price','compare','grams',
+            'variants','category','photos'}
+    if kind=='single':fields.add('stockCode')
+    require(data.keys()<=fields,'invalid')
     key=data.get('key')
     require(type(key) is str and re.fullmatch('[0-9a-f-]{36}',key),'invalid')
     try:require(str(uuid.UUID(key))==key,'invalid')
@@ -98,13 +107,13 @@ def _validate(data,kind):
     values=dict(name=text(data.get('name'),155),description=text(data.get('description',''),2400,True),
                 price=price,compare=compare or None,grams=integer(data.get('grams'),1,50000),
                 variants=cleaned,category=category)
+    if kind=='single':values['stockCode']=stock.code(data.get('stockCode'))
     photos=data.get('photos')
     require(type(photos) is list and 1<=len(photos)<=4,'photo_count')
     images=[safe_jpeg(p) for p in photos]
     hashes=[hashlib.sha256(raw).hexdigest() for raw in images]
     require(len(set(hashes))==len(hashes),'duplicate_photo')
-    digest=hashlib.sha256(json.dumps([values,hashes],sort_keys=True).encode()).hexdigest()
-    return key,values,images,digest
+    return key,values,images,_digest(values,hashes),hashes
 
 
 def _payload(values,token):
@@ -122,6 +131,7 @@ def _payload(values,token):
         opts.append(item)
     html='<p>'+'<br>'.join(escape(line) for line in values['description'].splitlines())+'</p>'
     html+='<p><strong>'+(SINGLE_NOTICE if single else NOTICE)+'</strong></p>'
+    html+='<p><a href="'+HOST+'/dau-gia?doi-tac=1&amp;uy-tin='+token+'">Xem đánh giá người bán</a></p>'
     product=dict(name=values['name'],alias=alias,content=html,
                  vendor='SCM Hobby Store',product_type='Thẻ lẻ' if single else 'Supplies',
                  tags='scm-partner-'+kind+', '+alias,
@@ -191,17 +201,28 @@ def preflight(provider):
                 singles=singles)
 
 
-def _reserve(db,cid,key,values,digest,kind):
+def _reserve(db,cid,key,values,digest,kind,hashes):
     with db.tx() as tx:
         _role(tx,cid,kind)
         row=tx.one('SELECT * FROM scma_partner_product WHERE cid=? AND opkey=?',cid,key)
         if row:
             require(_kind(row['token'])==kind,'forbidden',403)
+            # A pre-code request may have reached Sapo. Bind the new code once,
+            # only for an exact replay of the original payload and image bytes.
+            if kind=='single' and row['digest']!=digest:
+                previous={k:v for k,v in values.items() if k!='stockCode'}
+                require(row['digest']==_digest(previous,hashes) and not tx.one(
+                    'SELECT 1 FROM scma_partner_stock WHERE token=?',row['token']),'duplicate')
+                stock.reserve_product(tx,cid,row['token'],values['stockCode'],row['name'],hashes)
+                tx.do('UPDATE scma_partner_product SET digest=? WHERE token=?',digest,row['token'])
+                row['digest']=digest
             require(row['digest']==digest,'duplicate')
             return row
         token=('s-' if kind=='single' else '')+secrets.token_hex(10)
         tx.do("""INSERT INTO scma_partner_product(cid,opkey,digest,token,name,price,created,stage)
                  VALUES(?,?,?,?,?,?,?,'reserved')""",cid,key,digest,token,values['name'],values['price'],db.now())
+        if kind=='single':
+            stock.reserve_product(tx,cid,token,values['stockCode'],values['name'],hashes)
         return tx.one('SELECT * FROM scma_partner_product WHERE token=?',token)
 
 
@@ -211,6 +232,8 @@ def _advance(db,row,**changes):
         _role(tx,row['cid'],_kind(row['token']))
         current=tx.one('SELECT * FROM scma_partner_product WHERE token=?',row['token'])
         require(current==row,'review')
+        if changes.get('stage')=='creating' and _kind(row['token'])=='single':
+            stock.check_product(tx,row)
         nextrow=dict(row,**changes)
         tx.do("""UPDATE scma_partner_product SET stage=?,pid=?,variants=?,receipts=?,pending=?
                  WHERE token=?""",nextrow['stage'],nextrow['pid'],nextrow['variants'],
@@ -240,13 +263,6 @@ def _publish(db,provider,c,row,values,images):
 
     creating_now=row['stage']=='reserved'
     if creating_now:
-        # Two sellers can own distinct copies of the same card. Block accidental
-        # duplicates only within that seller's stock. Never reuse a Sapo product.
-        if single:
-            with db.tx() as tx:
-                own=tx.rows("""SELECT name FROM scma_partner_product
-                              WHERE cid=? AND token<>? AND stage<>'reserved'""",row['cid'],row['token'])
-            require(all(r['name'].casefold()!=product['name'].casefold() for r in own),'duplicate')
         # Never adopt a product that was present before this request.
         for existing in _pages(provider,c,'products'):
             require(existing.get('alias')!=product['alias'] and
@@ -342,10 +358,10 @@ def _publish(db,provider,c,row,values,images):
 def create(engine,cid,data):
     db=engine.db
     with db.tx() as tx:kind=_role(tx,cid)
-    key,values,images,digest=_validate(data,kind)
+    key,values,images,digest,hashes=_validate(data,kind)
     require(_busy.acquire(blocking=False),'service',503)
     try:
-        row=_reserve(db,cid,key,values,digest,kind)
+        row=_reserve(db,cid,key,values,digest,kind,hashes)
         if row['stage']!='published':
             with engine.provider.client() as c:
                 _publish(db,engine.provider,c,row,values,images)

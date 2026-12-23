@@ -11,9 +11,11 @@ const categories={
 };
 const kindLabel={single:'Thẻ lẻ',supplies:'Supplies'};
 const roleOf=p=>p.kind===undefined?'supplies':p.kind;
-const stockRule='Mỗi thẻ chỉ được đăng theo một hình thức. Nếu đã rao bán sẵn, hãy gỡ thẻ đó trước khi mở đấu giá.';
+const stockRule='Dùng một mã cố định cho mỗi thẻ hoặc lô. SCM chặn mã đang bán, đang đấu giá hoặc đã bán ở kho này. Nếu có thẻ giống nhau, dùng ảnh và mã riêng.';
 const states={draft:'Bản nháp',archived:'Đã lưu trữ',upcoming:'Sắp mở',open:'Đang mở',won:'Đã chốt',paid:'Đã thanh toán',empty:'Không có lượt đặt',cancelled:'Đã hủy',expired:'Quá hạn',closed:'Đã kết thúc',published:'Đang bán',publishing:'Đang đăng',reserved:'Chờ đăng',creating:'Đang tạo',uploading:'Đang tải ảnh',pending:'Chờ thanh toán',review:'Chờ đối soát',new:'Chưa nhận',accepted:'Đã nhận',packed:'Đã đóng gói',kept:'Đang giữ hàng',sent:'Đã bàn giao'};
 const err={
+ unset_confirm:'Hãy cập nhật danh sách và xác nhận các đơn chưa có tỷ lệ.',stock_code:'Mã thẻ cần 1–48 ký tự, gồm chữ không dấu hoặc số. Có thể dùng thêm khoảng trắng, dấu chấm, gạch ngang và gạch dưới.',
+ stock_conflict:'Thẻ đã có trong kho hoặc đang gắn với một phiên khác. Kiểm tra mã, tiêu đề và ảnh trước khi đăng.',
  partner_exists:'Đã có tài khoản quản lý Kho Supplies. Hãy kiểm tra tài khoản đang hoạt động.',
  kind_locked:'Tài khoản này chỉ có thể liên kết lại với nhóm hàng đã cấp trước đây.',
  session:'Phiên đăng nhập đã thay đổi. Hãy đăng nhập lại.',forbidden:'Tài khoản chưa có quyền thực hiện thao tác này.',
@@ -69,7 +71,7 @@ const paths={
    if(host.getBoundingClientRect().top<0)host.scrollIntoView({block:'start'})
   }
   function clear(){
-   serial++;data=pending=null;known=null;photos=[];rows=[];dirty=false;ended=true;
+   serial++;tool=null;data=pending=null;known=null;photos=[];rows=[];dirty=false;ended=true;
    clearInterval(refreshTimer);clearTimeout(pairTimer);dialog.close();dialog.replaceChildren();
    notice.textContent='';notice.hidden=true;main.replaceChildren()
   }
@@ -109,7 +111,7 @@ const paths={
    })
   }
   function member(){
-   paint(`<section class="center stack">${back}<div class="panel stack"><div class="title"><span class="symbol">${icon('shop')}</span><div><h2>Liên kết kho đối tác</h2><p class="muted">Dành cho đối tác Thẻ lẻ và Supplies của SCM</p></div></div><p>Đăng nhập đúng tài khoản dùng để quản lý kho. Tạo mã rồi gửi riêng cho chủ cửa hàng SCM để được cấp quyền.</p><div id="pair" role="status" class="tight"></div>${btn('pair','Tạo mã ghép nối','primary')}<p class="muted">Mã chỉ dùng một lần và hết hạn sau 10 phút. SCM không yêu cầu mật khẩu hay mã OTP.</p><div class="rule">${btn('refresh','Kiểm tra quyền đã cấp','back','','refresh')}</div></div></section>`)
+   paint(`<section class="center stack">${back}${personal}<div class="panel stack"><div class="title"><span class="symbol">${icon('shop')}</span><div><h2>Liên kết kho đối tác</h2><p class="muted">Dành cho đối tác Thẻ lẻ và Supplies của SCM</p></div></div><p>Đăng nhập đúng tài khoản dùng để quản lý kho. Tạo mã rồi gửi riêng cho chủ cửa hàng SCM để được cấp quyền.</p><div id="pair" role="status" class="tight"></div>${btn('pair','Tạo mã ghép nối','primary')}<p class="muted">Mã chỉ dùng một lần và hết hạn sau 10 phút. SCM không yêu cầu mật khẩu hay mã OTP.</p><div class="rule">${btn('refresh','Kiểm tra quyền đã cấp','back','','refresh')}</div></div></section>`)
   }
   async function pair(){
    const value=await api('pair',{},true);
@@ -120,10 +122,16 @@ const paths={
   }
   function owner(){
    const list=data.partners||[],names=new Map(list.map(i=>[String(i.id),i.name]));
+   const c=data.capacity;
    paint(`<a class="back" href="/dau-gia?quan-tri=1">${icon('back')}Quản lý đấu giá</a>
-    ${header('Quản lý đối tác','Mỗi đối tác dùng một tài khoản SCM và quản lý kho riêng.',btn('refresh','Cập nhật','','','refresh'))}
+    ${header('Quản lý đối tác','Mỗi đối tác dùng một tài khoản SCM và quản lý kho riêng.',btn('stack','Keep Stack SCM','','scm','box')+btn('refresh','Cập nhật','','','refresh'))}
+    ${c?`<section class="panel tight overview"><h2>Tổng quan vận hành</h2><div class="row">
+    <b>${list.filter(i=>i.active).length} kho đối tác</b><span>${c.live} phiên đang mở</span><span>${c.upcoming} phiên sắp mở</span><span>${c.visible} phiên hiển thị</span></div>
+    <p>Trong 24 giờ qua có ${c.bidders} tài khoản gửi ${c.offers} mức giá hợp lệ.${c.totalMiB?' Ổ lưu trữ còn '+c.freeMiB+' / '+c.totalMiB+' MiB. Dữ liệu SQLite chiếm '+c.dbKiB+' KiB.':''}</p></section>`:''}
     <div class="columns"><div class="stack">
-    <section class="panel stack"><h2>Tài khoản liên kết</h2>${list.length?list.map(i=>`<article class="spread rule"><div class="detail tight"><h3>${esc(i.name)}</h3><div class="row"><small>Tài khoản #${esc(i.id)}</small>${pill(kindLabel[roleOf(i)],roleOf(i)==='single'?'blue':'')}${pill(i.active?'Đang hoạt động':'Đã thu hồi',i.active?'green':'')}</div></div>${i.active?btn('revoke','Thu hồi quyền','danger',i.id):''}</article>`).join(''):empty('shop','Chưa có đối tác','Sử dụng mã từ tài khoản của đối tác để bắt đầu.')}</section>
+    <section class="panel stack"><h2>Tài khoản liên kết</h2>${list.length?list.map(i=>`<article class="spread rule"><div class="detail tight"><h3>${esc(i.name)}</h3><div class="row"><small>Tài khoản #${esc(i.id)}</small>${pill(kindLabel[roleOf(i)],roleOf(i)==='single'?'blue':'')}${pill(i.active?'Đang hoạt động':'Đã thu hồi',i.active?'green':'')}</div>
+     <small>${rating(i.rating)} · Hoa hồng SCM · ${percent(i.finance?.rate)} · Cần trả ${money(i.finance?.totals.due)}</small>
+     <div class="row">${btn('finance','Doanh thu & hoa hồng','',i.id)}${btn('stack','Keep Stack','',i.id)}</div></div>${i.active?btn('revoke','Thu hồi quyền','danger',i.id):''}</article>`).join(''):empty('shop','Chưa có đối tác','Sử dụng mã từ tài khoản của đối tác để bắt đầu.')}</section>
     <section class="panel stack"><h2>Đơn của đối tác</h2><p>Chỉ giao phần hàng của SCM khi có nhiều kho cùng xử lý đơn.</p>
     ${(data.assignments||[]).map(a=>`<div class="rule spread"><div class="tight detail"><b>${esc(a.number||a.id)} · ${esc(names.get(String(a.cid))||'Kho đối tác')}</b><small>Tài khoản #${esc(a.cid)} · ${vn(a.at)}${a.mixed?' · Đơn nhiều kho':''}</small></div>${state(a.state)}</div>`).join('')||'<small>Chưa có lượt nhận đơn.</small>'}</section></div>
     <section class="panel stack invite"><div class="title"><span class="symbol">${icon('plus')}</span><h2>Thêm đối tác</h2></div>
@@ -235,7 +243,7 @@ const paths={
    const label=lot?'Tạo phiên đấu giá':'Đăng sản phẩm';
    const add=lot||available().length?btn('add',label,'primary','','plus'):'<p class="info">Chưa có danh mục phù hợp để đăng bán. Vui lòng liên hệ SCM.</p>';
    $('#pane').innerHTML=`<section class="panel stack"><div class="spread"><h2>${lot?'Phiên đấu giá':'Sản phẩm'} (${list.length})</h2>${list.length?add:''}</div>
-    ${list.map(i=>`<article class="spread rule"><div class="tight detail"><h3>${esc(lot?i.title:i.name)}</h3><p>${vnd(i.price??i.opening)}${lot?' · '+esc(i.bids||0)+' lượt đặt · Chốt '+vn(i.end):''}</p></div>
+    ${list.map(i=>`<article class="spread rule"><div class="tight detail"><h3>${esc(lot?i.title:i.name)}</h3>${i.stockCode?'<small>Mã thẻ · '+esc(i.stockCode)+'</small>':''}<p>${vnd(i.price??i.opening)}${lot?' · '+esc(i.bids||0)+' lượt đặt · Chốt '+vn(i.end):''}</p></div>
     <div class="row">${state(lot?i.status:i.stage)}${lot?lotLink(i.shareCode):i.stage==='published'&&i.url?publicLink(i.url):''}</div></article>`).join('')||empty(lot?'bid':'shop',lot?'Chưa có phiên đấu giá':'Chưa có sản phẩm',lot?'Tạo phiên đấu giá cho '+(single?'thẻ lẻ':'phụ kiện')+' trong kho của bạn.':'Bắt đầu với ảnh, giá bán và số lượng ở kho của bạn.',add)}</section>`
   }
   function available(){
@@ -245,13 +253,15 @@ const paths={
    photos=[];dirty=false;pending=null;
    const kind=roleOf(data);
    if(!Object.hasOwn(kindLabel,kind))throw Error('forbidden');
-   paint(`${back}${header(data.name||'Kho đối tác','Đối tác '+kindLabel[kind]+' · Quản lý hàng bán sẵn, đấu giá và đơn của kho bạn.',btn('refresh','Làm mới','','','refresh'))}
+   paint(`${back}${header(data.name||'Kho đối tác','Đối tác '+kindLabel[kind]+' · '+rating(data.rating),btn('finance','Doanh thu')+btn('stack','Keep Stack')+btn('refresh','Làm mới','','','refresh'))}
    <nav aria-label="Quản lý kho">${[['orders','Đơn hàng'],['products','Sản phẩm'],['lots','Đấu giá']].map(([k,v])=>`<button type="button" data-action="tab" aria-label="${v}" data-id="${k}" aria-pressed="${k===tab}">${v}${k==='orders'?'<span id="new" aria-live="polite" hidden></span>':''}</button>`).join('')}</nav>
    <div id="pane"><p>Đang tải đơn hàng…</p></div>`);
    if(tab!=='orders')catalogue();
    if(waiting){$('#new').hidden=false;$('#new').textContent=waiting}
   }
   async function reload(){
+   tool=null;
+   if(isBuyer())return showTool('myStack');
    data=await api('view');
    clearInterval(refreshTimer);
    if(data.role==='owner')owner();
@@ -304,7 +314,7 @@ const paths={
    <label>Tên sản phẩm<input name="name" maxlength="155" required placeholder="${single?'Cầu thủ · Mùa giải · Bộ thẻ · Mã thẻ':'SCM Toploader 35PT (25 cái/gói)'}"></label>
    ${lot?'':`<label>Danh mục<select name="category" required>${single?'<option value="" disabled selected>Chọn danh mục thẻ</option>':''}${available().map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label>`}
    <label>Mô tả<textarea name="description" maxlength="2400" rows="5" placeholder="${single?'Tình trạng mặt thẻ, góc, cạnh và các khuyết điểm. Ghi số seri, phiên bản hoặc điểm chấm nếu có.':'Chất liệu, kích cỡ, quy cách đóng gói và tình trạng sản phẩm'}"></textarea></label>
-   ${single?'<p class="info">'+stockRule+'</p>':''}
+   ${single?'<label>Mã thẻ trong kho<input name="stockCode" required maxlength="48" placeholder="Ví dụ – FCB-008"></label><p class="info">'+stockRule+'</p>':''}
    </div>
    <div class="panel stack">
    ${lot?`<h2>Thời gian và giá khởi điểm</h2>${number('opening','Giá khởi điểm (₫)',0,1e10)}
@@ -336,6 +346,9 @@ const paths={
    const d=new FormData(form),name=d.get('name').trim(),description=d.get('description').trim();
    if(!photos.length)throw Error('photo_count');
    if(!name)throw Error('invalid');
+   const stockCode=d.get('stockCode')?.trim();
+   if(data.kind==='single'&&(!/^[a-zA-Z0-9 ._-]{1,48}$/.test(stockCode||'')||!/[a-zA-Z0-9]/.test(stockCode)))throw Error('stock_code');
+   const inventory=stockCode?{stockCode}:{};
    if(/https?\s*:|www\.|:\/\/|javascript:|\{[%{]/i.test(name+' '+description)){
     tell('Vui lòng bỏ liên kết trong tên và phần mô tả sản phẩm.');return
    }
@@ -343,7 +356,7 @@ const paths={
     const start=utc(d.get('start')),stop=utc(d.get('stop'));
     if(!stop||stop<=Date.now()/1000||start&&(start<=Date.now()/1000||stop<=start))throw Error('time');
     const referencePrice=Number(d.get('referencePrice'));
-    return {title:name,description,opening:Number(d.get('opening')),start,stop,category:roleOf(data),
+    return {...inventory,title:name,description,opening:Number(d.get('opening')),start,stop,category:roleOf(data),
       ...(referencePrice?{specs:{referencePrice}}:{}),photos:photos.slice()}
    }
    const stock=d.getAll('stock'),variants=d.getAll('label').map((s,k)=>({label:s.trim(),stock:Number(stock[k])}));
@@ -354,7 +367,7 @@ const paths={
    const price=Number(d.get('price')),compare=Number(d.get('compare'));
    if(!available().some(([k])=>k===d.get('category')))throw Error('invalid');
    if(compare&&compare<=price){tell('Giá gốc phải cao hơn giá bán.');return}
-   return {name,description,price,...(compare?{compare}:{}),grams:Number(d.get('grams')),category:d.get('category'),variants,photos:photos.slice()}
+   return {...inventory,name,description,price,...(compare?{compare}:{}),grams:Number(d.get('grams')),category:d.get('category'),variants,photos:photos.slice()}
   }
   async function preview(form,lot){
    const args=collect(form,lot);
@@ -364,7 +377,7 @@ const paths={
     `<p>${esc(categories[roleOf(data)][args.category])} · ${args.grams} g${args.compare?' · Giá gốc '+vnd(args.compare):''}</p>
     <div class="tight">${args.variants.map(i=>`<div class="spread"><span>${esc(i.label||'Tồn kho')}</span><b>${i.stock}</b></div>`).join('')}</div>`;
    if(!await ask(lot?'Xác nhận phiên đấu giá':'Xác nhận sản phẩm',
-    `<div class="preview"><img src="data:image/jpeg;base64,${esc(photos[0])}" alt="Ảnh bìa"><div><h3>${esc(args.title||args.name)}</h3><p>${kindLabel[roleOf(data)]} · ${photos.length} ảnh</p>
+    `<div class="preview"><img src="data:image/jpeg;base64,${esc(photos[0])}" alt="Ảnh bìa"><div><h3>${esc(args.title||args.name)}</h3>${args.stockCode?'<small>Mã thẻ · '+esc(args.stockCode)+'</small>':''}<p>${kindLabel[roleOf(data)]} · ${photos.length} ảnh</p>
     <b>${lot?'Khởi điểm ':'Giá bán '}${vnd(lot?args.opening:args.price)}</b>${args.specs?.referencePrice?'<small>Giá tham khảo '+vnd(args.specs.referencePrice)+'</small>':''}</div></div>${details}<p class="lines">${esc(args.description)}</p>`,
     lot?(args.start?'Lên lịch đấu giá':'Mở phiên ngay'):'Đăng lên website'))return;
    const op=lot?'createLot':'createProduct',value=JSON.stringify(args);
@@ -374,7 +387,7 @@ const paths={
    try{
     result=await api(op,{...args,key:pending.key,confirm:op},true)
    }catch(e){
-    if(!ended)$('#progress').textContent=['duplicate','invalid','time','photo','photo_count','duplicate_photo'].includes(e.message)?'':'Chưa xác nhận kết quả. Nếu kết nối gián đoạn, hãy giữ nguyên nội dung và thử lại ngay tại đây để tránh đăng trùng.';
+    if(!ended)$('#progress').textContent=['duplicate','invalid','time','photo','photo_count','duplicate_photo','stock_code','stock_conflict'].includes(e.message)?'':'Chưa xác nhận kết quả. Nếu kết nối gián đoạn, hãy giữ nguyên nội dung và thử lại ngay tại đây để tránh đăng trùng.';
     throw e
    }
    pending=null;dirty=false;photos=[];
@@ -382,12 +395,101 @@ const paths={
    paint(`<div class="center panel stack"><h2>${success?(lot?'Đã đăng phiên đấu giá':'Đã đăng sản phẩm'):'SCM đang kiểm tra sản phẩm'}</h2>
    <p>${esc(args.name||args.title)}</p>${lot?lotLink(result.shareCode):result.published&&result.url?publicLink(result.url):''}${btn('refresh','Về danh sách','primary')}</div>`)
   }
+  const personal='<a class="button" href="/dau-gia?doi-tac=1&amp;kho=1">Keep Stack &amp; Đánh giá của tôi</a>';
+  const money=n=>n==null?'—':vnd(n);
+  const percent=n=>n==null?'Chưa đặt':(n/100).toLocaleString('vi-VN')+'%';
+  const rating=r=>r?.count?'★ '+Number(r.score).toLocaleString('vi-VN')+'/5 · '+Number(r.count)+' đánh giá':'Chưa có đánh giá';
+  const isBuyer=()=>new URLSearchParams(location.search).get('kho')==='1';
+  let tool=null;
+  const pager=s=>`<div class="pager">${s.page>1?btn('toolPage','Trang trước','',s.page-1):''}<small>Trang ${s.page}</small>${s.more?btn('toolPage','Trang sau','',s.page+1):''}</div>`;
+  const toMain=()=>isBuyer()?'<a class="back" href="/account">'+icon('back')+'Tài khoản của tôi</a>':btn('tab','Quay lại quản lý','back','orders','back');
+  async function showTool(op,id='',n=1,customer=''){
+   const args={page:n,...(id?{id}:{}),...(customer?{customer}:{})};
+   const s=await api(op,args,true);
+   tab='tools';clearInterval(refreshTimer);rows=[];
+   tool={op,id,n,customer,s};
+   if(op==='finance')financePage(s);else stackPage(s)
+  }
+  function refreshTool(n=tool.n){return showTool(tool.op,tool.id,n,tool.customer)}
+  const refreshControl=()=>btn('toolPage','Cập nhật','',tool.n,'refresh');
+  const financeStates={pending:'Chờ khách trả tiền',cancelled:'Đơn đã hủy',review:'Cần kiểm tra',unset:'Chưa đặt tỷ lệ',waiting:'Chờ xử lý hàng',due:'Cần trả đối tác',paid:'Đã quyết toán'};
+  function financePage(s){
+   const owner=data.role==='owner',t=s.totals;
+   const cells=[['Tiền hàng đã thu',t.gross],['Hoa hồng SCM',t.commission],['Đối tác được nhận',t.net],['Chờ xử lý hàng',t.waiting],['Cần trả đối tác',t.due],['Đã trả đối tác',t.paid]];
+   const setRate=`<form id="commission" class="panel stack"><h2>Hoa hồng của SCM</h2>
+    <div class="spread"><label class="detail">Tỷ lệ riêng cho ${esc(s.name)} (%)<input name="rate" required inputmode="decimal" autocomplete="off" maxlength="6" placeholder="Nhập từ 0 đến 100" value="${s.rate==null?'':String(s.rate/100).replace('.',',')}"></label><button class="primary">Lưu tỷ lệ</button></div>
+    ${t.unset?`<label class="choice"><input type="checkbox" name="applyUnset" ${!s.version?'required':''}><span>Áp dụng cho cả ${t.unset} đơn đã thu tiền chưa có tỷ lệ (${vnd(t.unsetGross)})</span></label>`:''}
+    <small>Tính trên tiền hàng sau giảm giá, không tính phí giao hàng. Đơn đã có tỷ lệ sẽ giữ nguyên.</small></form>`;
+   paint(`${toMain()}${header(s.name,'Doanh thu & đối soát · Hoa hồng SCM hiện tại · '+percent(s.rate),refreshControl())}
+    <div class="stack"><section class="three totals">${cells.map(([k,v])=>`<div class="panel tight"><small>${k}</small><strong>${vnd(v)}</strong></div>`).join('')}</section>
+    <p>Đã thu tiền cho ${t.count} đơn. Tổng còn phải trả gồm cả đơn chờ xử lý hàng là <b>${vnd(t.outstanding)}</b>.</p>
+    ${t.unset?`<p class="info">${t.unset} đơn (${vnd(t.unsetGross)}) chưa có tỷ lệ. Tiền hàng đã tính vào doanh thu, chưa tính hoa hồng và công nợ.</p>`:''}
+    ${t.review?`<p class="info">${t.review} đơn cần kiểm tra lại trên Sapo. Các đơn này tạm tách khỏi doanh thu và công nợ. Lịch sử chi tiền vẫn được giữ.</p>`:''}
+    ${owner?setRate:''}
+    <section class="panel stack"><h2>Đối soát từng đơn</h2><p>Chỉ quyết toán khi đã xác nhận thu tiền và kho đã gửi hàng hoặc đưa vào Keep Stack. Các khoản chuyển cho đối tác được thực hiện ngoài website.</p>
+    ${s.rows.map(r=>`<article class="rule tight"><div class="spread"><h3>${esc(r.number)} · ${vn(r.created)}</h3><div class="row">${state(r.stage)}${pill(financeStates[r.state],r.state==='paid'?'green':r.state==='due'?'blue':'amber')}</div></div>
+     <div class="three"><div>Tiền hàng <b>${money(r.gross)}</b></div><div>SCM (${percent(r.rate)}) <b>${money(r.commission)}</b></div><div>Đối tác <b>${money(r.net)}</b></div></div>
+     <div class="spread"><small>Đã kiểm tra lúc ${vn(r.checked)}</small>${btn('reconcile','Đối chiếu Sapo','back',r.id)}</div>
+     ${r.reference?`<p>Đã ghi nhận trả ${money(r.transferred)} · ${vn(r.paidAt)} · Mã ${esc(r.reference)}</p>`:''}
+     ${owner&&r.state==='due'?`<form class="spread" data-payout="${esc(r.id)}"><label class="detail">Mã đối soát riêng cho đơn<input required minlength="3" maxlength="80" name="reference" autocomplete="off" placeholder="Không nhập thông tin tài khoản"></label><button>Ghi nhận đã trả</button></form>`:''}</article>`).join('')||empty('shop','Chưa có giao dịch','Đơn của kho sẽ hiển thị sau khi đồng bộ từ Sapo.')}
+    ${pager(s)}</section></div>`);
+   if(owner)$('#commission').onsubmit=e=>{e.preventDefault();run(()=>configure(e.target))};
+   for(const f of main.querySelectorAll('[data-payout]'))f.onsubmit=e=>{e.preventDefault();run(()=>payout(f))}
+  }
+  async function configure(f){
+   const {s,id}=tool,raw=f.elements.rate.value.trim().replace(',','.');
+   if(!/^\d{1,3}(\.\d{1,2})?$/.test(raw)||Number(raw)>100)return tell('Nhập từ 0 đến 100%, tối đa hai chữ số sau dấu phẩy.');
+   const rate=Math.round(Number(raw)*100),applyUnset=!!f.elements.applyUnset?.checked;
+   if(!await ask('Đặt hoa hồng '+percent(rate)+'?',`<p>${esc(s.name)} · Tài khoản #${esc(id)}</p><p>Áp dụng từ bây giờ${applyUnset?' và cho các đơn đã thanh toán chưa có tỷ lệ':''}. Các đơn đã tính hoa hồng giữ nguyên tỷ lệ cũ.</p>`,'Xác nhận tỷ lệ'))return;
+   await api('setCommission',{id,version:s.version,rate,applyUnset,confirm:'setCommission'},true);
+   await refreshTool();tell('Đã lưu tỷ lệ hoa hồng.','good')
+  }
+  async function payout(f){
+   const {s,id}=tool,r=s.rows.find(x=>x.id===f.dataset.payout),reference=f.elements.reference.value.trim();
+   if(!r||r.state!=='due'||data.role!=='owner')throw Error('changed');
+   if(!/^[a-zA-Z0-9][a-zA-Z0-9 ._/-]{2,79}$/.test(reference))return tell('Mã cần 3–80 ký tự, bắt đầu bằng chữ hoặc số. Dùng chữ không dấu, số, khoảng trắng hoặc . _ / -');
+   if(!await ask('Bạn đã chuyển '+money(r.net)+'?',`<p>${esc(s.name)} · #${esc(id)} · Đơn ${esc(r.number)}</p><b>${esc(reference)}</b><p>Chỉ xác nhận sau khi đã chuyển tiền. SCM ghi sổ và không chuyển tiền qua ngân hàng.</p>`,'Xác nhận đã chuyển'))return;
+   await api('recordPayout',{id,orderId:r.id,reference,rate:r.rate,commission:r.commission,amount:r.net,confirm:'recordPayout'},true);
+   await refreshTool();tell('Đã ghi sổ khoản thanh toán cho đối tác.','good')
+  }
+  const stages={requested:'Chờ bàn giao',kept:'Đang giữ tại kho',collected:'Đã nhận hàng',sent:'Đã gửi hàng'};
+  function stackPage(s){
+   const {id,customer,op}=tool,mine=op==='myStack',scm=!mine&&id==='scm';
+   const name=mine?'':scm?'SCM Hobby Store':data.partners?.find(x=>x.id===id)?.name||data.name;
+   const filter=`<form class="spread" id="filter"><label class="detail">Mã tài khoản khách hàng<input name="customer" inputmode="numeric" maxlength="19" pattern="[0-9]*" value="${esc(customer)}" placeholder="Tất cả khách hàng"></label><button>Lọc theo khách</button>${customer?btn('stack','Bỏ lọc','back',id):''}</form>`;
+   const sync=`<details><summary>Thêm đơn Keep Stack bán sẵn của SCM</summary><form id="sync" class="spread"><label class="detail">ID đơn trong đường dẫn quản trị Sapo<input required inputmode="numeric" maxlength="19" name="orderId" pattern="[0-9]+" placeholder="ID nội bộ, khác số đơn #"></label><button>Đồng bộ đơn</button></form><small>Chỉ nhận đơn Keep Stack đã thanh toán, có tài khoản khách và có hàng của SCM.</small></details>`;
+   const actions=r=>`<div class="row">${mine&&r.state==='kept'?btn('requestPickup','Yêu cầu nhận hàng','primary',r.id):''}
+    ${r.state==='requested'?mine?btn('cancelPickup','Hủy yêu cầu nhận','',r.id):btn('releaseStack','Xác nhận đã giao','primary',r.id):''}
+    ${r.canRate?`<form class="row" data-review="${esc(r.id)}"><label>Đánh giá người bán<select name="stars" required><option value="">Chọn số sao</option>${[5,4,3,2,1].map(n=>`<option value="${n}">${n} sao</option>`).join('')}</select></label><button>Gửi đánh giá</button></form>`:r.stars?pill('Bạn đã đánh giá '+Number(r.stars)+'/5','green'):''}</div>`;
+   paint(`${toMain()}${header(mine?'Keep Stack & Đánh giá':'Keep Stack · '+name,mine?'Hàng đã thanh toán được sắp theo từng kho. Bạn có thể yêu cầu nhận hàng đang giữ và đánh giá đơn đối tác.':'Đối chiếu đúng khách và số đơn khi giao. Yêu cầu nhận hàng được xếp trước.',refreshControl())}
+    <div class="stack">${mine?'':`<section class="panel stack">${filter}${scm?sync:''}</section>`}
+    ${s.rows.map(r=>`<article class="panel stack"><div class="spread"><div class="tight"><h3>${esc(r.warehouse)} · ${esc(r.number)}</h3><small>${mine?'':'Khách #'+esc(r.customer)+' · '}${vn(r.created)}</small></div>${pill(stages[r.state],r.state==='requested'?'amber':'green')}</div>
+    <div class="tight rule">${r.lines.map(l=>`<div class="spread"><b class="detail">${esc(l.name)}${l.variant?' · '+esc(l.variant):''}</b><span>× ${Number(l.quantity)}</span></div>`).join('')}</div>${actions(r)}</article>`).join('')||empty('box','Chưa có đơn phù hợp',mine?'Đơn sẽ xuất hiện khi kho xác nhận giữ hoặc gửi hàng cho tài khoản của bạn.':'Đơn Keep Stack của kho sẽ xuất hiện sau khi xác nhận giữ hàng.')}
+    ${pager(s)}</div>`);
+   if(!mine)$('#filter').onsubmit=e=>{e.preventDefault();run(()=>showTool('stack',id,1,e.target.elements.customer.value.trim()))};
+   if(scm)$('#sync').onsubmit=e=>{e.preventDefault();run(()=>stackAction('syncStack',e.target.elements.orderId.value.trim()))};
+   for(const f of main.querySelectorAll('[data-review]'))f.onsubmit=e=>{e.preventDefault();run(()=>stackAction('rateSeller',f.dataset.review,Number(f.elements.stars.value)))}
+  }
+  async function stackAction(op,id,stars){
+   const r=tool.s.rows.find(x=>x.id===id),labels={requestPickup:'Yêu cầu nhận hàng',cancelPickup:'Hủy yêu cầu nhận',releaseStack:'Xác nhận đã giao',rateSeller:'Gửi đánh giá '+stars+' sao',syncStack:'Đồng bộ đơn'};
+   const hint={requestPickup:'Kho sẽ nhận yêu cầu. Vui lòng liên hệ để thống nhất thời gian lấy hàng.',cancelPickup:'Hàng vẫn được giữ tại kho.',releaseStack:'Chỉ xác nhận khi khách đã nhận đủ phần hàng của kho này.',rateSeller:'Bạn chỉ được đánh giá một lần. Khách khác chỉ thấy điểm trung bình và tổng lượt.',syncStack:'SCM sẽ kiểm tra thanh toán và thông tin đơn trên Sapo.'};
+   if(!r&&op!=='syncStack')throw Error('changed');
+   if(!await ask(labels[op]+'?',`<b>${r?esc(r.warehouse)+' · '+esc(r.number):'ID '+esc(id)}</b><p>${hint[op]}</p>`,'Xác nhận'))return;
+   await api(op,{id,confirm:op,...(stars?{stars}:{})},true);
+   await refreshTool();tell('Đã cập nhật.','good')
+  }
   main.addEventListener('click',e=>{
    const b=e.target.closest('[data-action]');
    if(!b)return;
    const {action,id}=b.dataset;
    run(async()=>{
     switch(action){
+     case 'finance':case 'stack':return showTool(action,id);
+     case 'toolPage':return refreshTool(Number(id));
+     case 'requestPickup':case 'cancelPickup':case 'releaseStack':return stackAction(action,id);
+     case 'reconcile':
+      await api('reconcile',{...(tool.id?{id:tool.id}:{}),orderId:id},true);
+      await refreshTool();tell('Đã đối chiếu lại đơn với Sapo.','good');return;
      case 'pair':return pair();
      case 'inspect':return inspect();
      case 'revoke':return revoke(id);
@@ -416,8 +518,20 @@ const paths={
   window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
   document.addEventListener('visibilitychange',()=>{
    if(document.hidden||ended||busy)return;
-   if(data?.role==='partner')orders(1,true).catch(fail);
+   if(tab==='tools')api('view',{},true).catch(fail);
+   else if(data?.role==='partner')orders(1,true).catch(fail);
    else if(data?.role==='owner')api('view',{},true).catch(fail)
   });
+  const publicKey=new URLSearchParams(location.search).get('uy-tin');
+  if(publicKey!==null){
+   try{
+    if(!/^(?:s-)?[0-9a-f]{20}$/.test(publicKey))throw Error();
+    const res=await fetch(endpoint+'/rating/'+publicKey,{credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(12000)});
+    if(!res.ok)throw Error();
+    const summary=await res.json();
+    if(!ended)paint(`<section class="center stack">${back}<div class="panel stack"><h1>Đánh giá người bán</h1><h2>${esc(rating(summary))}</h2><p>Điểm trung bình của kho này dựa trên đơn đã thanh toán và được xác nhận gửi hoặc giữ tại kho. Mỗi khách chỉ được đánh giá một lần cho mỗi đơn tại kho.</p>${publicLink(summary.url)}</div></section>`)
+   }catch{if(!ended)paint(`<section class="center stack">${back}<p>Chưa xem được đánh giá cho sản phẩm này.</p></section>`)}
+   return
+  }
   await run(reload)
 }

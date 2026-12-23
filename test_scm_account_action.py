@@ -42,6 +42,13 @@ class AccountAction(TestCase):
         self.assertEqual(new.count('Email và số điện thoại đấu giá'),1)
         self.assertEqual(shop.sale_updated(shop.ACCOUNT,new),new)
 
+    def test_add_personal_stack_to_existing_contact_row_once(self):
+        old=BASE.replace('</ul>',shop.OLD_CONTACT+shop.WINS+shop.LOGOUT+'</ul>')+shop.ACCOUNT_STYLE+shop.WINS_STYLE
+        updated=shop.sale_updated(shop.ACCOUNT,old)
+        self.assertEqual(updated.replace(shop.STACK,''),old)
+        self.assertEqual(updated.count('doi-tac=1&amp;kho=1'),1)
+        self.assertEqual(shop.sale_updated(shop.ACCOUNT,updated),updated)
+
     def publish(self,deadline=1200,*,edit=False,save=True):
         def api(c,method,path):
             if edit:self.files[shop.ACCOUNT]+='<!-- concurrent change -->'

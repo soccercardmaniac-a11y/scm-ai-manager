@@ -22,7 +22,7 @@ CREATE INDEX IF NOT EXISTS scma_partner_waiting ON scma_partner_dispatch(cid,wai
 # when scanning the store. Only the assigned partner after accepting a delivery
 # can need the address, and only after re-reading the live Sapo order.
 FIELDS = ('id,name,order_number,created_on,source_name,test,currency,cancelled_on,closed_on,'
-          'financial_status,paid_on,refunds,fulfillment_status,shipping_lines,line_items')
+          'financial_status,paid_on,refunds,fulfillment_status,shipping_lines,line_items,total_price,total_discounts')
 BATCH = 100
 PAGES = 3
 FOLLOW_UP = 6
@@ -30,9 +30,9 @@ REQUIRED = frozenset(('id','line_items','created_on','source_name','currency','f
                       'cancelled_on','closed_on','fulfillment_status','shipping_lines'))
 
 
-def _owned(tx, cid):
+def _owned(tx, cid, *, owner=False):
     from scm_partner import require_partner
-    require_partner(tx,cid)
+    if not owner:require_partner(tx,cid)
     items = {}
     for row in tx.rows("""SELECT pid,name,created,variants FROM scma_partner_product
                           WHERE cid=? AND stage='published' AND pid IS NOT NULL""",cid):
@@ -188,11 +188,11 @@ def _qr_time(api,c,oid,order):
         return r.get('created_on')  # _project checks order creation and the current clock.
 
 
-def _single(api,c,oid,address=False,*,verify_payment=True):
+def _single(api,c,oid,address=False,*,verify_payment=True,buyer_id=False):
     fields=FIELDS+(',shipping_address' if address else '')
     path='orders/'+oid+'.json'
     try:
-        obj=api.read(c,path,fields=fields)['order']
+        obj=api.read(c,path,fields=fields+(',customer_id,customer' if buyer_id else ''))['order']
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code not in (400,422):raise
         obj=None
@@ -201,6 +201,9 @@ def _single(api,c,oid,address=False,*,verify_payment=True):
         obj=api.read(c,path)['order']
     require(type(obj) is dict and canonical_id(obj.get('id'))==oid,'orders_unavailable',503)
     result={k:obj[k] for k in fields.split(',') if k in obj}
+    if buyer_id:
+        from scm_partner_stack import buyer
+        result['customer_id']=buyer(obj)
     if verify_payment and _needs_time(obj):result['_receipt_at']=_qr_time(api,c,oid,obj)
     return result
 
@@ -233,7 +236,13 @@ def _previous(tx,cid,oid):
     return tx.one('SELECT state,fingerprint FROM scma_partner_dispatch WHERE cid=? AND oid=?',cid,oid)
 
 
-def _record(tx,cid,result,now):
+def _observe(tx,cid,order,result,now):
+    import scm_partner_finance,scm_partner_stack
+    scm_partner_finance.record(tx,cid,order,result,now)
+    scm_partner_stack.record(tx,cid,order,result,now)
+
+
+def _record(tx,cid,result,now,order=None):
     """Task state and the original line fingerprint are independent for each seller."""
     oid=result[0]['id']
     row=_task(result,_previous(tx,cid,oid))
@@ -242,6 +251,7 @@ def _record(tx,cid,result,now):
              VALUES(?,?,?,'new',?,?,?,?,?,?) ON CONFLICT(cid,oid) DO UPDATE
              SET waiting=excluded.waiting,checked=excluded.checked""",
              cid,oid,result[1],int(waiting),now,now,row['number'],int(row['mixed']),row['delivery'])
+    if order is not None:_observe(tx,cid,order,result,now)
     return row
 
 
@@ -313,7 +323,7 @@ def dispatch(engine):
                 now=db.now()
                 for oid in ids:
                     result=_project(orders[oid],items,now)
-                    if result:_record(tx,cid,result,now)
+                    if result:_record(tx,cid,result,now,orders[oid])
         except Stop as exc:
             if exc.reason!='forbidden':raise
     return eligible
@@ -360,7 +370,7 @@ def inbox(engine,cid,page=1,*,recipients=True):
         for oid,order in orders.items():
             result=_project(order,items,now)
             if not result:continue
-            row=_record(tx,cid,result,now)
+            row=_record(tx,cid,result,now,order)
             if (recipients and oid in addresses and row['actionable'] and row['state'] in ('accepted','packed')
                     and row['delivery']=='ship'):
                 row['recipient']=_recipient(order)
@@ -384,7 +394,7 @@ def change(engine,cid,data):
         if old['state']==target:return answer
     try:
         with api.client() as c:
-            order=_single(api,c,oid)
+            order=_single(api,c,oid,buyer_id=target in ('sent','kept'))
     except Exception:
         raise Stop('orders_unavailable',503) from None
     with db.tx() as tx:
@@ -399,6 +409,8 @@ def change(engine,cid,data):
         t=db.now()
         tx.do("""UPDATE scma_partner_dispatch SET state=?,waiting=?,checked=?,changed=?
                  WHERE cid=? AND oid=?""",target,int(target not in ('sent','kept')),t,t,cid,oid)
+        row['state']=target
+        _observe(tx,cid,order,result,t)
         return answer
 
 

@@ -100,7 +100,7 @@ class Catalog(TestCase):
                 tx.do('INSERT INTO scma_partner(cid,active) VALUES(?,1)',cid)
                 tx.do('INSERT INTO scma_partner_single(cid) VALUES(?)',cid)
         self.input.update(name='Thẻ Yamal 2025',description='Tình trạng như hình',category='football-cards',
-                          variants=[dict(stock=1)],price=12000,grams=25,compare=0)
+                          variants=[dict(stock=1)],price=12000,grams=25,compare=0,stockCode='A1')
 
     def test_independent_sellers_same_card_name_and_key(self):
         self.setup_singles()
@@ -120,15 +120,16 @@ class Catalog(TestCase):
             self.assertIn('scm-partner-single',p['tags'])
             self.assertNotIn('supplies',str(p).lower())
             self.assertIn(catalog.SINGLE_NOTICE,p['content'])
+            self.assertIn('doi-tac=1&amp;uy-tin=s-',p['content'])
             variant=p['variants'][0]
             self.assertRegex(variant['sku'],r'^SCM-SI-[0-9A-F]{20}-1$')
             self.assertEqual((variant['inventory_quantity'],variant['price']),(1,price))
             self.assertEqual({c['collection_id'] for c in self.api.collects if c['product_id']==pid},{91,92})
             with self.db.tx() as tx:
                 self.assertEqual(catalog.list_products(tx,cid),[dict(id=str(pid),name=p['name'],price=price,
-                                                                     stage='published',url=answer['url'])])
+                                                                     stage='published',url=answer['url'],stockCode='A1')])
                 self.assertEqual(catalog.list_products(tx,'18'),[])
-        self.assertRaisesRegex(Stop,'duplicate',self.create,'25',key=str(uuid.uuid4()))
+        self.assertRaisesRegex(Stop,'stock_conflict',self.create,'25',key=str(uuid.uuid4()))
         self.assertEqual(len(self.api.products),3)
 
     def test_retail_scope_and_unavailable_collections_fail_closed(self):
@@ -158,7 +159,9 @@ class Catalog(TestCase):
         self.assertRaisesRegex(Stop,'forbidden',self.create,'25')
         self.assertEqual(self.api.requests,[('POST','products.json')])
         self.assertIsNone(self.api.products[2]['published_on'])
-        self.assertRaisesRegex(Stop,'forbidden',self.create,'25',category='accessories')
+        request=dict(self.input,category='accessories')
+        del request['stockCode']
+        self.assertRaisesRegex(Stop,'forbidden',catalog.create,self.engine,'25',request)
         with self.db.tx() as tx:tx.do("INSERT INTO scma_partner_single(cid) VALUES('25')")
         self.api.interrupt='products/2/images.json'
         self.assertRaisesRegex(Stop,'service',self.create,'25')

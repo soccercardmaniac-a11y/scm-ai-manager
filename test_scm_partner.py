@@ -44,6 +44,23 @@ class Portal(unittest.TestCase):
         return dict(dict(key=str(uuid.uuid4()),category='supplies',title='Toploader',opening=0,
                          start=None,stop=self.t+7200,photos=[fixture.PHOTO],confirm='createLot'),**extra)
 
+    def test_manager_capacity_only_and_scoped_tools(self):
+        self.grant()
+        self.call(self.cid,'createLot',**self.lot())
+        stats=self.call(OWNER,'view')['capacity']
+        self.assertEqual(stats['live'],1)
+        self.assertEqual(stats['bidders'],0)
+        self.assertIn('freeMiB',stats)
+        self.assertNotIn('capacity',self.call(self.cid,'view'))
+        self.assertNotIn('capacity',self.db.snapshot(self.cid))
+        self.assertIsNone(self.call(self.cid,'finance')['rate'])
+        with self.assertRaises(auth.Stop):
+            self.call(self.cid,'setCommission',rate=0,version=0,confirm='setCommission')
+        self.call(OWNER,'setCommission',id=self.cid,rate=240,version=0,confirm='setCommission')
+        self.assertEqual(self.call(self.cid,'finance')['rate'],240)
+        self.assertEqual(self.call(OWNER,'stack',id='scm')['rows'],[])
+        self.assertEqual(self.call(self.cid,'myStack')['rows'],[])
+
     def test_owner_only_and_one_time(self):
         self.assertEqual(self.call(self.cid,'view'),{'role':'member'})
         self.assertEqual(self.call(OWNER,'view')['partners'],[])
@@ -113,6 +130,16 @@ class Portal(unittest.TestCase):
             self.assertEqual(c.post(path,json={}).status_code,403)
             self.assertEqual(c.post(path,json={'op':'view','proof':fixture.proof()},headers=headers).status_code,401)
             self.assertEqual(c.post(path,json={'op':'view','proof':sign(OWNER)},headers=headers).json()['role'],'owner')
+            key='s-'+'f'*20
+            endpoint=path+'/rating/'+key
+            self.assertEqual(c.get(endpoint).status_code,404)
+            with self.db.tx() as tx:
+                tx.do("INSERT INTO scma_partner_product(cid,opkey,digest,token,name,price,created,stage) VALUES(?,?,?,?,?,?,?,?)",
+                      self.cid,'test','none',key,'sample',1000,self.t,'uploading')
+            self.assertEqual(c.get(endpoint).status_code,404)
+            with self.db.tx() as tx:
+                tx.do("UPDATE scma_partner_product SET stage='published' WHERE token=?",key)
+            self.assertEqual(c.get(endpoint).json(),{'score':None,'count':0,'url':auth.HOST+'/scm-single-'+'f'*20})
             asset=c.get(path+'.js')
             self.assertIn('function readBlob',asset.text)
             self.assertNotIn('__PARTNER_CSS__',asset.text)
@@ -160,7 +187,7 @@ class Portal(unittest.TestCase):
                     dict(owner=b),dict(partnerKind='supplies'),dict(specs=dict(packs=6))]:
             with self.assertRaises(auth.Stop):
                 self.call(a,'createLot',**self.lot(**dict(dict(category='single'),**bad)))
-        payload=self.lot(title='Thẻ Lamine Yamal',category='single',specs={'referencePrice':80000})
+        payload=self.lot(title='Thẻ Lamine Yamal',stockCode='A1',category='single',specs={'referencePrice':80000})
         lot=self.call(a,'createLot',**payload)
         self.assertEqual(self.call(a,'createLot',**payload),lot)
         with self.assertRaises(auth.Stop):self.call(b,'createLot',**payload)

@@ -61,7 +61,12 @@ OLD_PHONE="""{% if customer %}<li class="scm-phone-row"><a href="/dau-gia?xac-mi
                     """
 
 
-PHONE=OLD_PHONE.replace('Xác thực số điện thoại đấu giá','Email và số điện thoại đấu giá')
+OLD_CONTACT=OLD_PHONE.replace('Xác thực số điện thoại đấu giá','Email và số điện thoại đấu giá')
+
+
+STACK="""{% if customer %}<li class="scm-phone-row"><a href="/dau-gia?doi-tac=1&amp;kho=1">Keep Stack &amp; Đánh giá</a></li>{% endif %}
+                    """
+PHONE=OLD_CONTACT+STACK
 
 
 def cart_block():
@@ -92,7 +97,7 @@ def original(key,text):
         return body
     if key==ACCOUNT:
         current=text.replace('\r\n','\n').rstrip('\r\n')
-        for row,style in ((PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(OLD_PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(TOPUP+LOGOUT,ACCOUNT_STYLE+TOPUP_STYLE),(LOGOUT,ACCOUNT_STYLE)):
+        for row,style in ((PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(OLD_CONTACT+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(OLD_PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(TOPUP+LOGOUT,ACCOUNT_STYLE+TOPUP_STYLE),(LOGOUT,ACCOUNT_STYLE)):
             if current.endswith(style) and current.count(row+'</ul>')==1:
                 return current[:-len(style)].replace(row+'</ul>','</ul>',1)
     return text

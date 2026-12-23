@@ -3,6 +3,8 @@ import hashlib
 import json
 import re
 import secrets
+import os
+import shutil
 import time
 
 import scm_contact
@@ -10,6 +12,9 @@ import scm_desk
 import scm_nonpayment
 import scm_partner_catalog as catalog
 import scm_partner_orders as orders
+import scm_partner_finance as finance
+import scm_partner_stack as stack
+import scm_partner_stock as stock
 from scm_identity import require, verify, throttle, is_manager
 
 SCHEMA = """
@@ -26,6 +31,24 @@ CREATE TABLE IF NOT EXISTS scma_partner_pair(
 CREATE TABLE IF NOT EXISTS scma_partner_audit(
  owner TEXT NOT NULL, cid TEXT NOT NULL, action TEXT NOT NULL, at BIGINT NOT NULL);
 """
+
+
+def _capacity(tx,db,t):
+    """Manager-only counters. No customer details or bid ceilings."""
+    row=tx.one("""SELECT COUNT(*) AS visible,
+            COUNT(CASE WHEN s.start<=? AND s.stop>? AND s.status='open' THEN 1 END) AS live,
+            COUNT(CASE WHEN s.start>? AND s.status='open' THEN 1 END) AS upcoming
+            FROM scma_sale s JOIN scma_item i ON i.id=s.lot
+            WHERE i.phase='listed' AND s.status<>'cancelled'
+            AND (s.status='open' OR COALESCE(s.deadline,s.stop+86400)>?)""",t,t,t,t)
+    row.update(tx.one("""SELECT COUNT(*) AS offers,COUNT(DISTINCT cid) AS bidders
+                      FROM scma_sale_offer WHERE at>? AND at<=?""",t-86400,t))
+    try:
+        space=shutil.disk_usage(os.path.dirname(os.path.abspath(db.path)))
+        row.update(totalMiB=space.total//1048576,freeMiB=space.free//1048576,
+                   dbKiB=os.stat(db.path).st_size//1024)
+    except OSError:pass
+    return row
 
 
 def _warehouse(tx,cid):
@@ -53,11 +76,15 @@ def decorate(tx,out,cid):
     if p:out.update(partner=True,partnerKind=p['kind'])
     assignments={a['lot']:a for a in tx.rows("""SELECT p.lot,p.cid,s.cid AS singles
                  FROM scma_partner_lot p LEFT JOIN scma_partner_single s ON p.cid=s.cid""")}
+    scores={}
     for item in out['lots']:
         assignment=assignments.get(item['id'])
         if assignment:
             item['partnerSingle' if assignment['singles'] else 'partnerSupply']=True
-            if cid==assignment['cid']:item['ownListing']=True
+            seller=assignment['cid']
+            if seller not in scores:scores[seller]=stack.rating(tx,seller)
+            if scores[seller]['count']:item['sellerRating']=scores[seller]
+            if cid==seller:item['ownListing']=True
 
 
 def _lots(tx,cid,now,lot=None):
@@ -71,7 +98,7 @@ def _lots(tx,cid,now,lot=None):
         status=r['sale_status'] or r['phase']
         if status=='open' and r['start']>now:status='upcoming'
         result.append(dict(id=r['id'],title=r['title'],status=status,start=r['start'],end=r['stop'],
-                           opening=r['opening'],price=r['price'] if r['sale_bids'] else r['opening'],
+                           stockCode=stock.lot_code(tx,r['id']),opening=r['opening'],price=r['price'] if r['sale_bids'] else r['opening'],
                            bids=r['sale_bids'] or 0,shareCode=scm_desk._share_code(r,now,True)))
     return result
 
@@ -127,6 +154,7 @@ def _create_lot(engine,cid,data):
     key=data.get('key')
     require(type(key) is str and re.fullmatch('[a-f0-9-]{32,64}',key),'invalid')
     fields={'title','description','opening','start','stop','photos','category','specs'}
+    if data.get('category')=='single':fields.add('stockCode')
     specs=data.get('specs',{})
     require(type(specs) is dict and specs.keys()<={'referencePrice'},'invalid')
     require(set(data)<=fields|{'key','proof','op','confirm'},'invalid')
@@ -150,10 +178,12 @@ def _create_lot(engine,cid,data):
             require(start is None or (type(start) is int and start>t),'time')
             require(type(payload.get('stop')) is int and payload['stop']>(start or t),'time')
             require(payload.get('photos'),'photo_count')
+            if partner['kind']=='single':stock.code(payload.get('stockCode'))
             lot=scm_desk.save(db,tx,payload,t)
             action='publishNow' if start is None else 'publishSale'
             scm_desk.write(engine,tx,dict(id=lot,rev=1,confirm=action),t,action,None,cid)
             tx.do('INSERT INTO scma_partner_lot(lot,cid) VALUES(?,?)',lot,cid)
+            if partner['kind']=='single':stock.claim_lot(tx,cid,lot,payload.get('stockCode'))
             tx.do('INSERT INTO scma_staff_log VALUES(?,?,?,?,?,?)',key,cid,digest,t,log_action,lot)
         return dict(id=lot,shareCode=_lots(tx,cid,t,lot)[0]['shareCode'])
 
@@ -167,6 +197,13 @@ def handle(secret,engine,info,data):
     throttle('supplies:'+cid,100)
     db=engine.db
     op=data['op']
+    if op in ('finance','setCommission','recordPayout','reconcile','stack','myStack','syncStack',
+              'requestPickup','cancelPickup','releaseStack','rateSeller'):
+        if op not in ('finance','stack','myStack'):
+            require(scm_desk.ready(engine) and engine.provider is not None,'offline')
+            throttle('partner-update:'+cid,30)
+        handler=finance if op in ('finance','setCommission','recordPayout','reconcile') else stack
+        return handler.handle(engine,cid,owner,data)
     with db.tx() as tx:
         t=db.now()
         if op=='view':
@@ -175,7 +212,8 @@ def handle(secret,engine,info,data):
                                   CASE WHEN s.cid IS NULL THEN 'supplies' ELSE 'single' END AS kind
                                   FROM scma_partner p LEFT JOIN scma_partner_single s ON p.cid=s.cid
                                   ORDER BY p.active DESC,p.since DESC,p.cid""")
-                return dict(role='owner',partners=[dict(p,active=bool(p['active']),wide=False) for p in people],
+                return dict(role='owner',capacity=_capacity(tx,db,t),partners=[dict(p,active=bool(p['active']),wide=False,
+                            finance=finance.summary(tx,p['id']),rating=stack.rating(tx,p['id'])) for p in people],
                             assignments=orders.owner_summary(tx))
             if not active(tx,cid):return dict(role='member')
             p=require_partner(tx,cid)
@@ -185,7 +223,7 @@ def handle(secret,engine,info,data):
                 options=[cat for cat in catalog.SINGLE_CATEGORIES if cat in options]
             else:
                 options=known['available'] if known.get('state') in ('verified','partial') else catalog.CATEGORIES
-            return dict(role='partner',name=p['name'],kind=p['kind'],wide=False,categories=options,
+            return dict(role='partner',name=p['name'],kind=p['kind'],rating=stack.rating(tx,cid),wide=False,categories=options,
                         products=catalog.list_products(tx,cid),lots=_lots(tx,cid,t))
         if op=='pair':
             require(not owner,'forbidden',403)

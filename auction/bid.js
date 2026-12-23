@@ -44,7 +44,7 @@ const logged=!!account;
 let offset=0;
 const clock=()=>Math.floor((Date.now()+offset)/1000);
 pick('proof')?.remove();
-const deskPath='/dau-gia?quan-tri=1',partnerPath='/dau-gia?doi-tac=1';
+const deskPath='/dau-gia?quan-tri=1',partnerPath='/dau-gia?doi-tac=1'+(new URLSearchParams(location.search).get('kho')==='1'?'&kho=1':'');
 function make(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el}
 const p=t=>make('p',t);
 function button(label,action,cls='sl-btn'){let b=make('button',label,cls);b.type='button';b.addEventListener('click',action);return b}
@@ -136,19 +136,20 @@ function recent(item){
  show('Lịch sử trả giá',p(labelOf(item)),...(rows.length?rows:[p('Chưa có lượt trả giá nào.')]),p('Giá công khai sau mỗi lượt gần đây. Mức tối đa của mỗi người được giữ kín.'))
 }
 async function management(partner=false){
- const heading=partner?'Đối tác SCM':'Quản lý đấu giá';
+ const seller=partner&&new URLSearchParams(location.search).has('uy-tin');
+ const heading=seller?'Đánh giá người bán':partner?partnerPath.includes('&kho=1')?'Keep Stack':'Đối tác SCM':'Quản lý đấu giá';
  document.title=heading+' | SCM Hobby Store';
  const shell=make('div');shell.style.cssText='max-width:1280px;margin:auto;padding:16px 0';
  const back=make('a','← Đấu giá thẻ','sl-link');back.href='/dau-gia';
- const area=make('div');area.append(p('Đang xác minh quyền quản lý…'));shell.append(back,make('h1',heading),area);
+ const area=make('div');area.append(p('Đang tải…'));shell.append(back,make('h1',heading),area);
  root.querySelector('.sl-wrap').replaceChildren(shell);
- if(!logged){
+ if(!logged&&!seller){
   const login=make('a','Đăng nhập SCM','sl-btn');login.href='/account/login?returnUrl='+encodeURIComponent(partner?partnerPath:deskPath);
-  area.replaceChildren(p(partner?'Đăng nhập bằng tài khoản SCM để liên kết hoặc quản lý kho.':'Đăng nhập bằng tài khoản quản lý của cửa hàng.'),login);return
+  area.replaceChildren(p(partner?partnerPath.includes('&kho=1')?'Đăng nhập để xem Keep Stack và đánh giá đơn của bạn.':'Đăng nhập bằng tài khoản SCM để liên kết hoặc quản lý kho.':'Đăng nhập bằng tài khoản quản lý của cửa hàng.'),login);return
  }
  try{
   if(partner){
-   const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/partner.js?v=2');
+   const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/partner.js?v=3');
    const host=make('div');
    root.querySelector('.sl-wrap').replaceChildren(host);
    return await mod.mount(host,force=>ticket(force))
@@ -662,6 +663,7 @@ function lot(i){
   }
  }else title.textContent=labelOf(i);
  info.append(head,title);
+ if(i.sellerRating?.count)info.append(p('★ '+i.sellerRating.score+'/5 · '+i.sellerRating.count+(en?' seller ratings':' đánh giá người bán')));
  const more=grid?make('details'):info;
  if(grid)more.append(make('summary','Xem nhanh'));
  const desc=i.description||i.specs||i.partnerSupply||i.partnerSingle?productInfo(i):null;

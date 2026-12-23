@@ -509,3 +509,10 @@ test('only the correct partner sees the singles warehouse shortcut and their own
  assert.equal(await customer.page.locator('#sl-manager').isVisible(),false);
  assert.doesNotMatch(await customer.page.locator('#sl-lots').innerText(),/Phiên của bạn|Kho Supplies/)
 });
+test('auction displays only public rating figures and preserves the personal return URL for guests',async t=>{
+ const {page}=await shop(t,{logged:false,lots:[{...lot,partnerSingle:true,sellerRating:{score:4.25,count:4}}]});
+ await page.getByText('★ 4.25/5 · 4 đánh giá người bán',{exact:true}).waitFor();
+ await page.goto('https://shop.test/dau-gia?doi-tac=1&kho=1');
+ const dest=await page.getByRole('link',{name:'Đăng nhập SCM',exact:true}).getAttribute('href');
+ assert.equal(new URL(dest,'https://shop.test').searchParams.get('returnUrl'),'/dau-gia?doi-tac=1&kho=1')
+});

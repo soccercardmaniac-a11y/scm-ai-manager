@@ -22,11 +22,19 @@ async function setup(t,role,settings={}){
   if(req.method()==='OPTIONS')return r.fulfill({status:204,headers});
   if(url.host==='shop.test'&&url.pathname==='/dau-gia')return r.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="host"></div><script type="module">import {mount} from "/partner.js";mount(document.querySelector("#host"),async()=>({proof:true}));</script>'});
   if(url.host==='shop.test'&&url.pathname==='/partner.js')return r.fulfill({contentType:'application/javascript',body:js});
+  if(url.pathname==='/scm/auction/partner/rating/s-'+'f'.repeat(20))return r.fulfill({headers,json:{score:4.75,count:4,url:'https://scmhobbystore.com/scm-single-'+'f'.repeat(20)}});
   if(url.pathname!=='/scm/auction/partner'){errors.push(url.pathname);return r.abort()}
   const d=req.postDataJSON(),ok=json=>r.fulfill({headers,json});
   calls.push(d);
   switch(d.op){
    case 'view':return ok(view);
+   case 'finance':return ok(view.finance);
+   case 'myStack':case 'stack':return ok(view.stack);
+   case 'requestPickup':view.stack.rows[0].state='requested';return ok({saved:true});
+   case 'rateSeller':view.stack.rows[0].stars=d.stars;view.stack.rows[0].canRate=false;return ok({saved:true});
+   case 'releaseStack':view.stack.rows[0].state='collected';return ok({saved:true});
+   case 'setCommission':view.finance.rate=d.rate;view.finance.version++;return ok({saved:true});
+   case 'recordPayout':view.finance.rows[0].state='paid';return ok({saved:true});
    case 'pair':return ok({code,expires:Date.now()/1000+600});
    case 'inspect':return ok({code,id:'81',label:'ab**@test',kind:view.partners.find(p=>p.id==='81')?.kind||null});
    case 'grant':view.partners=[...view.partners.filter(p=>p.id!==d.id),{id:d.id,name:d.name,kind:d.kind,active:true}];return ok({saved:true});
@@ -39,7 +47,7 @@ async function setup(t,role,settings={}){
   }
  });
  t.after(async()=>{await page.close();assert.deepEqual(errors,[])});
- await page.goto('https://shop.test/dau-gia?doi-tac=1');
+ await page.goto('https://shop.test/dau-gia?doi-tac=1'+(role==='buyer'?'&kho=1':role==='public'?'&uy-tin=s-'+'f'.repeat(20):''));
  const click=name=>page.getByRole('button',{name,exact:true}).click();
  const show=text=>page.getByText(text,{exact:true}).waitFor();
  const size=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -91,28 +99,28 @@ test('singles retail uses one card by default, only offered card categories and 
  const actual=await page.locator('select[name=category] option').evaluateAll(opts=>opts.map(o=>o.value));
  assert.deepEqual(actual,['','football-cards','graded-cards']);
  assert.equal(await page.locator('[name=stock]').inputValue(),'1');
- await page.getByLabel('Tên sản phẩm').fill('Yamal 2025 #8');
+ await page.getByLabel('Tên sản phẩm').fill('Yamal 2025 #8');await page.getByLabel('Mã thẻ trong kho').fill('YML-8');
  await page.locator('[name=category]').selectOption('football-cards');
  await page.getByLabel('Giá bán').fill('5000');await page.getByLabel('Khối lượng').fill('20');
  await photo();await size();
  for(let i=0;i<2;i++){await click('Xem lại trước khi đăng');await show('Thẻ bóng đá · 20 g');await click('Đăng lên website')}
  await show('Đã đăng sản phẩm');
  const a=calls.find(v=>v.op==='createProduct');
- assert.equal(a.category,'football-cards');assert.equal(a.price,5000);
+ assert.equal(a.stockCode,'YML-8');assert.equal(a.category,'football-cards');assert.equal(a.price,5000);
  assert.deepEqual(a.variants,[{label:'',stock:1}]);assert.equal(a.kind,undefined)
 });
 test('missing retail categories never show supplies to a singles partner, whose auction can still open',async t=>{
  const {page,click,show,photo,calls,size}=await setup(t,'partner',{kind:'single',categories:[]});
  await click('Sản phẩm');await page.getByText(/Chưa có danh mục phù hợp/).waitFor();
  assert.equal(await page.getByRole('button',{name:'Đăng sản phẩm'}).count(),0);
- await click('Đấu giá');await click('Tạo phiên đấu giá');await page.getByLabel('Tên sản phẩm').fill('Áo đấu #123');
+ await click('Đấu giá');await click('Tạo phiên đấu giá');await page.getByLabel('Tên sản phẩm').fill('Áo đấu #123');await page.getByLabel('Mã thẻ trong kho').fill('JSY-123');
  await page.getByLabel('Giá khởi điểm').fill('0');await page.getByLabel('Giá tham khảo').fill('120000');
  await page.getByLabel('Giờ chốt').fill('2032-01-01T18:00');
  await photo();await size();await click('Xem lại trước khi đăng');await show('Thẻ lẻ · 1 ảnh');
  assert.equal(calls.some(v=>v.op==='createLot'),false);
  await click('Mở phiên ngay');await show('Đã đăng phiên đấu giá');
  const a=calls.find(v=>v.op==='createLot');
- assert.equal(a.category,'single');assert.deepEqual(a.specs,{referencePrice:120000});assert.equal(a.opening,0)
+ assert.equal(a.stockCode,'JSY-123');assert.equal(a.category,'single');assert.deepEqual(a.specs,{referencePrice:120000});assert.equal(a.opening,0)
 });
 test('mixed order, pagination, escaped fields and local receipt',async t=>{
  const {page,click,show,size}=await setup(t,'partner');
@@ -161,4 +169,51 @@ test('keep stack has no address, no shipping control, and unpaid orders cannot p
  order.payment='paid';order.actionable=true;order.state='packed';order.recipient={name:'Test',address:'Wrong address'};
  await click('Làm mới');await show('Đã đưa vào Keep Stack');
  assert.equal(await page.getByText('Wrong address').count(),0);assert.equal(await page.getByText('Đã gửi hàng').count(),0)
+});
+function statement(){
+ return {name:'Kho A',rate:null,version:0,page:1,more:false,totals:{gross:100000,commission:4500,net:95500,paid:0,waiting:0,due:95500,outstanding:95500,count:1,unset:0,review:0},
+ rows:[{id:'101',number:'#101',rate:450,commission:4500,gross:100000,net:95500,state:'due',stage:'kept'}]}
+}
+function held(state='kept'){
+ return {rows:[{id:'a'.repeat(32),customer:'12',warehouse:'Kho A',number:'#101',lines:[{name:'Messi <s>1',variant:'',quantity:1}],canRate:state==='kept',state}],page:1,more:false}
+}
+test('only owner sets a seller rate with two decimals, then records an external payout explicitly',async t=>{
+ const {page,click,calls,size,show}=await setup(t,'owner',{partners:[{id:'15',name:'Kho A',active:true}],finance:statement()});
+ await click('Doanh thu & hoa hồng');await size();
+ const field=page.locator('input[name=rate]');
+ assert.equal(await field.inputValue(),'');
+ await field.fill('101');await click('Lưu tỷ lệ');assert.ok(!calls.some(x=>x.op==='setCommission'));
+ await field.fill('4,25');await click('Lưu tỷ lệ');await click('Xác nhận tỷ lệ');await show('Đã lưu tỷ lệ hoa hồng.');
+ const change=calls.find(x=>x.op==='setCommission');assert.equal(change.id,'15');assert.equal(change.rate,425);assert.equal(change.applyUnset,false);
+ await page.locator('[name=reference]').fill('DH101-KA');await click('Ghi nhận đã trả');await click('Xác nhận đã chuyển');await show('Đã quyết toán');
+ const pay=calls.find(x=>x.op==='recordPayout');assert.equal(pay.amount,95500);assert.equal(pay.rate,450);assert.equal(pay.id,'15');assert.equal(pay.orderId,'101');await size();
+ await click('Quay lại quản lý');await show('Tài khoản liên kết')
+});
+test('partner can inspect own statement and hand over only a requested stack',async t=>{
+ const {page,calls,click,show,size}=await setup(t,'partner',{name:'Kho A',finance:statement(),stack:held('requested')});
+ await click('Doanh thu');await show('Đối soát từng đơn');await size();
+ assert.equal(await page.locator('[name=rate],[name=reference]').count(),0);
+ assert.equal(calls.find(x=>x.op==='finance').id,undefined);
+ await click('Quay lại quản lý');await click('Keep Stack');await page.locator('[name=customer]').fill('12');await click('Lọc theo khách');
+ await click('Xác nhận đã giao');await click('Xác nhận');await show('Đã nhận hàng');
+ assert.equal(calls.filter(x=>x.op==='stack').at(-1).customer,'12');await size()
+});
+test('customer account opens personal stacks directly and can request pickup and submit one rating',async t=>{
+ const {page,calls,click,show,size}=await setup(t,'buyer',{stack:held()});
+ await show('Keep Stack & Đánh giá');await size();assert.equal(calls[0].op,'myStack');
+ assert.equal(await page.locator('s').count(),0);
+ await click('Yêu cầu nhận hàng');await click('Xác nhận');await show('Chờ bàn giao');
+ await page.locator('select[name=stars]').selectOption('4');await click('Gửi đánh giá');await click('Xác nhận');await show('Bạn đã đánh giá 4/5');
+ assert.equal(calls.find(x=>x.op==='rateSeller').stars,4);assert.equal(await page.locator('select').count(),0);
+ assert.ok(!calls.some(x=>['finance','view','orders','stack'].includes(x.op)));await size()
+});
+test('retail seller trust is public and separate from the private warehouse',async t=>{
+ const {calls,page,show,size}=await setup(t,'public');
+ await show('★ 4,75/5 · 4 đánh giá');await size();
+ assert.equal(await page.getByRole('button').count(),0);assert.deepEqual(calls,[]);
+ assert.ok((await page.getByRole('link',{name:'Xem sản phẩm ↗'}).getAttribute('href')).includes('scm-single-'))
+});
+test('owner sees warehouse counts and storage separately from partners',async t=>{
+ const {show,page,size}=await setup(t,'owner',{capacity:{live:3,visible:8,upcoming:2,offers:7,bidders:4,totalMiB:1024,freeMiB:901,dbKiB:790}});
+ await show('3 phiên đang mở');await page.getByText(/901 \/ 1024 MiB/).waitFor();await size()
 });

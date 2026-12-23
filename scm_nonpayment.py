@@ -196,4 +196,6 @@ def apply(tx,data,t,op,checked,cid):
     tx.do('INSERT INTO scma_specs(lot,specs) SELECT ?,specs FROM scma_specs WHERE lot=?',draft,lot)
     tx.do('INSERT INTO scma_partner_lot(lot,cid) SELECT ?,cid FROM scma_partner_lot WHERE lot=?',draft,lot)
     tx.do("INSERT INTO scma_relist(source,child,manager,at) VALUES(?,?,?,?)",lot,draft,cid,t)
+    import scm_partner_stock
+    scm_partner_stock.relist(tx,lot,draft)
     return draft

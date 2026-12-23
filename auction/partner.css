@@ -117,3 +117,12 @@ a[rel]{font-size:14px}
  td:last-child,th:last-child{width:32%}
  .code{letter-spacing:1px}
 }
+.totals .panel{min-height:100%;padding:16px}
+.totals strong{font-size:clamp(17px,2.2vw,25px);line-height:1.25}
+.totals .panel:nth-child(5){background:#083660;color:white}
+.totals .panel:nth-child(5) small{color:#d6edff}
+summary{cursor:pointer;font-weight:700;color:var(--blue)}
+details[open] summary{margin-bottom:14px}
+form.spread,form[data-review]{align-items:end}
+@media(max-width:600px){.three.totals{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.totals .panel{padding:11px}.totals small{line-height:1.25}}
+.overview{margin-bottom:16px}
