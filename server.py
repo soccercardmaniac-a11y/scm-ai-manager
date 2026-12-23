@@ -31,12 +31,32 @@ class JobError(Exception):
 
 def api(client, method, path, payload=None, params=None):
     if method!='GET':raise JobError('This release is read-only')
-    time.sleep(0.4)
-    try:
-        r = client.request(method, SHOP + '/admin/' + path,
-                           json=payload, params=params)
-    except httpx.HTTPError:
-        raise JobError(f'{method} {path}: transport failure; inspect admin before retrying') from None
+    # Background theme verification shares the Sapo quota with checkout.
+    # Retry only a rate-limited read. Never replay a write or an ambiguous error.
+    delay = 0.6
+    for attempt in range(4):
+        time.sleep(delay)
+        try:
+            r = client.request(method, SHOP + '/admin/' + path,
+                               json=payload, params=params)
+        except httpx.HTTPError:
+            raise JobError(f'{method} {path}: transport failure; inspect admin before retrying') from None
+        if r.status_code != 429 or attempt == 3:
+            break
+        hint = r.headers.get('Retry-After', '').strip()
+        delay = 3 * 2**attempt
+        if hint:
+            try:
+                wait = float(hint)
+            except ValueError:
+                from email.utils import parsedate_to_datetime
+                try:
+                    wait = parsedate_to_datetime(hint).timestamp() - time.time()
+                except (ValueError, TypeError, OverflowError, OSError):
+                    break
+            if not wait <= 60:
+                break
+            delay = max(delay, wait)
     if not 200 <= r.status_code < 300:
         fields = []
         if r.status_code == 422:
