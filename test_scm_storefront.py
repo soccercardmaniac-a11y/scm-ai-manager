@@ -78,3 +78,22 @@ class StorefrontTest(TestCase):
         self.assertEqual(self.deploy()['reason'],'asset_write')
         self.assertEqual(before,self.live)
         self.assertIsNone(self.item['published_on'])
+
+    def test_no_checkout_count_or_double_encoded_query_in_search(self):
+        search=self.new[app.SEARCH]
+        self.assertNotIn('search.results_count',search)
+        self.assertNotIn('search.terms | escape',search)
+        self.assertIn(app.RETAIL,search)
+        self.assertIn(app.RETAIL,self.new[app.TILE])
+        self.assertIn('sc_results > 0',search)
+        self.assertIn('Không tìm thấy sản phẩm phù hợp',search)
+        self.assertTrue(app.known(app.SEARCH,search))
+        self.assertIn("include 'paginate-pages'",search.split('Không tìm thấy sản phẩm phù hợp')[-1])
+
+    def test_search_only_update_leaves_standing_shop_unchanged(self):
+        self.item['published_on']=None
+        self.live.update({k:v for k,v in self.new.items() if k!=app.SEARCH})
+        self.assertEqual(self.deploy()['updated'],1)
+        self.assertEqual(self.live,self.new)
+        self.assertEqual(self.deploy()['updated'],0)
+        self.assertEqual(len(self.writes),1)

@@ -21,6 +21,9 @@ LIST = 'templates/list_collections.bwt'
 HEAD = 'snippets/scm26-head.bwt'
 FOOT = 'snippets/scm26-foot.bwt'
 TILE = 'snippets/scm26-tile.bwt'
+SEARCH = 'templates/search.bwt'
+RETAIL = "{% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}"
+
 PRE = """{% assign sc_pre = false %}{% for sc_p in collections['pre-order'].products limit:50 %}{% unless sc_p.id == 100249666 %}{% assign sc_pre = true %}{% endunless %}{% endfor %}"""
 SINGLES = '<a href="/football-cards" data-sc-route data-sc-en="Trading Cards">Thẻ lẻ</a>'
 
@@ -56,7 +59,7 @@ def templates():
     def source(name):
         return (ROOT/'storefront'/name).read_text(encoding='utf8')
     meta = json.loads((ROOT/'scm_v2.json').read_text(encoding='utf8'))
-    bases = {CAT:meta['collection.bwt'], HEAD:meta['head.bwt'], INDEX:meta['home.bwt'],
+    bases = {SEARCH:meta['search.bwt'], CAT:meta['collection.bwt'], HEAD:meta['head.bwt'], INDEX:meta['home.bwt'],
              LIST:meta['list.bwt'], FOOT:meta['foot.bwt'], TILE:meta['tile.bwt']}
     check(all(digest(s) == meta['targets'][k] for k,s in bases.items()),'baseline')
     bases[HEAD] = auction_release.navigation(bases[HEAD])
@@ -80,15 +83,28 @@ def templates():
     collection = source('collection.bwt').split("{% if sc_kind == 'single' %}",1)
     catalog = collection[0]+"{% if sc_kind == '' %}\n"+bases[CAT]+"{% else %}\n"+bundle("{% if sc_kind == 'single' %}"+collection[1])+"{% endif %}\n"
     # Only display normal stock in shared retail cards. Preserve winner checkout pages.
-    tile = """{% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}\n"""+bases[TILE]+'{% endunless %}\n'
+    tile = RETAIL+'\n'+bases[TILE]+'{% endunless %}\n'
+    # Sapo's search total includes hidden payment variants. Count only cards
+    # visible on this page. Keep pagination available if a page is all private.
+    search=once(bases[SEARCH], 'value="{{ search.terms | escape }}"', 'id="sc-product-query"')
+    search=once(search, '</form>', """</form>
+<script>document.getElementById('sc-product-query').value=new URLSearchParams(location.search).get('query')||'';</script>""")
+    pages="{% if paginate.pages > 1 %}{% include 'paginate-pages' %}{% endif %}"
+    search=once(search, pages, '')
+    search=once(search, '{% endpaginate %}', pages+'{% endpaginate %}')
+    search=once(search, 'Không tìm thấy “{{ search.terms | escape }}”', 'Không tìm thấy sản phẩm phù hợp')
+    search=once(search, '{% if search.results_count > 0 %}<p>{{ search.results_count }} kết quả cho “{{ search.terms | escape }}”</p>',
+        """{% assign sc_results = 0 %}{% for product in search.results %}"""+RETAIL+"""
+{% assign sc_results = sc_results | plus: 1 %}{% endunless %}{% endfor %}
+{% if sc_results > 0 %}<p>{{ sc_results }} kết quả{% if paginate.pages > 1 %} trên trang này{% endif %}</p>""")
     out = {TILE:tile,CAT:catalog,INDEX:bundle(home),LIST:pre_order(menu(bases[LIST])),
-           FOOT:pre_order(bases[FOOT]),HEAD:header}
+           FOOT:pre_order(bases[FOOT]),HEAD:header,SEARCH:search}
     check(all(0 < len(v.encode()) < 78000 for v in out.values()), 'size')
     return bases,out
 
 
 def known(key,value):
-    if key not in (INDEX,CAT,LIST,HEAD,FOOT,TILE):
+    if key not in (INDEX,CAT,LIST,HEAD,FOOT,TILE,SEARCH):
         return False
     return digest(templates()[1][key]) == digest(value)
 

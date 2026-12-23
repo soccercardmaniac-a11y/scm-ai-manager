@@ -7,6 +7,7 @@
     "templates/index.bwt": "c46ff37d8d0e096d1dc00a738e2ce8cb1e3324df622a3fc79aa70444f434d339",
     "templates/list_collections.bwt": "91160cf239600e4371b06a3702a93a6a44f6225871538a87f3d013e357e7a5a9",
     "snippets/scm26-foot.bwt": "cca0bf3182f13c0305371dad48e1e40e71fce5360cce82b546a5d62f7c295199",
-    "snippets/scm26-head.bwt": "1031f89b8dcc169b774c0dcaee57f75c0fda53a76272030ef0db54146ef6203d"
+    "snippets/scm26-head.bwt": "1031f89b8dcc169b774c0dcaee57f75c0fda53a76272030ef0db54146ef6203d",
+    "templates/search.bwt": "a59289fcb473e537489c2ebc55e3de1cc6dd79702ed2e3e2b04b992145c5d475"
   }
 }
