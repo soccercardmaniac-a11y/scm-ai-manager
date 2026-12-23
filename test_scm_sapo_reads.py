@@ -1,7 +1,16 @@
 import unittest
 from unittest.mock import patch
 import httpx
-import server
+import logging
+
+# Importing the app suppresses HTTP request logs in production. Preserve the
+# surrounding test runner's logger level for the separate log privacy tests.
+_http_log = logging.getLogger('httpx')
+_previous_level = _http_log.level
+try:
+    import server
+finally:
+    _http_log.setLevel(_previous_level)
 
 
 class SapoReads(unittest.TestCase):
