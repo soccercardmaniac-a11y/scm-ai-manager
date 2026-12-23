@@ -1,0 +1,48 @@
+<main class="s-ui">
+<section class="sc-showcase" aria-labelledby="sc-title">
+ <div class="s-wrap sc-stage">
+  <div class="sc-copy">
+   <div class="sc-launch"><i></i><span data-sc-en="NEW AT SCM">MỚI TẠI SCM</span></div>
+   <h1 id="sc-title" data-sc-en="AUCTIONS">ĐẤU GIÁ</h1>
+   <p data-sc-en="Set your maximum bid. SCM bids for you, one step at a time, up to your limit.">Chọn mức giá tối đa. SCM tự động trả giá từng bước trong giới hạn của bạn.</p>
+   <div class="sc-actions"><a href="/dau-gia" class="sc-enter" data-sc-route><span data-sc-en="Explore auctions">Vào sàn đấu giá</span> <svg width="21" height="21" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><path d="M3 12h17M13 5l7 7-7 7"/></svg></a><span id="sc-count"></span></div>
+  </div>
+  <div class="sc-deck">
+   <a class="sc-box" href="/box-pack" data-sc-route><img src="https://bizweb.dktcdn.net/thumb/large/100/731/089/products/scm-slabay-2025-26-01.webp?v=1797836207023" alt="SCM SLABAY" width="400" height="400" fetchpriority="high"><span>Box &amp; Pack</span></a>
+   <a class="sc-single" href="/football-cards" data-sc-route><img src="https://scm-ai-manager.onrender.com/scm/auction/spotlight.jpg" width="190" height="320" alt="Kevin De Bruyne · Mystic Nights · SCM 8.5" fetchpriority="high"><span data-sc-en="Trading Cards">Thẻ lẻ</span></a>
+   <a class="sc-sup" href="/accessories" data-sc-route><img src="https://bizweb.dktcdn.net/thumb/large/100/731/089/products/scm-toploader-35pt-01.webp?v=1797835469933" width="400" height="400" alt="SCM Toploader 35PT" fetchpriority="high"><span>Supplies</span></a>
+  </div>
+ </div>
+</section>
+<section class="s-wrap sc-live" data-sc-kind="home">
+ <div class="s-heading"><h2 class="s-title" data-sc-en="Featured auctions">Đấu giá nổi bật</h2><a href="/dau-gia" data-sc-route data-sc-en="View all →">Xem tất cả →</a></div>
+ <div class="sc-tabs" hidden></div>
+ <div class="sc-tiles"></div>
+ <p class="sc-placeholder"><a href="/dau-gia" data-sc-route data-sc-en="See auctions at SCM →">Xem các phiên đấu giá tại SCM →</a></p>
+</section>
+<section class="s-wrap sc-retail">
+ <div class="s-heading"><h2 class="s-title" data-sc-en="Shop now">Mua ngay</h2><a href="/collections/all" data-sc-en="View all →">Xem tất cả →</a></div>
+ <div class="s-grid">
+ {% assign scm_count = 0 %}
+ {% for product in collections['all'].products limit:50 %}
+ {% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}
+ {% include 'scm26-tile' %}{% assign scm_count = scm_count | plus: 1 %}
+ {% if scm_count == 8 %}{% break %}{% endif %}
+ {% endunless %}
+ {% endfor %}
+ </div>
+</section>
+<section class="s-wrap s-section">
+ <div class="s-heading"><h2 class="s-title" data-sc-en="Shop by category">Danh mục</h2><a href="/collections/all" data-sc-en="All products →">Tất cả sản phẩm →</a></div>
+ <div class="s-cats">
+ <a href="/football-cards" data-sc-route><span data-sc-en="Trading Cards">Thẻ lẻ</span> ↗</a>
+ <a href="/box-pack" data-sc-route>Box &amp; Pack ↗</a>
+ <a href="/accessories" data-sc-route><span data-sc-en="Supplies">Phụ kiện</span> ↗</a>
+ {% if collections['pre-order'].products_count > 0 %}<a href="/pre-order">Pre-order ↗</a>{% endif %}
+ {% if collections['new-arrivals'].products_count > 0 %}<a href="/new-arrivals">New Arrivals ↗</a>{% endif %}
+ {% if collections['scm-exclusive'].products_count > 0 %}<a href="/scm-exclusive">SCM Exclusive ↗</a>{% endif %}
+ {% if collections['sale'].products_count > 0 %}<a href="/sale">Sale ↗</a>{% endif %}
+ </div>
+</section>
+<!--SCM_GRADING-->
+</main>

@@ -1,0 +1,80 @@
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+import time
+
+import scm_storefront as app
+
+
+class StorefrontTest(TestCase):
+    def setUp(self):
+        self.live,self.new=app.templates()
+        self.item=dict(id=app.PID,alias=app.ALIAS,variants=[dict(sku=app.SKU,price=199000)],published_on='2026-12-13')
+        self.cfg=dict(targets={k:app.digest(v) for k,v in self.new.items()},retire=app.PID,expires=time.time()+1800)
+        self.mains=[dict(id=app.THEME,role='main')]
+        self.fail=None
+        self.writes=[]
+
+    def put(self,url,json):
+        self.writes.append(url)
+        if 'product' in json:
+            self.assertEqual(url,app.ADMIN+'products/100249666.json')
+            self.assertEqual(json,{'product':{'id':app.PID,'published_on':None}})
+            self.item.update(json['product'])
+        else:
+            k=json['asset']['key']
+            self.assertEqual(url,app.ADMIN+'themes/1190063/assets.json')
+            self.live[k]=json['asset']['value']
+            if k==self.fail:
+                self.fail=None
+                return SimpleNamespace(status_code=500)
+        return SimpleNamespace(status_code=200)
+
+    def deploy(self):
+        info={}
+        with patch.object(app,'manifest',return_value=self.cfg):
+            app.run(self,lambda *_:{'themes':self.mains},lambda c,t,k:self.live[k],lambda _:self.item,info)
+        return info['storefront']
+
+    def test_expected_website_changes(self):
+        self.assertIn('Đấu giá nổi bật',self.new[app.INDEX])
+        self.assertNotIn('drop.',self.new[app.INDEX])
+        self.assertNotIn('Mẫu thẻ nổi bật',self.new[app.INDEX])
+        self.assertIn('SCM Grading',self.new[app.INDEX])
+        self.assertIn('scm-au-nav',self.new[app.HEAD])
+        self.assertIn("assign sc_shelf = collections['single-cards']",self.new[app.CAT])
+        self.assertIn('scm-win-',self.new[app.TILE])
+        self.assertIn('SCM STOCK TILE',self.new[app.TILE])
+        for k in (app.HEAD,app.LIST):
+            self.assertNotIn('Football Cards',self.new[k])
+            self.assertNotIn('FOOTBALL CARDS',self.new[k])
+            self.assertIn('Trading Cards',self.new[k])
+            self.assertIn('Thẻ lẻ',self.new[k])
+
+    def test_deploy_repeats_without_writes(self):
+        self.assertEqual(self.deploy()['state'],'verified')
+        self.assertEqual(self.live,self.new)
+        self.assertEqual(len(self.writes),len(self.new)+1)
+        self.writes.clear()
+        self.assertEqual(self.deploy()['updated'],0)
+        self.assertEqual(self.writes,[])
+        self.assertIsNone(self.item['published_on'])
+
+    def test_any_changed_theme_asset_stops_before_writes(self):
+        self.live[app.HEAD]+='newer'
+        self.assertEqual(self.deploy()['reason'],'theme_conflict')
+        self.assertEqual(self.writes,[])
+
+    def test_unexpected_sku_and_expiry(self):
+        self.item['variants'][0]['sku']='other'
+        self.assertEqual(self.deploy()['reason'],'product')
+        self.cfg['expires']=1
+        self.assertEqual(self.deploy()['state'],'expired')
+        self.assertEqual(self.writes,[])
+
+    def test_partial_write_restores_only_owned_assets(self):
+        before=self.live.copy()
+        self.fail=app.LIST
+        self.assertEqual(self.deploy()['reason'],'asset_write')
+        self.assertEqual(before,self.live)
+        self.assertIsNone(self.item['published_on'])

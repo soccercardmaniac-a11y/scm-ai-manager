@@ -1,0 +1,44 @@
+{% assign sc_kind = '' %}
+{% assign sc_alias = collection.url | split: '/' | last %}
+{% assign sc_label = collection.name | downcase %}
+{% assign sc_shelf = collection %}
+{% if sc_alias == 'football-cards' or sc_alias == 'single-cards' or sc_label == 'football cards' or sc_label == 'single cards' %}
+ {% assign sc_kind = 'single' %}
+ {% assign sc_shelf = collections['single-cards'] %}
+{% elsif sc_alias == 'box-pack' or sc_label == 'box & pack' %}
+ {% assign sc_kind = 'box' %}
+{% elsif sc_alias == 'accessories' or sc_label == 'accessories' %}
+ {% assign sc_kind = 'supplies' %}
+{% endif %}
+{% if sc_kind == 'single' %}
+<nav class="s-wrap s-ui sc-crumb"><a href="/" data-sc-route data-sc-en="Home">Trang chủ</a> / <span data-sc-en="Trading Cards">Thẻ lẻ</span></nav>
+{% else %}{% include 'breadcrumb' %}{% endif %}
+<section class="s-ui s-wrap s-section sc-catalog">
+<div class="s-heading">
+ <h1 class="s-title">{% if sc_kind == 'single' %}<span data-sc-en="Trading Cards">Thẻ lẻ</span>{% elsif sc_kind == 'supplies' %}<span data-sc-en="Supplies">Phụ kiện</span>{% elsif collection.name == 'All' %}Tất cả sản phẩm{% else %}{{ collection.name | escape }}{% endif %}</h1>
+ {% if sc_kind == '' %}{% if collection.products.size > 1 %}{% include 'collection-sortby' %}{% endif %}
+ {% else %}<a class="sc-switch" href="?lang=en" lang="en">English</a>{% endif %}
+</div>
+{% unless sc_kind == '' %}
+<section class="sc-live" data-sc-kind="{{ sc_kind }}">
+ <div class="s-heading"><h2 data-sc-en="Live auctions">Đang đấu giá</h2><a href="/dau-gia" data-sc-route data-sc-en="All auctions →">Tất cả phiên →</a></div>
+ <div class="sc-tiles"></div>
+ <p class="sc-placeholder"><a href="/dau-gia" data-sc-route data-sc-en="See auctions at SCM →">Xem các phiên đấu giá tại SCM →</a></p>
+ <button class="sc-more" type="button" hidden>Xem thêm</button>
+</section>
+{% endunless %}
+{% paginate sc_shelf.products by 20 %}
+{% if sc_shelf.products.size > 0 %}
+<div class="sc-shop">
+{% unless sc_kind == '' %}<div class="s-heading"><h2 data-sc-en="Buy now">Mua ngay</h2>{% if sc_shelf.products.size > 1 %}{% include 'collection-sortby' %}{% endif %}</div>{% endunless %}
+<div class="s-grid">{% for product in sc_shelf.products %}
+{% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}
+{% include 'scm26-tile' %}
+{% endunless %}
+{% endfor %}</div>
+{% if paginate.pages > 1 %}{% include 'collection-paginate-pages' %}{% endif %}
+</div>
+{% elsif sc_kind == '' %}<div class="s-empty"><h2>Chưa có sản phẩm trong danh mục này</h2><a class="s-btn" href="/collections/all">Xem tất cả sản phẩm →</a></div>
+{% endif %}
+{% endpaginate %}
+</section>

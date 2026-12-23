@@ -157,6 +157,7 @@ def update_home_title(client):
 def inspect_store(client):
     from stock_display import stock_verified
     from auction_release import verified_nav
+    from scm_storefront import known
     import json
     meta=json.loads((ROOT/'scm_v2.json').read_text(encoding='utf-8'))
     themes=api(client,'GET','themes.json')['themes']
@@ -173,7 +174,7 @@ def inspect_store(client):
         if key=='templates/cart.bwt':
             from scm_store_actions import original
             value=original(key,value.replace('\r\n','\n'))
-        if digest(value)==expected or (key=='layouts/theme.bwt' and title_adjustment_verified(value,expected)) or stock_verified(key,value,expected,digest) or verified_nav(key,value,expected,digest):
+        if digest(value)==expected or (key=='layouts/theme.bwt' and title_adjustment_verified(value,expected)) or stock_verified(key,value,expected,digest) or verified_nav(key,value,expected,digest) or known(key,value):
             report['verified']+=1
         else:
             report['different'].append(key)
@@ -188,7 +189,7 @@ def read_daka(client):
 def audit(client):
     p = read_daka(client)
     job['listing_image_count']=len(p.get('images') or [])
-    job['product']='published_verified' if p.get('published_on') else 'not_published'
+    job['product']='still_published' if p.get('published_on') else 'preorder_closed'
     job['price_verified']=bool(p['variants'] and Decimal(str(p['variants'][0]['price']))==PRICE)
     rows = api(client,'GET',f'products/{PID}/images.json',params={'limit':100})['images']
     rows.sort(key=lambda x:int(x['position']))
@@ -205,7 +206,7 @@ def audit(client):
     job['collections_reused']=len(mapping)
     links = listing(client,'collects',product_id=PID)
     job['links_verified']=sum(any(x['product_id']==PID and x['collection_id']==mapping[key] for x in links) for key in ('pre-order','box-pack','football-cards'))
-    job['state']='verified' if job['product']=='published_verified' and job['links_verified']==3 and job['image_uploaded'] else 'review'
+    job['state']='verified' if job['product']=='preorder_closed' and job['links_verified']==3 and job['image_uploaded'] else 'review'
     theme_info['stocked_groups']=[item['alias'] for item in custom if item.get('alias') in mapping and item.get('products_count')]
     theme_info['published_count']=api(client,'GET','products/count.json',params={'published_status':'published'}).get('count')
 
@@ -244,6 +245,8 @@ def startup():
         except Exception as exc:
             new_catalog.update(state='stopped',error=type(exc).__name__)
         print('SCM NEW CATALOG:',new_catalog,flush=True)
+        import scm_storefront
+        scm_storefront.run(client,api,get_asset,read_daka,theme_info)
         job['state']='running'
         try:
             audit(client)
@@ -309,6 +312,8 @@ else:
 auction_engine=scm_ledger.Engine(KEY,SECRET,auction_status)
 scm_identity.install(mcp, KEY, SECRET, auction_status, auction_engine)
 scm_desk.install(mcp,SECRET,auction_engine,auction_status)
+import scm_featured
+scm_featured.install(mcp,auction_engine)
 def check_auction_support():
     scm_portal.start(KEY,SECRET,api,get_asset,auction_status)
     if auction_status['state']=='live_verified':

@@ -1,0 +1,170 @@
+"""Pin the storefront update to the verified SCM theme and the one closed pre-order."""
+from pathlib import Path
+import json
+import re
+import time
+from decimal import Decimal
+
+import auction_release
+from scm_portal import digest
+from scm_identity import ADMIN
+from stock_display import add_stock
+
+ROOT = Path(__file__).resolve().parent
+THEME = auction_release.THEME
+PID = 100249666
+SKU = 'DAKA-BARCA-2627-BOX'
+ALIAS = 'daka-fc-barcelona-2026-27-pre-order-box'
+INDEX = 'templates/index.bwt'
+CAT = 'templates/collection.bwt'
+LIST = 'templates/list_collections.bwt'
+HEAD = 'snippets/scm26-head.bwt'
+FOOT = 'snippets/scm26-foot.bwt'
+TILE = 'snippets/scm26-tile.bwt'
+PRE = """{% assign sc_pre = false %}{% for sc_p in collections['pre-order'].products limit:50 %}{% unless sc_p.id == 100249666 %}{% assign sc_pre = true %}{% endunless %}{% endfor %}"""
+SINGLES = '<a href="/football-cards" data-sc-route data-sc-en="Trading Cards">Thẻ lẻ</a>'
+
+
+class Stop(Exception):
+    pass
+
+
+def check(ok, why):
+    if not ok:
+        raise Stop(why)
+
+
+def once(value, anchor, text):
+    check(value.count(anchor) == 1, 'template_anchor')
+    return value.replace(anchor, text, 1)
+
+
+def menu(value):
+    value = re.sub(r'''<a href="{{ collections\['football-cards'\].*?</a>''', '', value, count=1)
+    value = re.sub(r'''<a href="{{ collections\['single-cards'\].*?</a>''', SINGLES, value, count=1)
+    value = once(value, '<strong>Single Cards</strong>', '<strong data-sc-en="Trading Cards">Thẻ lẻ</strong>')
+    return value
+
+
+def pre_order(value):
+    # Retain the general category for future drops, never advertise this old one.
+    pattern = r'''<a href="{{ collections\['pre-order'\].*?</a>'''
+    return PRE + re.sub(pattern, lambda m: '{% if sc_pre %}' + m[0] + '{% endif %}', value)
+
+
+def templates():
+    def source(name):
+        return (ROOT/'storefront'/name).read_text(encoding='utf8')
+    meta = json.loads((ROOT/'scm_v2.json').read_text(encoding='utf8'))
+    bases = {CAT:meta['collection.bwt'], HEAD:meta['head.bwt'], INDEX:meta['home.bwt'],
+             LIST:meta['list.bwt'], FOOT:meta['foot.bwt'], TILE:meta['tile.bwt']}
+    check(all(digest(s) == meta['targets'][k] for k,s in bases.items()),'baseline')
+    bases[HEAD] = auction_release.navigation(bases[HEAD])
+    bases[TILE] = add_stock(TILE,bases[TILE],Stop)
+    header = menu(bases[HEAD])
+    header = re.sub(r"""{% if collections\['single-cards'\].*?{% endif %}""", '', header, count=1)
+    header = re.sub(r'''<a href="{{ collections\['football-cards'\].*?</a>''', SINGLES, header)
+    header = re.sub(r"""{% if collections\['accessories'\].*?{% endif %}""", '<a href="/accessories" data-sc-route data-sc-en="Supplies">Phụ kiện</a>', header, count=1)
+    header = pre_order(header)
+    header = header.replace('class="s-logo"','class="s-logo" data-sc-route',1)
+    header = header.replace('>Box &amp; Pack</a>',' data-sc-route>Box &amp; Pack</a>')
+
+    header += '\n<style>@media(min-width:801px) and (max-width:1010px){.s-links a[data-sc-route]{display:flex}.s-row .s-find{width:130px}.s-links{gap:10px}}</style>\n'
+    header += '<script>'+source('nav.js')+'</script>\n'
+    check('Football Cards' not in header and 'FOOTBALL CARDS' not in header and header.count(SINGLES)==2,'nav')
+    home = once(source('home.bwt'),'<!--SCM_GRADING-->',bases[INDEX][bases[INDEX].index('<aside class="s-service">'):bases[INDEX].rindex('</main>')])
+    style, script = source('shelf.css'), source('shelf.js')
+    check(not any(t in style+script for t in ('{{','{%','</script','</style')),'liquid_delimiter')
+    def bundle(html):
+        return '<style>'+style+'</style>\n'+html+'\n<script>'+script+'</script>\n'
+    collection = source('collection.bwt').split("{% if sc_kind == 'single' %}",1)
+    catalog = collection[0]+"{% if sc_kind == '' %}\n"+bases[CAT]+"{% else %}\n"+bundle("{% if sc_kind == 'single' %}"+collection[1])+"{% endif %}\n"
+    # Only display normal stock in shared retail cards. Preserve winner checkout pages.
+    tile = """{% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}\n"""+bases[TILE]+'{% endunless %}\n'
+    out = {TILE:tile,CAT:catalog,INDEX:bundle(home),LIST:pre_order(menu(bases[LIST])),
+           FOOT:pre_order(bases[FOOT]),HEAD:header}
+    check(all(0 < len(v.encode()) < 78000 for v in out.values()), 'size')
+    return bases,out
+
+
+def known(key,value):
+    if key not in (INDEX,CAT,LIST,HEAD,FOOT,TILE):
+        return False
+    return digest(templates()[1][key]) == digest(value)
+
+
+def manifest():
+    return json.loads((ROOT/'storefront'/'release.json').read_text())
+
+
+def apply(client,api,asset,read_daka,report):
+    request = manifest()
+    def in_window():
+        return 0 < request['expires'] - time.time() <= 3600
+    if not in_window():
+        report['state']='expired'
+        return
+    bases, targets = templates()
+    check(request['targets']=={k:digest(v) for k,v in targets.items()} and request['retire']==PID, 'artifact')
+    def active():
+        check(in_window(),'window')
+        mains=[x['id'] for x in api(client,'GET','themes.json')['themes'] if x['role']=='main']
+        check(mains == [THEME], 'theme')
+    def read(key):
+        return asset(client,THEME,key)
+    def put(key,value):
+        res=client.put(ADMIN+f'themes/{THEME}/assets.json',json={'asset':{'key':key,'value':value}})
+        check(res.status_code in (200,201),'asset_write')
+        check(digest(read(key))==digest(value),'asset_readback')
+    def product():
+        p=read_daka(client)
+        check(p['id']==PID and p['alias']==ALIAS and len(p['variants'])==1 and
+              p['variants'][0]['sku']==SKU and Decimal(str(p['variants'][0]['price']))==199000,'product')
+        return p
+    active()
+    p=product()
+    prior={}
+    for k,v in targets.items():
+        report['asset']=k
+        original=read(k)
+        if digest(original)==digest(v):continue
+        check(digest(original)==digest(bases[k]),'theme_conflict')
+        prior[k]=original
+    # Retire only the web publication. Never change variants, stock, orders, or fulfillment.
+    if p.get('published_on'):
+        p=product()
+        active()
+        if p.get('published_on'):
+            r=client.put(ADMIN+f'products/{PID}.json',json={'product':dict(id=PID,published_on=None)})
+            check(r.status_code in (200,201),'unpublish')
+    check(not product().get('published_on'),'still_published')
+    report['retired']=PID
+    changed=[]
+    try:
+        for k,before in prior.items():
+            report['asset']=k
+            active()
+            check(read(k)==before,'edited')
+            changed.append(k)
+            put(k,targets[k])
+        report.update(state='verified',verified=len(targets),updated=len(changed))
+        report.pop('asset',None)
+    except Exception:
+        report['rollback']=[]
+        for k in reversed(changed):
+            try:
+                active()
+                if digest(read(k))==digest(targets[k]):
+                    put(k,prior[k])
+                    report['rollback'].append(k)
+            except Exception:
+                report['review']=True
+        raise
+
+
+def run(client,api,asset,read_daka,theme_info):
+    report=theme_info['storefront']={'state':'checking'}
+    try:
+        apply(client,api,asset,read_daka,report)
+    except Exception as e:
+        report.update(state='stopped',reason=str(e) if isinstance(e,Stop) else type(e).__name__)
