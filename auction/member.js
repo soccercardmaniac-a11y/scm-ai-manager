@@ -164,6 +164,21 @@ function previewCart(box,go,q,permission){
    const s=walletCart(cart,q);
    box.replaceChildren(p(!s.empty?'Giỏ chỉ có khoản nạp 20.000₫. Sẽ dùng lại mục này.':
     s.known?'Giỏ trống. Mã nạp cũ sẽ được cập nhật khi bạn xác nhận.':'Giỏ trống. Bạn có thể nạp ví.'));
+   if(s.empty&&s.known){
+    const clear=button('Gỡ mã nạp khỏi giỏ trống',async()=>{
+     if(!active()||busy)return;
+     go.disabled=true;clear.disabled=true;busy=true;
+     try{
+      const next=await ask(),prior=next?.wallet?.topup;
+      const latest=walletCart(await readCart(),prior);
+      if(!active()||!next.verified||!latest.empty||!latest.known||latest.note!==s.note)throw Error();
+      const r=await fetch('/cart/update.js',{method:'POST',credentials:'same-origin',redirect:'error',body:new URLSearchParams({note:''})});
+      if(!r.ok)throw Error()
+     }catch{if(active())pick('error').textContent='Chưa gỡ được mã. Hãy kiểm tra lại giỏ.'}
+     finally{busy=false;if(active())await preview()}
+    },'sl-link');
+    box.append(clear)
+   }
    go.disabled=false
   }catch(e){
    if(!active())return;
@@ -279,8 +294,8 @@ function offer(item){
     ()=>!go.disabled&&checkout(resume?q:null,item,go,permission.note));
   show('Nạp ví SCM · 20.000₫',p(labelOf(item)),...(['expired','voided'].includes(q?.status)?[p('Nếu đã chuyển cho lần nạp trước, không nạp lại.')]:[]),...(previous(item)?[warning()]:[]),
    p(resume?'Hạn nạp '+when(q.expires)+'. Nếu đã đặt đơn, đừng đặt lại.':'Có 5 phút từ khi xác nhận.'),
-   p('Nạp ví không giao hàng. Nếu Sapo chưa có tỉnh/thành, hãy chọn tỉnh/thành của bạn.'),
-   p('Chọn “Chuyển khoản QR tự động”. Kiểm tra tổng 20.000₫ rồi bấm “Đặt hàng”.'),
+   p('Nạp ví không giao hàng. Tỉnh/thành mặc định là Hà Nội nếu chưa có địa chỉ.'),
+   p('SCM chọn sẵn “Chuyển khoản QR tự động”. Kiểm tra tổng 20.000₫ rồi bấm “Đặt hàng” để lấy mã.'),
    p('Quét QR một lần rồi quay lại Đấu giá để cọc từ ví. Nếu đã chuyển, đừng nạp lại.'),...(buyer?[box]:[]),go);
   if(buyer)previewCart(box,go,q,permission)
 }

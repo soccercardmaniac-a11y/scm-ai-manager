@@ -240,6 +240,23 @@ test('Reusing the exact expired wallet line does not add a second item',async()=
  assert.deepEqual(s.noteWrites,[{before:staleLine,fields:{note:s.ticket.code}}]);
  assert.equal(s.cart.item_count,1)
 });
+test('Remove a wallet reference only on explicit request in the same verified empty cart',async()=>{
+ const label='Gỡ mã nạp khỏi giỏ trống';
+ for(const change of [{},{note:'Do not remove'},{item_count:1,items:[{variant_id:1234,quantity:1}],total_price:35000}]){
+  const s=await view({preview:true,resume:true,cart:{note:exact.note,total_price:0}});
+  await s.click(s.lot,resume);
+  assert.ok(s.find(s.body,label));
+  assert.deepEqual(s.noteWrites,[]);
+  Object.assign(s.cart,change);
+  await s.click(s.body,label);
+  assert.deepEqual(s.calls,[]);
+  if(!Object.keys(change).length){
+   assert.equal(s.cart.note,'');
+   assert.deepEqual(s.noteWrites.map(w=>w.fields),[{note:''}]);
+   assert.ok(!s.find(s.body,label))
+  }else assert.deepEqual(s.noteWrites,[])
+ }
+});
 test('The previous hidden line becomes visible again when Sapo restores the wallet item',async()=>{
  const s=await view({wallet:{topup:stale},cart:{note:stale.code},afterLease:staleLine});
  await s.click(s.lot,start);await s.click(s.body,confirm);
