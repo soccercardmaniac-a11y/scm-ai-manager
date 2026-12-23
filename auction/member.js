@@ -66,7 +66,7 @@ function error(e){
  const text=msg[e.message]||msg.service;
  if(modal.open)pick('error').textContent=text;
  else notice.textContent=text;
- if(!state&&logged){notice.textContent='';wallet.replaceChildren(p(text),button('Thử kết nối lại',()=>reload()))}
+ if(!state&&logged){wallet.replaceChildren(p(text),button('Thử kết nối lại',()=>reload()))}
 }
 function history(){
  const rows=state.wallet.history;
@@ -78,6 +78,7 @@ function withdraw(){
  const input=make('input');input.type='number';input.inputMode='numeric';input.required=true;input.min=1;input.max=state.wallet.free;input.value=Math.min(20000,state.wallet.free);input.setAttribute('aria-label','Số tiền rút');
  show('Yêu cầu rút tiền',pair('Khả dụng',vnd(state.wallet.free)),p('Số tiền muốn rút (đồng)'),input,p('Khoản này sẽ được giữ lại đến khi SCM đối soát. SCM sẽ liên hệ trực tiếp để xác nhận thông tin nhận tiền.'),button('Gửi yêu cầu rút',()=>{if(input.reportValidity())submit('withdraw',{amount:Number(input.value)})}))
 }
+const activate=()=>show('Kích hoạt ví đấu giá',p('SCM lưu trạng thái đăng ký theo tài khoản cửa hàng. Kích hoạt miễn phí, chưa thu cọc hay mở lệnh rút.'),button('Xác nhận kích hoạt',()=>submit('open')));
 function renderWallet(){
  if(!logged)return;
  wallet.replaceChildren(make('span','✓ Đã xác thực tài khoản SCM','sl-ok'));
@@ -88,7 +89,7 @@ function renderWallet(){
   if(!state.opened&&!state.pilot&&!state.lots.some(l=>l.practice&&l.deposit&&l.status==='open'))return
  }
  if(!state.opened){
-  wallet.append(p('Kích hoạt ví để theo dõi cọc và tiền hoàn theo tài khoản. Không mất phí.'),button('Kích hoạt ví đấu giá',()=>show('Kích hoạt ví đấu giá',p('SCM lưu trạng thái đăng ký theo tài khoản cửa hàng. Kích hoạt miễn phí, chưa thu cọc hay mở lệnh rút.'),button('Xác nhận kích hoạt',()=>submit('open')))));return
+  wallet.append(p('Kích hoạt ví để theo dõi cọc và tiền hoàn theo tài khoản. Không mất phí.'),button('Kích hoạt ví đấu giá',activate));return
  }
  if(!state.wallet){wallet.append(p('Đã đăng ký ví'+(state.since?' · '+when(state.since):'')),p('Sổ giao dịch chưa mở. Hiện chưa thu cọc, trả giá hoặc rút tiền.'));return}
  const w=state.wallet;
@@ -118,7 +119,7 @@ function testPanel(i){
  }else if(i.held)box.append(make('b','✓ Đã giữ cọc 20.000₫'));
  else if(i.intent)box.append(button('Xem yêu cầu cọc',()=>instructions(i.intent)));
  else if(!state.live||clock()>=i.end-15)box.append(p('Đã ngừng nhận cọc mới.'));
- else if(!state.opened)box.append(button('Kích hoạt ví để thử cọc',()=>wallet.querySelector('button').click()));
+ else if(!state.opened)box.append(button('Kích hoạt ví để thử cọc',activate));
  else box.append(button('Thử cọc 20.000₫',()=>tryHold(i)));
  lots.append(box);tickTest()
 }
@@ -181,14 +182,37 @@ function funding(item,box){
  const resume=q?.status==='created';
  if(resume&&clock()>=q.expires){box.append(p(msg.expired));return}
  if(q?.status==='expired'||q?.status==='voided')box.append(p('Lần nạp trước đã đóng. Nếu đã chuyển tiền, đừng nạp lại. Hãy liên hệ SCM.'));
- box.append(button(resume?'Tiếp tục nạp ví':'Nạp ví 20.000₫ qua QR',()=>{
+ box.append(button(resume?'Tiếp tục nạp ví':'Nạp ví 20.000₫ qua QR',()=>offer(item)))
+}
+function offer(item){
+  const q=state.wallet.topup,resume=q?.status==='created';
   const go=button(previous(item)?'Tôi chưa chuyển đơn cũ · Mở Sapo':resume?'Tôi chưa đặt đơn · Mở lại Sapo':'Xác nhận nạp qua Sapo',()=>checkout(resume?q:null,item,go));
-  show('Nạp ví SCM · 20.000₫',p(labelOf(item)),...(previous(item)?[warning()]:[]),
+  show('Nạp ví SCM · 20.000₫',p(labelOf(item)),...(['expired','voided'].includes(q?.status)?[p('Nếu đã chuyển cho lần nạp trước, không nạp lại.')]:[]),...(previous(item)?[warning()]:[]),
    p(resume?'Hạn nạp '+when(q.expires)+'. Nếu đã đặt đơn, đừng đặt lại.':'Có 5 phút từ khi xác nhận. Cần giỏ trống, không có ghi chú.'),
    p('Sapo hiển thị mục “Đặt cọc tham gia đấu giá”. Thanh toán này chỉ nạp tiền vào ví, chưa giữ cọc.'),
    p('Chọn “Chuyển khoản QR tự động” trên Sapo. Giữ nguyên ghi chú, kiểm tra tổng 20.000₫ rồi bấm “Đặt hàng”.'),
    p('Quét QR một lần rồi quay lại Đấu giá. Khi ví nhận tiền, bạn tự chọn cọc từ ví. Nếu đã chuyển, đừng nạp lại.'),go)
- }))
+}
+let openFunds=logged&&new URLSearchParams(location.search).get('nap-vi')==='1';
+function topupPanel(){
+ if(!state){
+  openFunds=true;
+  show('Nạp tiền vào ví SCM',p('Đang kiểm tra tài khoản…'),button('Cập nhật',reload));reload();return
+ }
+ if(!state.opened)return activate();
+ const w=state.wallet,a=w?.topup,i=state.lots.find(eligible);
+ const explain=text=>show('Nạp tiền vào ví SCM',p(text),button('Đóng và cập nhật ví',()=>{modal.close();reload()}));
+ if(!w||!state.live)return explain('Tạm dừng nạp tiền. Hãy cập nhật ví sau ít phút.');
+ if(a?.status==='review')return explain(msg.review);
+ if(a?.status==='waiting')return explain('Đang chờ Sapo xác nhận nạp ví. Không chuyển lại.');
+ if(a?.status==='created'&&clock()>=a.expires)return explain(msg.expired);
+ if(i)return offer(i);
+ const open=state.lots.filter(l=>l.status==='open'&&l.deposit);
+ if(open.some(l=>l.intent&&!l.held&&!previous(l)&&!l.intent.canUseWallet))return explain('Đơn cọc cũ đang được kiểm tra. Vui lòng không chuyển thêm tiền.');
+ if(open.length&&open.every(l=>l.readOnly||state.manager&&!l.practice))return explain('Tài khoản này không thể tham gia các phiên đang mở.');
+ if(open.length&&open.every(l=>l.held))return explain('Bạn đã cọc cho các phiên đang mở. Không cần nạp thêm.');
+ if(w.free>=20000)return explain('Ví còn '+vnd(w.free)+'. Bạn đã đủ tiền cọc. Hãy chọn cọc bằng ví tại phiên muốn tham gia.');
+ explain(open.length?'Phiên này tạm ngừng nhận cọc mới.':'Nạp tiền sẽ mở khi có phiên đấu giá cần cọc.')
 }
 function entry(item,box){
  const amount=item.deposit;
@@ -228,7 +252,7 @@ function entry(item,box){
  }
  if(clock()>=item.end-15||item.next>cap){box.append(p('Đã dừng nhận cọc mới.'));return}
  if(old)box.append(warning());
- if(!state.opened)box.append(button('Kích hoạt ví để tham gia',()=>wallet.querySelector('button').click()));
+ if(!state.opened)box.append(button('Kích hoạt ví để tham gia',activate));
  else if(canWallet)box.append(button('Cọc '+vnd(amount)+' bằng ví SCM',useWallet));
  else if(state.wallet)funding(item,box)
 }
@@ -607,7 +631,8 @@ function paint(next){
  const key=JSON.stringify({...next,now:0,ticket:null});
  notice.textContent='';
  if(state&&displayed===key){state=next;return}
- state=next;renderWallet();renderLots();displayed=key
+ state=next;renderWallet();renderLots();displayed=key;
+ if(openFunds){openFunds=false;topupPanel()}
 }
 async function submit(op,data={}){
  if(busy)return;
@@ -618,6 +643,7 @@ async function submit(op,data={}){
   if(data.method==='qr')show('Cọc qua QR Sapo',p('Đang tạo yêu cầu cọc 20.000₫…'));
   const next=await ask(op,{...data,key:operation.key});operation=null;
   const dismissed=!modal.open;
+  if(op==='open'&&!dismissed&&next.opened)openFunds=true;
   modal.close();paint(next);
   const item=next.lots.find(i=>i.id===data.lot);
   if(next.ticket&&!dismissed)await instructions(next.ticket);
@@ -678,8 +704,10 @@ async function management(){
   root.querySelector('.sl-wrap').replaceChildren(back,more)
  }
 }
-root.querySelector('[data-sl="close"]').onclick=()=>modal.close();
+root.querySelector('[data-sl="close"]').onclick=()=>{openFunds=false;modal.close()};
+modal.addEventListener('cancel',()=>{openFunds=false});
 if(new URLSearchParams(location.search).get('quan-tri')==='1'){management();return}
+pick('fund')?.addEventListener('click',topupPanel);
 root.querySelector('[data-sl="refresh"]').onclick=reload;
 pick('demo').addEventListener('toggle',()=>{
  const demo=document.getElementById('scm-auction');

@@ -25,7 +25,7 @@ class El{
  querySelector(s){return this.all().find(e=>e.tag===s||'.'+e.className===s||s==='[data-until]'&&e.dataset.until||s==='[data-payment]'&&e.dataset.payment)}
 }
 async function view(options={}){
- const el=Object.fromEntries(['scm-live','sl-wallet','sl-lots','sl-modal','sl-demo','sl-body','sl-dialog-title','sl-error','sl-notice','sl-proof','sl-count','sl-settle'].map(s=>[s,new El(s)]));
+ const el=Object.fromEntries(['scm-live','sl-wallet','sl-lots','sl-modal','sl-demo','sl-body','sl-dialog-title','sl-error','sl-notice','sl-proof','sl-fund','sl-count','sl-settle'].map(s=>[s,new El(s)]));
  el['sl-proof'].content={textContent:options.guest?'':'11.unused'};
  const root=el['scm-live'],lots=el['sl-lots'],wallet=el['sl-wallet'],body=el['sl-body'];
  root.append(lots,wallet,new El('.sl-rules'),new El('[data-sl="refresh"]'),new El('[data-sl="close"]'));
@@ -67,7 +67,7 @@ async function view(options={}){
   if(o.op==='join'){item.held=true;w.free-=20000;w.held+=20000;return json(state)}
   throw Error('unexpected operation')
  };
- const window=new El('window'),location={search:'',assign:s=>actions.push(s)};
+ const window=new El('window'),location={search:options.search||'',assign:s=>actions.push(s)};
  runInNewContext(readFileSync(new URL('../member.js',import.meta.url),'utf8'),
   {window,location,crypto:webcrypto,document:doc,AbortController,URLSearchParams,fetch,setTimeout,clearTimeout,setInterval(){}});
  const find=(e,text)=>e.all().find(b=>b.textContent===text);
@@ -153,4 +153,46 @@ test('No checkout after wrong ticket, expiry, denial, discount or unconfirmed ad
    assert.equal(s.actions.filter(a=>a==='add').length,1)
   }else if(!options.added)assert.ok(!s.actions.includes('add'))
  }
+});
+
+test('Account link and persistent header open a read-only choice, never initiate checkout on arrival',async()=>{
+ const search='?nap-vi=1';
+ const markup=readFileSync(new URL('../member.bwt',import.meta.url),'utf8');
+ assert.ok(markup.includes('id="sl-fund">Nạp tiền vào ví SCM'));
+ assert.ok(markup.indexOf('id="sl-fund"')<markup.indexOf('class="sl-layout"'));
+ assert.match(markup,/account\/login\?returnUrl=%2Fdau-gia%3Fnap-vi%3D1/);
+ const guest=await view({guest:true,search,state:{opened:false,wallet:null}});
+ assert.ok(!guest.el['sl-modal'].open);
+ const u=await view({search,state:{opened:false,wallet:null}});
+ assert.ok(u.find(u.body,'Xác nhận kích hoạt'));
+ assert.deepEqual(u.calls,[]);
+ await u.click(u.body,'Xác nhận kích hoạt');
+ assert.ok(u.find(u.body,confirm));assert.deepEqual(u.actions,['open']);
+ const s=await view({search});
+ assert.ok(s.find(s.body,confirm));assert.deepEqual(s.actions,[]);
+ await s.click(s.body,confirm);
+ assert.deepEqual(s.actions,['read','topup','read','checkout','read','add','read','note','read','/checkout']);
+ const t=await view();assert.ok(!t.el['sl-modal'].open);
+ await t.el['sl-fund'].click();
+ assert.ok(t.find(t.body,confirm));assert.deepEqual(t.calls,[])
+});
+test('Top-up button gives a reason for blocks, resumes safely and respects existing receipts',async()=>{
+ for(const [opt,pat] of [
+  [{state:{lots:[]}},/mở khi có phiên/],
+  [{wallet:{free:20000}},/đủ tiền cọc/],
+  [{item:{held:true}},/đã cọc/],
+  [{item:{readOnly:true}},/không thể tham gia/],
+  [{item:{intent:{...old,legacySwitch:false}}},/Đơn cọc cũ/],
+  [{state:{live:false}},/Tạm dừng/],
+  [{resume:true,ticket:{status:'review'}},/đối soát/],
+  [{resume:true,ticket:{status:'waiting'}},/chờ Sapo/]
+ ]){
+  const s=await view(opt);await s.el['sl-fund'].click();
+  assert.ok(s.el['sl-modal'].open);
+  assert.match(s.body.all().map(n=>n.textContent).join(' '),pat);
+  assert.ok(!s.find(s.body,confirm));assert.deepEqual(s.actions,[])
+ }
+ const t=await view({resume:true});await t.el['sl-fund'].click();assert.ok(t.find(t.body,again));assert.deepEqual(t.actions,[]);
+ const u=await view({item:{intent:old},search:'?nap-vi=1'});
+ assert.ok(u.find(u.body,'Tôi chưa chuyển đơn cũ · Mở Sapo'));assert.deepEqual(u.actions,[])
 });

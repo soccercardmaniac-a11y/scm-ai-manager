@@ -11,7 +11,8 @@
 {% endif %}
 <div class="sl-wrap">
 <div class="sl-top"><div><div class="sl-kicker">SCM HOBBY STORE</div><h1 id="sl-title">Đấu giá thẻ</h1></div>
-{% if customer %}<a href="/account" class="sl-link">Tài khoản SCM <span aria-hidden="true">↗</span></a>{% else %}<a href="/account/login?returnUrl=/dau-gia" class="sl-login">Đăng nhập SCM</a>{% endif %}</div>
+{% if customer %}<a href="/account" class="sl-link">Tài khoản SCM <span aria-hidden="true">↗</span></a>{% else %}<a href="/account/login?returnUrl=/dau-gia" class="sl-link">Đăng nhập SCM</a>{% endif %}
+{% if customer %}<button type="button" class="sl-login" id="sl-fund">Nạp tiền vào ví SCM</button>{% else %}<a class="sl-login" href="/account/login?returnUrl=%2Fdau-gia%3Fnap-vi%3D1">Nạp tiền vào ví SCM</a>{% endif %}</div>
 <div class="sl-layout">
 <section class="sl-content" aria-label="Phiên đấu giá"><div class="sl-head"><h2 id="sl-count">Phiên đấu giá</h2><button type="button" class="sl-link" data-sl="refresh"><svg width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" fill="none" stroke-width="2" stroke-linejoin="round" stroke-linecap="round" aria-hidden="true"><path d="M20 10a8 8 0 1 0-1 7M20 4v6h-6"/></svg> Cập nhật</button></div>
 <p id="sl-notice" role="status" aria-live="polite"></p>

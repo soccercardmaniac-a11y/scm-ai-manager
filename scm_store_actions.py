@@ -20,6 +20,15 @@ ACCOUNT_STYLE="""
 .page_customer_account .block-account a.scm-logout{display:inline-flex!important;align-items:center;justify-content:center;gap:9px;padding:0 16px!important;color:#a32136!important;font-size:15px!important;font-weight:650;min-height:44px;border:1px solid #edc8cf;border-radius:9px;background:#fff;line-height:1.25!important}
 .page_customer_account .block-account a.scm-logout:hover,.page_customer_account .block-account a.scm-logout:focus-visible{background:#fff1f3;border-color:#b3273c}
 </style>"""
+TOPUP="""{% if customer %}<li class="scm-topup-row"><a class="scm-topup" href="/dau-gia?nap-vi=1">Nạp tiền vào ví SCM</a></li>{% endif %}
+                    """
+TOPUP_STYLE="""
+<style id="scm-account-topup">
+.page_customer_account .block-account .scm-topup-row{margin-top:12px}
+.page_customer_account .block-account a.scm-topup{display:inline-flex!important;box-sizing:border-box;align-items:center;justify-content:center;max-width:100%;min-height:46px;padding:10px 16px!important;border-radius:10px;background:#065dd8!important;color:#fff!important;font-size:15px!important;font-weight:700;line-height:1.35!important;text-align:center;white-space:normal!important;text-decoration:none!important}
+.page_customer_account .block-account a.scm-topup:is(:hover,:focus-visible){background:#064cad!important}
+@media(max-width:767px){.page_customer_account .block-account a.scm-topup{width:100%}}
+</style>"""
 REMOVE="""
 <style id="scm-line-actions">
 body .main-cart-page .cartpcstyle .ajaxcart__product a.cart__btn-remove[data-line]{position:static!important;display:flex!important;visibility:visible!important;opacity:1!important;width:max-content!important;max-width:100%;min-height:40px!important;line-height:1.2!important;align-items:center;justify-content:center;gap:7px;padding:5px 13px!important;margin:7px 0 0!important;color:#a32136!important;background:#fff5f6!important;border:1px solid #efcbd0!important;border-radius:9px!important;font-size:14px!important;letter-spacing:0;font-weight:650!important;text-decoration:none!important;cursor:pointer;touch-action:manipulation}
@@ -48,17 +57,20 @@ update();
 def original(key,text):
     if key==CART and text.rstrip('\r\n').endswith(REMOVE):
         return text.rstrip('\r\n')[:-len(REMOVE)]
-    if key==ACCOUNT and text.rstrip('\r\n').endswith(ACCOUNT_STYLE):
-        return text.rstrip('\r\n')[:-len(ACCOUNT_STYLE)].replace(LOGOUT,'',1)
+    if key==ACCOUNT:
+        current=text.replace('\r\n','\n').rstrip('\r\n')
+        for row,style in ((TOPUP+LOGOUT,ACCOUNT_STYLE+TOPUP_STYLE),(LOGOUT,ACCOUNT_STYLE)):
+            if current.endswith(style) and current.count(row+'</ul>')==1:
+                return current[:-len(style)].replace(row+'</ul>','</ul>',1)
     return text
 
 def updated(key,text):
     text=text.replace('\r\n','\n')
-    if digest(original(key,text))==BASELINES[key] and original(key,text)!=text:return text
-    require(digest(text)==BASELINES[key],'conflict')
-    if key==CART:return text+REMOVE
-    require(text.count('</ul>')==1 and '/account/logout' not in text,'anchor')
-    return text.replace('</ul>',LOGOUT+'</ul>')+ACCOUNT_STYLE
+    base=original(key,text)
+    require(digest(base)==BASELINES[key],'conflict')
+    if key==CART:return text if base!=text else text+REMOVE
+    require(base.count('</ul>')==1 and '/account/logout' not in base and 'scm-topup' not in base,'anchor')
+    return base.replace('</ul>',TOPUP+LOGOUT+'</ul>')+ACCOUNT_STYLE+TOPUP_STYLE
 
 def run(c,api,asset,info):
     def active():
@@ -67,16 +79,17 @@ def run(c,api,asset,info):
         r=c.put(BASE+f'themes/{THEME}/assets.json',json={'asset':dict(key=key,value=text)})
         require(r.status_code in (200,201),'write')
     job=json.loads(Path(__file__).with_name('portal_release.json').read_text())
-    valid=0<job.get('store_until',0)-time.time()<3600
     for key,name in ((ACCOUNT,'store_account'),(CART,'store_cart')):
         try:
             read=lambda:asset(c,THEME,key)
             before=read()
             after=updated(key,before)
             if digest(before)!=digest(after):
-                require(valid,'window')
+                deadline=job.get('account_until' if key==ACCOUNT else 'store_until',0)
+                require(0<deadline-time.time()<3600,'window')
                 active()
                 require(digest(read())==digest(before),'edit')
+                require(0<deadline-time.time()<3600,'window')
                 put(key,after)
                 require(digest(read())==digest(after),'readback')
             info[name]='verified'

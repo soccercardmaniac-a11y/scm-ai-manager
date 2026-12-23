@@ -5,7 +5,7 @@ from auction_release import BASE,THEME,ALT,PUBLIC,bundle
 from scm_identity import require,Stop,identity_key
 ROOT=Path(__file__).resolve().parent
 PRACTICE='895c0d78b50f80f4581c3b5828058806608b416620c31a185af3f7ec6018f57d'
-MARK='SCM-PORTAL-17'
+MARK='SCM-PORTAL-18'
 def digest(v):
     return hashlib.sha256(v.replace('\r\n','\n').lstrip('\ufeff').rstrip('\r\n').encode()).hexdigest()
 
@@ -17,6 +17,9 @@ def sandbox_js():
 def template():
     def read(key):return (ROOT/'auction'/('member.'+key)).read_text(encoding='utf-8')
     css,js=read('css'),read('js')
+    # Sapo limits template size. Preserve line boundaries and literal content.
+    if chr(96) not in js and not any(line.endswith(chr(92)) for line in js.splitlines()):
+        js=re.sub(r'(?m)^[ \t]+','',js)
     require(not any(s in css+js for s in ('{{','{%','</script','</style','localStorage','sessionStorage','document.cookie')),'unsafe')
     base=bundle()
     require(digest(base)==PRACTICE,'changed')
@@ -70,7 +73,7 @@ def verify_public(report,secret):
             t=r.text
             ok=(r.status_code==200 and MARK in t and 'id="scm-live"' in t and 'id="scm-auction"' in t
                 and 'data-scm-account="guest"' in t and '<template id="sl-proof">' not in t.split('<section id="scm-live"',1)[-1].split('<script>',1)[0] and sk not in t
-                and 'id="sl-demo"' in t and 'Kích hoạt ví đấu giá' in t and 'class="scm-au-nav"' in t)
+                and 'Nạp tiền vào ví SCM' in t and 'id="sl-demo"' in t and 'Kích hoạt ví đấu giá' in t and 'class="scm-au-nav"' in t)
             report.update(public_http=r.status_code,guest_verified=ok,rendered=MARK in t,nav_visible='class="scm-au-nav"' in t)
             if ok:
                 report['challenge_pages']=0

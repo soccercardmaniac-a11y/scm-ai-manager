@@ -7,7 +7,9 @@
 #scm-live h3{font-size:19px}
 #scm-live .sl-kicker{font-weight:800;font-size:12px;letter-spacing:2px;margin-bottom:4px;color:var(--s-blue)}
 #scm-live .sl-head,#scm-live .sl-top,#scm-live .sl-pair{display:flex;align-items:center;justify-content:space-between;gap:12px}
-#scm-live .sl-top{margin-bottom:23px}
+#scm-live .sl-top{margin-bottom:23px;flex-wrap:wrap}
+#scm-live .sl-top>div{margin-right:auto}
+#scm-live .sl-top .sl-login{min-height:46px;font-size:16px}
 #scm-live .sl-layout{display:grid;grid-template-columns:minmax(0,1fr) minmax(315px,32%);gap:22px;align-items:start}
 #scm-live .sl-content,#scm-live .sl-rules,#scm-live .sl-wallet,#sl-modal{border:1px solid var(--s-line);border-radius:16px;background:white;padding:24px;color:var(--s-ink)}
 #scm-live .sl-content>.sl-head{padding-bottom:16px;border-bottom:1px solid var(--s-line)}
@@ -111,6 +113,7 @@
  #scm-live .sl-login{padding:11px}
 }
 @media(max-width:645px){
+ #scm-live .sl-top .sl-login{width:100%}
  #scm-live h1{font-size:clamp(22px,7vw,31px)}
  #scm-live .sl-kicker{font-size:10px;letter-spacing:1.4px}
  #scm-live .sl-side,#scm-live .sl-lot{grid-template-columns:minmax(0,1fr)}
