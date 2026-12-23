@@ -149,7 +149,7 @@ def install(mcp,key,secret,info,engine):
             from scm_signup import action as signup
             require(engine and engine.ready() and getattr(engine.db,'bid_mode',False),'sms_unavailable',503)
             return signup(engine.db,secret,data)
-        require(type(action) is str and action in ('emailSave','phoneRequest','phoneConfirm','offer','winCheckout','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
+        require(type(action) is str and action in ('emailSave','phoneSave','phoneRequest','phoneConfirm','offer','winCheckout','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
             return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))
@@ -158,12 +158,13 @@ def install(mcp,key,secret,info,engine):
         if action not in ('view','open'):throttle('change:'+cid,15)
         info['signed_member_verified']=True
         manager=is_manager(secret,cid)
-        require(not manager or action not in ('emailSave','bid','offer','winCheckout'),'owner_bid',403)
+        require(not manager or action not in ('emailSave','phoneSave','bid','offer','winCheckout'),'owner_bid',403)
         if engine and engine.ready():
             email=None
-            if action=='emailSave':
+            if action in ('emailSave','phoneSave'):
                 require(getattr(engine.db,'bid_mode',False),'offline')
-                from scm_contact import save
+                from scm_contact import save, save_phone
+                if action=='phoneSave':return save_phone(engine,cid,data.get('phone'))
                 return save(engine,cid,data.get('email'))
             if getattr(engine.db,'bid_mode',False):
                 from scm_signup import action as auto_phone, claim
@@ -171,14 +172,15 @@ def install(mcp,key,secret,info,engine):
                 if action=='view' and not manager and scm_sms.ready():
                     claim(engine,secret,cid)
                 if action in ('phoneRequest','phoneConfirm'):
-                    from scm_phone import member
+                    from scm_phone import member, mode
                     require(not manager,'owner_bid',403)
-                    if scm_sms.ready():return auto_phone(engine.db,secret,data,cid)
+                    require(mode()!='contact','changed')
+                    if mode()=='sms':return auto_phone(engine.db,secret,data,cid)
                     return member(engine.db,secret,cid,data)
                 require(action in ('view','withdraw','revoke','offer','winCheckout'),'offline')
                 if not manager and action in ('view','withdraw','revoke'):
-                    from scm_contact import status
-                    email=status(engine,cid)
+                    from scm_contact import profile, with_sapo_phone
+                    email,sapo_mask=profile(engine,cid)
             if action=='directQR' and data.get('preview') is True:
                 require(manager,'forbidden',403)
                 from scm_checkout import inspect_expired
@@ -199,8 +201,12 @@ def install(mcp,key,secret,info,engine):
                            AND (oid IS NOT NULL OR lot=?)""",data['code'],cid,PRIVATE),'offline')
             result=engine.handle(cid,data)
             result['manager']=manager
-            if email is not None:result['email']=email
-            if manager:result.pop('phone',None)
+            if email is not None:
+                result['email']=email
+                if result.get('phone'):with_sapo_phone(result['phone'],sapo_mask)
+            if manager:
+                phone=result.pop('phone',None)
+                if phone:result['phoneMode']=phone.get('mode')
             if action=='view' and data.get('desk') is True and not os.environ.get('SCM_AUCTION_OWNER_REF'):
                 result['accountRef']=account_ref(secret,cid)
             return result

@@ -1,7 +1,8 @@
 """Offline member/contact and bidding contract on the real HTTP routes."""
 import json
+import os
 import unittest
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 import scm_contact as contact
 from scm_ledger import Ledger
@@ -17,8 +18,8 @@ class BidderContacts(unittest.TestCase):
         with self.db.tx() as tx:
             tx.do('INSERT INTO scma_phone VALUES (?,?,?)', cid, NUMBER if cid == A else OTHER, self.t)
 
-    def customer(self, cid=A, email=None):
-        read = self.engine.provider.read = Mock(return_value=dict(customer=dict(id=int(cid), email=email)))
+    def customer(self, cid=A, email=None, number=None):
+        read = self.engine.provider.read = Mock(return_value=dict(customer=dict(id=int(cid), email=email, phone=number)))
         return read
 
     def test_valid_sapo_email_and_verified_phone(self):
@@ -29,7 +30,7 @@ class BidderContacts(unittest.TestCase):
         own = self.post(A, 'view')['email']
         self.assertEqual((own['present'], own['source']), (True, 'sapo'))
         self.assertNotIn('person+', json.dumps(own))
-        read.assert_called_once_with(self.engine.provider, 'customers/'+A+'.json', fields='id,email')
+        read.assert_called_once_with(self.engine.provider, 'customers/'+A+'.json', fields='id,email,phone')
         self.assertEqual(self.post(A, 'emailSave', email='other@example.net')['email'], own)
         self.assertEqual(self.post(A, status=403, phoneVerified=True, **self.offer)['error'], 'phone_required')
         self.verified()
@@ -117,6 +118,60 @@ class BidderContacts(unittest.TestCase):
             self.assertTrue(entered.wait(2))
             offer=pool.submit(contact.required,self.engine,A)
             release.set()
-            self.assertTrue(offer.result()['present'])
-            self.assertEqual(offer.result(),view.result())
+            self.assertTrue(offer.result()[0]['present'])
+            self.assertEqual(offer.result()[0],view.result())
         lookup.assert_called_once()
+
+    def test_contact_phone_only_when_missing_never_becomes_a_proof(self):
+        self.customer(email='me@example.net', number='0900')
+        self.post(None,'phoneSave',phone=NUMBER,status=401)
+        self.post(OWNER,'phoneSave',phone=NUMBER,status=403)
+        self.assertEqual(self.post(OWNER,'view')['phoneMode'],'contact')
+        fake=dict(verified=True,present=True,cid=B,phone=NUMBER)
+        self.assertEqual(self.post(A,status=403,**self.offer,**fake)['error'],'phone_required')
+        self.assertEqual(self.post(A,'view',**fake)['phone']['source'],'missing')
+        self.post(A,'phoneRequest',phone=NUMBER,status=409)
+        for bad in [None, False, '09001', '0123456789', '+1234567890', NUMBER+'x', [NUMBER]]:
+            self.assertEqual(self.post(A,'phoneSave',status=400,phone=bad)['error'],'phone_invalid')
+        with self.assertLogs(level='INFO') as logs:
+            saved=self.post(A,'phoneSave',**fake)['phone']
+            self.assertEqual((saved['mode'],saved['source'],saved['present'],saved['verified']),
+                             ('contact','auction',True,False))
+            self.assertEqual(self.post(A,'phoneSave',phone=OTHER)['phone'],saved)
+            self.assertEqual(self.post(A,'view')['phone'],saved)
+            result=self.post(A,**self.offer)
+            self.assertTrue(result['lots'][0]['leading'])
+            self.assertEqual(result['phone'],saved)
+        self.assertNotIn(NUMBER,json.dumps([logs.output,self.info,saved,result]))
+        with self.db.tx() as tx:
+            self.assertEqual(tx.rows('SELECT cid,phone FROM scma_bid_phone'),[dict(cid=A,phone=NUMBER)])
+            for table in ('scma_phone','scma_phone_request','scma_otp'):
+                self.assertIsNone(tx.one('SELECT * FROM '+table))
+            record=dict(phone='bad')
+            contact.owner_contact(tx,A,record)
+            self.assertNotIn('verifiedPhone',record)
+            self.assertEqual((record['phoneSource'],record['phone']),('auction',NUMBER))
+        with patch.dict(os.environ, SCM_BID_PHONE_VERIFY='1'):
+            self.assertFalse(self.post(A,'view')['phone']['verified'])
+            self.assertEqual(self.post(A,status=403,**self.offer)['error'],'phone_required')
+            self.post(A,'phoneSave',phone=OTHER,status=409)
+
+    def test_sapo_phone_is_accepted_and_masked_even_without_an_sms(self):
+        read=self.customer(email='me@example.net', number='+84 900 123 456')
+        for _ in range(2):
+            profile=self.post(A,'view')
+            self.assertEqual(profile['phone']['source'],'sapo')
+            self.assertTrue(profile['phone']['present'])
+            self.assertFalse(profile['phone']['verified'])
+        self.assertEqual(self.post(A,'phoneSave',phone=OTHER)['phone'],profile['phone'])
+        result=self.post(A,**self.offer)
+        self.assertTrue(result['lots'][0]['leading'])
+        self.assertEqual(result['phone'],profile['phone'])
+        self.assertNotIn(NUMBER,json.dumps(result))
+        read.assert_called_once()
+        self.t+=46
+        self.customer(email='me@example.net',number=None)
+        self.assertEqual(self.post(A,status=403,**self.offer)['error'],'phone_required')
+        with self.db.tx() as tx:
+            self.assertIsNone(tx.one('SELECT 1 FROM scma_phone'))
+            self.assertIsNone(tx.one('SELECT 1 FROM scma_bid_phone'))

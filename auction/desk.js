@@ -4,6 +4,7 @@ const endpoint='https://scm-ai-manager.onrender.com/scm/auction/desk';
 const css=__SCM_CSS__;
 const esc=s=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
 const cash=n=>Number(n).toLocaleString('vi-VN')+'₫';
+const categories={auto:'Tự nhận diện theo tên',box:'Box',pack:'Pack',single:'Thẻ lẻ',supplies:'Phụ kiện (Supplies)',other:'Khác'};
 const date=t=>t?new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'medium'}):'Chưa đặt';
 const closing=i=>date(i.throughDay?i.stop-1:i.stop);
 const vn=t=>t?new Date((t+25200)*1000).toISOString().slice(0,16):'';
@@ -101,6 +102,9 @@ export async function mount(host,ticket){
  const section=new URLSearchParams(location.search).get('muc');
  let data,tab=section==='xac-minh'?'phones':section==='thanh-toan'?'dues':section==='keep-stack'?'kept':section==='doi-soat-cu'?'older':'lots',filter='',search='',current=null,photos=[],busy=false,dirty=false,expired=false;
  Object.assign(errors,{
+  review:'Chưa thể xác nhận do giao dịch cần đối soát. Hãy kiểm tra lại đơn Sapo và thanh toán ngân hàng.',
+  confirm:'Hãy kiểm tra thông tin và xác nhận lại thao tác.',
+  pending:'Giao dịch đang xử lý. Vui lòng đối soát lại trước khi tiếp tục.',
   photo_format:'Định dạng ảnh chưa được hỗ trợ. Hãy chọn JPG, PNG hoặc WebP.',
   photo_read:'Không đọc được dữ liệu ảnh. Hãy tải ảnh gốc về thiết bị rồi chọn lại.',
   photo_size:'Ảnh vượt quá 20 MB. Hãy chọn bản nhỏ hơn.',
@@ -170,16 +174,17 @@ export async function mount(host,ticket){
  }
  function showTabs(){
   const n=data.withdrawals.filter(w=>['pending','approved'].includes(w.status)).length;
-  const d=data.items.filter(i=>i.status==='won'&&!i.paid||i.checkoutStatus==='review').length;
+  const d=data.items.filter(i=>i.status==='won'&&!i.paid||i.checkoutStatus==='review'||i.canConfirmUnpaid||i.waitReconciliation||i.canRelist).length;
   const k=data.items.filter(i=>kept(i)&&!i.collectedAt).length;
   const links=[['lots','Phiên đấu giá',0],['dues','Thanh toán',d],['kept','Keep Stack',k]];
-  if(data.phones)links.splice(2,0,['phones','Xác thực SĐT',data.phones.filter(r=>r.stage==='queued').length]);
+  if(data.phones&&data.phoneMode!=='contact')links.splice(2,0,['phones','Xác thực SĐT',data.phones.filter(r=>r.stage==='queued').length]);
   if(data.review.length)links.push(['older','Đối soát cũ',data.review.length]);
   if(data.withdrawals.length)links.push(['withdraw','Rút tiền cũ',n]);
   return '<nav aria-label="Mục quản lý">'+links.map(([key,t,n])=>`<button type="button" data-act="tab" data-id="${key}" aria-pressed="${key===tab}">${t}${n?' <span>'+n+'</span>':''}</button>`).join('')+'</nav>'
  }
  function list(){
   current=null;photos=[];dirty=false;
+  if(tab==='phones'&&data.phoneMode==='contact')tab='lots';
   const notice=data.live&&data.saleMode?'':`<div class="info">${icon('lock')}<div><b>Tạm ngừng mở phiên mới.</b> Bạn vẫn có thể lưu nháp và đăng giới thiệu.</div></div>`;
   page(head('Quản lý đấu giá',btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+'<div id="pane"></div>');
   if(tab==='phones'&&data.phones)return phoneList();
@@ -187,7 +192,7 @@ export async function mount(host,ticket){
   if(tab==='dues')return paymentList();
   if(tab==='kept')return keptList();
   if(tab==='withdraw'&&data.withdrawals.length)return withdrawals();
-  $('#pane').innerHTML=`<section class="panel">${data.items.length?`<div class="tools"><label class="search">${icon('search')}<input type="search" aria-label="Tìm phiên" placeholder="Tìm theo tên thẻ hoặc mã phiên" value="${esc(search)}" id="search"></label><select id="status" aria-label="Trạng thái phiên">${['','draft','preview','upcoming','open','won','paid','empty','cancelled','expired','archived'].map(s=>`<option value="${s}" ${s===filter?'selected':''}>${s?states[s]:'Tất cả trạng thái'}</option>`).join('')}</select></div>`:''}<div id="results"></div></section>`;
+  $('#pane').innerHTML=`<section class="panel">${data.items.length?`<div class="tools"><label class="search">${icon('search')}<input type="search" aria-label="Tìm phiên" placeholder="Tìm theo tên sản phẩm hoặc mã phiên" value="${esc(search)}" id="search"></label><select id="status" aria-label="Trạng thái phiên">${['','draft','preview','upcoming','open','won','paid','empty','cancelled','expired','archived'].map(s=>`<option value="${s}" ${s===filter?'selected':''}>${s?states[s]:'Tất cả trạng thái'}</option>`).join('')}</select></div>`:''}<div id="results"></div></section>`;
   if($('#search')){
    $('#search').oninput=e=>{search=e.target.value;rows()};
    $('#status').onchange=e=>{filter=e.target.value;rows()}
@@ -203,7 +208,7 @@ export async function mount(host,ticket){
   const results=data.items.filter(i=>(filter?i.status===filter:i.phase!=='archived')&&norm(i.title+' '+i.id).includes(norm(search.trim())));
   const here=++seq;
   if(!results.length){
-   $('#results').innerHTML=filter||search?noItems('Không có phiên phù hợp','',btn('reset','Bỏ bộ lọc')):noItems('Tạo phiên đấu giá đầu tiên','Thêm ảnh, giá khởi điểm và thời gian đấu. SCM tự tính bước giá.',btn('add','Thêm thẻ đấu giá','primary','','add'));
+   $('#results').innerHTML=filter||search?noItems('Không có phiên phù hợp','',btn('reset','Bỏ bộ lọc')):noItems('Tạo phiên đấu giá đầu tiên','Thêm ảnh, giá khởi điểm và thời gian đấu. SCM tự tính bước giá.',btn('add','Thêm sản phẩm đấu giá','primary','','add'));
    return
   }
   $('#results').innerHTML=results.map((i,k)=>`<button type="button" class="row" data-act="detail" data-id="${esc(i.id)}"><span class="thumb" id="thumb${k}">${icon('card')}</span><span class="name"><b>${esc(i.title)}</b><small>${esc(i.id)}</small></span>${badge(i.practice&&i.status==='open'?'oldtest':i.pilot?(i.status==='open'?'testing':i.status==='empty'?'finished':i.status):i.status)}<span><small>${i.pilot?'Cọc mỗi người':i.bids?'Giá công khai':'Khởi điểm'}</small><b>${cash(i.pilot?i.deposit:i.price)}</b></span><span><small>${i.status==='upcoming'?'Giờ mở':'Giờ chốt'}</small>${i.status==='upcoming'?date(i.start):closing(i)}</span>${icon('next')}</button>`).join('');
@@ -227,8 +232,9 @@ export async function mount(host,ticket){
   const datetime=(name,label)=>`<label>${label}<input name="${name}" type="datetime-local" value="${vn(i[name])}"></label>`;
   page(head(i.id?'Sửa bản nháp':'Tạo phiên đấu giá')+`<form id="editor" autocomplete="off">
    <div class="columns"><div class="stack">
-    <section class="panel pad stack"><h2>Thông tin thẻ</h2>
+    <section class="panel pad stack"><h2>Thông tin sản phẩm</h2>
      <label>Tên sản phẩm<input name="title" maxlength="155" required placeholder="Tên cầu thủ, bộ thẻ, năm phát hành…" value="${esc(i.title)}"></label>
+     <label>Loại sản phẩm<select name="category">${Object.entries(categories).map(([v,label])=>`<option value="${v}" ${v===i.categoryMode?'selected':''}>${label}</option>`).join('')}</select><small>Dùng để lọc phiên trên trang đấu giá.</small></label>
      <label>Mô tả <small>(tùy chọn)</small><textarea name="description" maxlength="2400" rows="4" placeholder="Tình trạng, số seri, điểm grading và lưu ý cho người mua">${esc(i.description)}</textarea></label>
      <div><h3>Ảnh sản phẩm</h3><p class="muted">Tối đa 4 ảnh JPG, PNG hoặc WebP, mỗi ảnh tối đa 20 MB. Ảnh đầu tiên là ảnh bìa.</p></div>
      <div id="photos"></div><label id="drop">${icon('upload')}<b>Chọn ảnh hoặc kéo thả vào đây</b><input aria-label="Tải ảnh sản phẩm" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp,.heic,.heif,.avif" multiple id="files"></label>
@@ -306,18 +312,20 @@ export async function mount(host,ticket){
   if(start&&stop&&start>=stop)throw Error('time');
   if(!d.get('title').trim())throw Error('invalid');
   const res=await change('save',{id:i.id,rev:i.rev,title:d.get('title').trim(),description:d.get('description').trim(),start,stop,
-    opening:Number(d.get('opening')),photos:photos.map(p=>p.value)});
+    opening:Number(d.get('opening')),category:d.get('category'),photos:photos.map(p=>p.value)});
   dirty=false;
   page('<div class="panel pad">Đã lưu nháp. Đang mở bản xem trước… '+btn('list','Danh sách phiên','link')+'</div>');
   await details(res.id);
-  tell('Đã lưu nháp. Thẻ chưa hiển thị cho khách.')
+  tell('Đã lưu nháp. Sản phẩm chưa hiển thị cho khách.')
  }
  const opLabel={collected:'Xác nhận đã giao',preview:'Đăng giới thiệu',publishSale:'Lên lịch đấu giá',publishNow:'Mở ngay',finishSale:'Kết thúc ngay',publish:'Đăng phiên cũ',hide:'Ẩn để chỉnh sửa',restore:'Khôi phục',archive:'Lưu trữ',cancel:'Hủy phiên',invoice:'Gắn sản phẩm thanh toán',save:'Lưu nháp',approved:'Duyệt yêu cầu',rejected:'Từ chối',sent:'Xác nhận đã chuyển'};
+ Object.assign(opLabel,{confirmUnpaid:'Xác nhận chưa thanh toán',relist:'Đăng lại',recheckWinner:'Kiểm tra lại thanh toán'});
  function launch(i,now){
   const op=i.start>now?'publishSale':'publishNow';
   const fix=i.phase==='preview'?'Chọn Ẩn để chỉnh sửa':'Chọn Chỉnh sửa';
   let reason='';
-  if(!data.saleMode||!data.live)reason='Tạm ngừng mở phiên mới. Hãy tải lại trang để kiểm tra.';
+  if(i.relistConflict)reason='Phiên gốc cần đối soát. Tạm dừng đăng lại để tránh bán trùng.';
+  else if(!data.saleMode||!data.live)reason='Tạm ngừng mở phiên mới. Hãy tải lại trang để kiểm tra.';
   else if(!i.photos.length)reason=fix+' và thêm ít nhất một ảnh.';
   else if(!i.stop)reason=fix+' và đặt giờ kết thúc.';
   else if(i.stop<=now)reason='Đã qua giờ kết thúc. '+fix+' và đặt lại giờ chốt.';
@@ -331,7 +339,7 @@ export async function mount(host,ticket){
   const plan=launch(i,now);
   switch(i.phase){
    case 'archived':return action('restore','primary');
-   case 'draft':return btn('edit','Chỉnh sửa')+action(plan.op,'primary',!!plan.reason)+action('preview','',!i.photos.length||i.stop&&i.stop<=now)+action('archive','link');
+   case 'draft':return btn('edit','Chỉnh sửa')+action(plan.op,'primary',!!plan.reason)+action('preview','',!!i.relistConflict||!i.photos.length||i.stop&&i.stop<=now)+action('archive','link');
    case 'preview':return action('hide')+action(plan.op,'primary',!!plan.reason);
    case 'listed':{
     if(!['upcoming','open'].includes(i.status)||now>=i.stop)return '';
@@ -350,11 +358,20 @@ export async function mount(host,ticket){
  const kept=i=>i.sale&&i.paid&&i.fulfillment==='stack';
  const order=i=>i.orderId?'#'+i.orderId:'Chưa có đơn';
  const method=i=>i.fulfillment==='stack'?(i.collectedAt?'Đã giao tại cửa hàng':'Keep Stack'):i.fulfillment==='ship'?'Giao hàng':'Chưa chọn';
- const payState=i=>i.checkoutStatus==='review'?'review':i.paid?'paid':i.status==='expired'?'expired':'unpaid';
+ const payState=i=>i.checkoutStatus==='review'||i.waitReconciliation?'review':i.paid?'paid':i.status==='expired'?'expired':'unpaid';
+ function overdue(i){
+  if(i.status!=='expired')return '';
+  const manage=(op,style='')=>btn(op,opLabel[op],style,i.id,'',!data.live);
+  if(i.waitReconciliation)return '<div class="bar">'+manage('recheckWinner')+'<small>Nếu đơn Sapo vẫn chờ thanh toán, hãy đối soát với ngân hàng trước khi xử lý đơn trên Sapo. Sau đó kiểm tra lại tại đây.</small></div>';
+  if(i.relistConflict)return '<p>Phiên gốc cần đối soát. Chưa thể đăng lại.</p>';
+  if(i.canConfirmUnpaid)return `<div class="stack"><p>${i.unpaidEvidence==='no_checkout'?'Khách chưa mở thanh toán.':'Đã đóng trang thanh toán riêng của phiên.'} ${i.banApplies?'Xác nhận sẽ khóa vĩnh viễn quyền đấu giá của người thắng.':'Lượt thắng có trước quy định mới. Không áp dụng khóa tài khoản.'}</p><div>${manage('confirmUnpaid','danger')}</div></div>`;
+  if(!i.unpaidConfirmedAt)return '';
+  return `<div class="stack"><p>Đã xác nhận chưa thanh toán lúc ${esc(date(i.unpaidConfirmedAt))}.${i.auctionBanned?' Tài khoản đã bị khóa quyền đấu giá.':''}</p><div>${i.relistedAs?btn('detail','Mở phiên đăng lại · '+i.relistedAs,'link',i.relistedAs):i.canRelist?manage('relist','primary'):''}</div></div>`
+ }
  function saleSummary(i){
   const state=payState(i);
   const payment=state==='review'?'Cần đối soát đơn trong Sapo trước khi giao hàng.':
-   state==='expired'?'Đã hết hạn thanh toán. Hãy kiểm tra đơn Sapo trước khi đăng lại sản phẩm.':
+   state==='expired'?(i.unpaidConfirmedAt?'Đã quá hạn thanh toán. Lịch sử phiên được giữ nguyên.':'Đã hết hạn thanh toán. Hãy kiểm tra đơn Sapo và giao dịch ngân hàng trước khi xác nhận.'):
    state==='unpaid'?(
     i.checkoutStatus==='pending'?'Đã có đơn Sapo. Đang chờ xác nhận thanh toán qua QR. Nếu khách đã chuyển tiền, không yêu cầu chuyển lại.':
     i.checkoutStatus==='ready'?'Đã chuẩn bị thanh toán trên Sapo. Chờ khách đặt đơn và thanh toán.':
@@ -368,6 +385,7 @@ export async function mount(host,ticket){
    <div class="bar">${who(i.leader)}</div>
    <div class="stats">${stat('Giá thắng',cash(i.price))}${stat('Hạn thanh toán · giờ VN',date(i.deadline))}${stat('Đơn Sapo',order(i))}${stat('Cách nhận hàng',method(i))}</div>
    <p class="note">${esc(payment)}</p>
+   ${overdue(i)}
    ${state==='paid'&&kept(i)&&!i.collectedAt&&i.orderId?'<div>'+btn('collected',opLabel.collected,'',i.id,'check')+'</div>':''}
   </section>`
  }
@@ -392,7 +410,11 @@ export async function mount(host,ticket){
   <article class="panel pad detail">
   <div class="gallery">${pics.length?`<img class="mainphoto" alt="${esc(i.title)}" src="${pics[0].src}"><div class="bar">${pics.length<2?'':pics.map((p,k)=>`<button type="button" data-act="zoom" data-id="${k}"><img src="${p.src}" alt="Xem ảnh ${k+1}"></button>`).join('')}</div>`:i.image?`<img class="mainphoto" alt="${esc(i.title)}" src="${esc(i.image)}">`:illustration}</div>
   <div class="stack summary"><div class="bar">${badge(i.practice&&i.status==='open'?'oldtest':i.pilot?(i.status==='open'?'testing':i.status==='empty'?'finished':i.status):i.status)}<small>${esc(i.id)}</small></div>
-  <h2>${esc(i.title)}</h2>${i.description?`<p class="lines">${esc(i.description)}</p>`:''}
+  <h2>${esc(i.title)}</h2>
+  ${i.category?`<small>Loại sản phẩm · ${esc(categories[i.category])}</small>`:''}
+  ${i.relistedFrom?'<div>'+btn('detail','Phiên gốc · '+i.relistedFrom,'link',i.relistedFrom)+'</div>':''}
+  ${i.relistConflict?'<p class="note">Cần đối soát lại phiên gốc. Tạm dừng nhận giá và mở thanh toán mới.</p>':''}
+  ${i.description?`<p class="lines">${esc(i.description)}</p>`:''}
   <div class="stats">${i.pilot?'':stat('Giá khởi điểm',cash(i.opening))+stat(i.proxy?'Bước giá tự động':'Bước giá',cash(i.step))}${i.phase==='listed'&&!i.sale?stat('Cọc mỗi người',cash(i.deposit??data.hold)):stat('Hạn trả tiền',paymentHours(i)+' giờ sau khi chốt')}</div>
   <div class="stats">${stat('Bắt đầu · giờ VN',date(i.start))}${stat('Kết thúc · giờ VN',closing(i))}</div>
   ${i.phase==='listed'?`<div class="stats">${i.pilot?'':stat('Giá công khai',i.bids?cash(i.price):'Chưa có')+stat('Lượt trả giá',i.bids)}${stat('Người tham gia',i.participants)}</div>`:''}
@@ -488,11 +510,13 @@ export async function mount(host,ticket){
   const pending=wins.filter(i=>payState(i)==='unpaid');
   const due=pending.reduce((total,i)=>total+i.due,0);
   const review=wins.filter(i=>payState(i)==='review');
-  const history=wins.filter(i=>['paid','expired'].includes(payState(i)));
+  const overdue=wins.filter(i=>payState(i)==='expired'&&(i.canRelist||i.canConfirmUnpaid));
+  const history=wins.filter(i=>['paid','expired'].includes(payState(i))&&!overdue.includes(i));
   const table=items=>grid(['Phiên','Người thắng','Giá thắng','Hạn thanh toán','Trạng thái','Đơn Sapo','Nhận hàng'],
    items.map(i=>[lotLink(i),who(i.leader),cash(i.price),i.sale?date(i.deadline):'Phiên cũ',paymentBadge(payState(i)),esc(order(i)),esc(method(i))]));
   $('#pane').innerHTML=`<div class="stack">
    ${review.length?'<section class="panel"><h2 class="pad">Đơn thắng cần đối soát</h2>'+table(review)+'<p class="pad">Kiểm tra giao dịch Sapo trước khi giao hàng hoặc đăng lại.</p></section>':''}
+   ${overdue.length?`<section class="panel pad stack"><h2>Quá hạn thanh toán · ${overdue.length}</h2>${overdue.map(i=>`<div class="bar between overdue"><div><b>${esc(i.title)}</b><small>Khách #${esc(i.leader)} · ${cash(i.price)} · Hạn ${esc(date(i.deadline))}</small></div>${btn('detail',i.canRelist?'Xem để đăng lại':'Kiểm tra đơn',i.canRelist?'primary':'',i.id)}</div>`).join('')}</section>`:''}
    <section class="panel">${wins.length?`<div class="bar between pad"><h2>Chờ thanh toán · ${pending.length}</h2><b>Chờ thu ${cash(due)}</b></div>${pending.length?table(pending.sort((a,b)=>(a.deadline||0)-(b.deadline||0))):''}`:noItems('Chưa có phiên thắng','Khi chốt phiên, món hàng tự vào giỏ của người thắng. Khách có 12 giờ để thanh toán.')}</section>
    ${history.length?'<section class="panel"><h2 class="pad">Đã thanh toán và hết hạn</h2>'+table(history)+'</section>':''}
    </div>`
@@ -518,15 +542,46 @@ export async function mount(host,ticket){
   await change(op,{id,amount:w.amount,customer:w.cid,status:w.status,receipt:ok.value});
   await refresh();tell('Đã cập nhật yêu cầu rút tiền.')
  }
+ async function processOverdue(op,id){
+  const i=current?.item;
+  if(!i?.sale||id!==i.id||i.status!=='expired'||!data.live)throw Error('changed');
+  const params={id,rev:i.rev,customer:i.leader,price:i.price,deadline:i.deadline,banApplies:i.banApplies};
+  if(op==='confirmUnpaid'){
+   if(!i.canConfirmUnpaid)throw Error('changed');
+   const warning=i.banApplies?'Tài khoản này sẽ bị khóa quyền đấu giá vĩnh viễn. Các đơn mua hàng khác vẫn được giữ nguyên.':'Quy định mới chưa áp dụng cho lượt thắng này. Tài khoản vẫn được đấu giá.';
+   if(!await ask('Xác nhận khách chưa thanh toán?',i.title+' · Khách #'+i.leader+'\nGiá thắng '+cash(i.price)+' · Hạn '+date(i.deadline)+'\n\n'+warning,
+       i.banApplies?'Xác nhận và khóa quyền đấu giá':'Xác nhận quá hạn','danger',
+       '<label class="attest"><input type="checkbox" required> Tôi đã đối chiếu đơn Sapo và tài khoản nhận tiền, xác nhận khách chưa thanh toán.</label>'))return;
+   params.checkedPayment=true
+  }else if(op==='relist'){
+   if(!i.canRelist)throw Error('changed');
+   if(!await ask('Đăng lại sản phẩm?',i.title+'\n\nTạo bản nháp mới với ảnh, mô tả, loại sản phẩm và giá khởi điểm '+cash(i.opening)+'. Bạn chọn lại giờ chốt trước khi mở phiên. Lượt trả giá và người thắng cũ vẫn thuộc phiên gốc.','Tạo bản nháp'))return
+  }else if(op!=='recheckWinner'||!i.waitReconciliation)throw Error('changed');
+  let result;
+  try{result=await change(op,params)}
+  catch(e){
+   if(['changed','review','pending'].includes(e.message))await details(id);
+   throw e
+  }
+  if(op==='relist'){
+   await details(result.id);
+   if(current.item.phase==='draft')editor(current.item);
+   tell('Đã tạo bản nháp đăng lại. Hãy chọn giờ kết thúc rồi lưu nháp.');
+   return
+  }
+  await details(id);
+  $('#sale-outcome')?.scrollIntoView({block:'nearest'});
+  tell(op==='confirmUnpaid'?'Đã xác nhận chưa thanh toán. Bạn có thể đăng lại sản phẩm.':'Đã kiểm tra trạng thái thanh toán.')
+ }
  async function move(op,id){
   const i=current.item;
   if(!Object.hasOwn(opLabel,op)||op==='publish')throw Error('invalid');
   if(id!==i.id)throw Error('changed');
   const text={
    preview:'Ảnh, mô tả và giá dự kiến sẽ hiển thị cho khách. Chưa nhận giá.',
-   hide:'Thẻ sẽ được ẩn khỏi trang khách và chuyển về bản nháp để bạn chỉnh sửa.',
+   hide:'Sản phẩm sẽ được ẩn khỏi trang khách và chuyển về bản nháp để bạn chỉnh sửa.',
    archive:'Bản nháp sẽ chuyển vào Lưu trữ. Bạn có thể khôi phục bằng bộ lọc trạng thái.',
-   restore:'Đưa thẻ về danh sách bản nháp riêng tư.',
+   restore:'Đưa sản phẩm về danh sách bản nháp riêng tư.',
    publishNow:`Đây là phiên bán thật, công khai ngay khi bạn xác nhận.\nKhởi điểm ${cash(i.opening)}. Bước giá đầu tiên ${cash(i.step)}.\nGiữ nguyên giờ chốt ${date(i.stop)} (giờ Việt Nam). Người thắng có 12 giờ để thanh toán. Sau khi mở, thông tin phiên được khóa.`,
    publishSale:`Mở lúc ${date(i.start)}, chốt lúc ${date(i.stop)} (giờ Việt Nam).\nKhởi điểm ${cash(i.opening)}. Bước giá tự điều chỉnh, ban đầu ${cash(i.step)}.\nĐây là phiên bán thật. Sau khi lên lịch, thông tin được khóa. Người thắng có 12 giờ để thanh toán.`,
    collected:`Khách #${i.leader} · Đơn Sapo ${order(i)} · ${cash(i.price)}.\nChỉ xác nhận sau khi đã kiểm tra người nhận và giao đúng món hàng. Thao tác này kết thúc giữ hàng tại cửa hàng.`,
@@ -564,6 +619,7 @@ export async function mount(host,ticket){
  async function doAction(action,id){
   if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;
   switch(action){
+   case 'confirmUnpaid':case 'recheckWinner':case 'relist':return processOverdue(action,id);
    case 'phoneIssue':return issuePhone(id);
    case 'checkPhotos':return checkPhotos();
    case 'add':return editor();
@@ -584,7 +640,7 @@ export async function mount(host,ticket){
    case 'zoom':$('.mainphoto').src=photos[+id].src;return;
    case 'customer':{
     const c=await api('customer',{customer:id},true);
-    return ask('Khách #'+id,[c.last_name+' '+c.first_name,c.verifiedPhone?'SĐT đấu giá đã xác thực · '+c.verifiedPhone:(c.phone||'Chưa có số điện thoại'),c.emailSource==='auction'?'Email đấu giá · '+c.email:(c.email||'Chưa có email')].join('\n'),'Đóng')
+    return ask('Khách #'+id,[c.last_name+' '+c.first_name,c.verifiedPhone?'SĐT đấu giá đã xác thực · '+c.verifiedPhone:c.phone?(c.phoneSource==='auction'?'SĐT đấu giá':'SĐT Sapo')+' · '+c.phone+' (chưa xác minh)': 'Chưa có số điện thoại',c.emailSource==='auction'?'Email đấu giá · '+c.email:(c.email||'Chưa có email')].join('\n'),'Đóng')
    }
    case 'approved':case 'sent':case 'rejected':return withdraw(action,id);
    default:return move(action,id)

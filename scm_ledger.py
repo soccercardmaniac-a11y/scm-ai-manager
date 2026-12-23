@@ -8,7 +8,8 @@ from scm_public import PILOT,PRIVATE,WALLET,VARIANT,verified
 import scm_topup
 import scm_exercise
 import scm_proxy
-import scm_auctions,scm_winpay,scm_phone,scm_signup,scm_sms,scm_contact
+import scm_categories,scm_nonpayment
+import scm_auctions,scm_winpay,scm_phone,scm_signup,scm_contact
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS scma_member(cid TEXT PRIMARY KEY,created BIGINT NOT NULL,free BIGINT DEFAULT 0 NOT NULL CHECK(free>=0),held BIGINT DEFAULT 0 NOT NULL CHECK(held>=0),wait BIGINT DEFAULT 0 NOT NULL CHECK(wait>=0));
 CREATE TABLE IF NOT EXISTS scma_lot(id TEXT PRIMARY KEY,title TEXT NOT NULL,image TEXT NOT NULL,start BIGINT NOT NULL,stop BIGINT NOT NULL,opening BIGINT NOT NULL CHECK(opening>=1000000),step BIGINT NOT NULL CHECK(step>0),status TEXT NOT NULL,leader TEXT,price BIGINT NOT NULL,bids BIGINT NOT NULL DEFAULT 0,due BIGINT,paid INTEGER NOT NULL DEFAULT 0,variant TEXT,sku TEXT);
@@ -103,7 +104,8 @@ class Ledger:
             if self.desk:
                 from scm_desk import DB_SCHEMA
                 for cmd in DB_SCHEMA:tx.do(cmd)
-                for schema in (scm_auctions.SCHEMA,scm_winpay.SCHEMA,scm_phone.SCHEMA,scm_signup.SCHEMA,scm_contact.SCHEMA):
+                for schema in (scm_auctions.SCHEMA,scm_winpay.SCHEMA,scm_phone.SCHEMA,scm_signup.SCHEMA,scm_contact.SCHEMA,
+                               scm_categories.SCHEMA,scm_nonpayment.SCHEMA):
                     for cmd in schema.split(';'):
                         if cmd.strip():tx.do(cmd)
     @contextmanager
@@ -486,6 +488,7 @@ class Ledger:
                 if getattr(self,'bid_mode',False):
                     out['saleMode']=True
                     out['paymentHours']=scm_auctions.PAYMENT_HOURS
+                    if cid:out['auctionBanned']=scm_nonpayment.blocked(tx,cid)
                     if cid:out['phone']=scm_phone.status(tx,cid,t)
                     out.pop('pilot',None)
                     if out.get('wallet'):
@@ -590,8 +593,10 @@ class Engine:
                              audit='balanced',member_storage='available')
             self.info.update(bid_mode=candidate.bid_mode,winner_cart='active' if candidate.bid_mode else 'offline')
             if candidate.bid_mode:
+                policy=scm_phone.mode()
                 self.info.update(mode='no_deposit',new_deposits=False,payment_hours=scm_auctions.PAYMENT_HOURS,
-                                 phone_verification='eotp' if scm_sms.ready() else 'owner_code',phone_required_for_bids=True,email_required_for_bids=True)
+                                 phone_verification={'contact':'contact_only','sms':'eotp','manual':'owner_code'}[policy],
+                                 phone_verification_required=policy!='contact',phone_required_for_bids=True,email_required_for_bids=True)
                 with candidate.tx() as tx:
                     self.info['legacy_holds']=tx.one("SELECT count(*) n FROM scma_hold WHERE status='held'")['n']
                     self.info['legacy_open_sales']=tx.one("SELECT count(*) n FROM scma_lot WHERE status='open' AND id NOT IN (SELECT lot FROM scma_exercise) AND id NOT IN (?,?)",PILOT,PRIVATE)['n']
@@ -627,15 +632,15 @@ class Engine:
                 if op=='winCheckout':return scm_winpay.prepare(self,cid,data)
                 # Require both for every offer, including private ceiling
                 # increases from old clients. No HTTP inside the bid lock.
+                contact,sapo_mask=scm_contact.required(self,cid)
                 with self.db.tx() as tx:
-                    scm_phone.required(tx,cid)
-                contact=scm_contact.required(self,cid)
-                with self.db.tx() as tx:
-                    scm_phone.required(tx,cid)
+                    scm_phone.required(tx,cid,sapo_mask)
                     t=self.db.now()
                     self.db.advance(tx,t)
-                    scm_auctions.place(tx,cid,data,t)
-                return dict(self.db.snapshot(cid),email=contact)
+                    scm_auctions.place(tx,cid,data,t,require_terms=True)
+                result=dict(self.db.snapshot(cid),email=contact)
+                scm_contact.with_sapo_phone(result['phone'],sapo_mask)
+                return result
         if op=='directQR':
             from scm_checkout import transaction
             return transaction(self,cid,data.get('code'),data.get('province'),refresh_only=data.get('refreshOnly',False))

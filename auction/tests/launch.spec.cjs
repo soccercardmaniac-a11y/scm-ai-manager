@@ -24,7 +24,7 @@ async function detail(t,props={},live=true){
   if(u.host==='shop.test'&&u.pathname==='/desk.js')return r.fulfill({contentType:'application/javascript',body:desk});
   if(u.pathname!=='/scm/auction/desk'){errors.push(u.pathname);return r.abort()}
   const d=req.postDataJSON(),ok=json=>r.fulfill({headers,json});
-  if(d.op==='overview')return ok({live,phones:item.phones,saleMode:true,minimum:1,maximum:1e10,items:[item],review:[],withdrawals:[],now});
+  if(d.op==='overview')return ok({live,phoneMode:item.phoneMode,phones:item.phones,saleMode:true,minimum:1,maximum:1e10,items:[item],review:[],withdrawals:[],now});
   if(d.op==='detail')return ok({item,history:[],bids:[],holds:[],orders:[],now});
   if(d.op==='photo')return ok({image:'/9j/2Q=='});
   writes.push(d);
@@ -32,6 +32,12 @@ async function detail(t,props={},live=true){
    item.phones[0].stage='sent';
    return ok({code:'032105',phone:'0900000111',expires:now+300})
   }
+  if(d.op==='confirmUnpaid')Object.assign(item,{canConfirmUnpaid:false,unpaidConfirmedAt:now,auctionBanned:d.banApplies,canRelist:true});
+  if(d.op==='relist'){
+   Object.assign(item,{id:'SCM-A11111111111',relistedFrom:id,status:'draft',phase:'draft',start:null,stop:null,rev:1,sale:false,leader:null,canRelist:false,unpaidConfirmedAt:null,participants:0,bids:0});
+   return ok({id:item.id,saved:true})
+  }
+  if(d.op==='save')Object.assign(item,{categoryMode:d.category,category:d.category,stop:d.stop});
   if(d.op==='finishSale'){
    if(item.bump){
     Object.assign(item,{bids:2,price:2000,participants:2});
@@ -148,4 +154,49 @@ test('phone queue masks phone until deliberate issuance, drops plaintext on clos
  assert.equal(await page.getByText('032105').count(),0);
  assert.equal(await button('Cấp mã').count(),0);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+});
+
+const past={status:'expired',phase:'listed',sale:true,stop:now-44000,start:now-45000,leader:'22',deadline:now-800,price:75000,
+ bids:4,participants:2,categoryMode:'pack',category:'pack',phones:[],phoneMode:'contact'};
+test('owner reviews expired win before permanent bid lock and can create just an editable new draft',async t=>{
+ const {page,button,writes}=await detail(t,{...past,canConfirmUnpaid:true,unpaidEvidence:'no_checkout',banApplies:true});
+ assert.equal(await button('Đăng lại').count(),0);
+ await button('Xác nhận chưa thanh toán').click();
+ assert.match(await page.locator('dialog').innerText(),/vĩnh viễn/);
+ await button('Xác nhận và khóa quyền đấu giá').click();
+ assert.equal(writes.length,0);
+ await button('Quay lại').click();
+ await button('Xác nhận chưa thanh toán').click();
+ await page.getByRole('checkbox').check();
+ await button('Xác nhận và khóa quyền đấu giá').click();
+ await button('Đăng lại').click();
+ assert.equal(writes.length,1);
+ assert.equal(writes[0].customer,past.leader);
+ assert.equal(writes[0].banApplies,true);
+ assert.equal(writes[0].checkedPayment,true);
+ assert.equal(writes[0].deadline,past.deadline);
+ await button('Tạo bản nháp').click();
+ await page.locator('#editor').waitFor();
+ assert.equal(await page.locator('[name=category]').inputValue(),'pack');
+ assert.equal(await page.locator('[name=start]').inputValue(),'');
+ assert.equal(await page.locator('[name=stop]').inputValue(),'');
+ await page.locator('[name=category]').selectOption('single');
+ await page.locator('[name=stop]').fill('2026-12-23T22:00');
+ await button('Lưu nháp').click();
+ await button('Chỉnh sửa').waitFor();
+ assert.equal(writes[2].category,'single');
+ assert.deepEqual(writes.map(r=>r.op),['confirmUnpaid','relist','save']);
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ await button('Danh sách phiên').click();
+ await button('Thanh toán').waitFor();
+ assert.equal(await button('Xác thực SĐT').count(),0)
+});
+test('outstanding bank review never offers confirmation or relist',async t=>{
+ const {button,writes,page}=await detail(t,{...past,waitReconciliation:true,checkoutStatus:'review'});
+ assert.equal(await button('Xác nhận chưa thanh toán').count(),0);
+ assert.equal(await button('Đăng lại').count(),0);
+ await button('Kiểm tra lại thanh toán').click();
+ await page.getByText('Đã kiểm tra trạng thái thanh toán.',{exact:true}).waitFor();
+ assert.equal(writes[0].op,'recheckWinner');
+ assert.equal(writes[0].price,past.price)
 });

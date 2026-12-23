@@ -1,13 +1,14 @@
 """Bidder contact per signed Sapo ID, independent of the sign-in method.
 
-Only an account with a missing/invalid Sapo address needs a local contact.
-This is a contact address, never proof of mailbox control or a login credential.
+Only an account with missing/invalid Sapo details needs a local contact.
+Local contact fields are never proof of ownership or login credentials.
 """
 from collections import OrderedDict
 import re
 from threading import Lock, Event
 
 import httpx
+import scm_phone
 
 from scm_evidence import canonical_id
 from scm_identity import require
@@ -75,7 +76,7 @@ def _remote(engine, cid):
         path = 'customers/' + cid + '.json'
         with engine.provider.client() as client:
             try:
-                obj = engine.provider.read(client, path, fields='id,email')['customer']
+                obj = engine.provider.read(client, path, fields='id,email,phone')['customer']
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code not in (400, 422):
                     raise
@@ -83,6 +84,9 @@ def _remote(engine, cid):
         if canonical_id(obj.get('id')) == cid:
             email = normalized(obj.get('email'))
             result = _state('sapo', email) if email else _state('missing')
+            number = scm_phone.valid(obj.get('phone'))
+            if number:
+                result['phone_mask'] = scm_phone.masked(number)
     except Exception:
         # An unsuccessful customer lookup must never become an assertion
         # that a Sapo profile has no address. Never log provider bodies.
@@ -104,15 +108,44 @@ def _stored(tx, cid):
     return normalized(row['email']) if row else None
 
 
-def status(engine, cid):
+def profile(engine, cid):
     require(canonical_id(cid) == cid and cid, 'session', 401)
     result = _remote(engine, cid)
+    sapo_mask = result.pop('phone_mask', '')
     if result['source'] == 'missing':
         with engine.db.tx() as tx:
             fallback = _stored(tx, cid)
         if fallback:
-            return _state('auction', fallback)
-    return result
+            result = _state('auction', fallback)
+    return result, sapo_mask
+
+
+def status(engine, cid):
+    return profile(engine, cid)[0]
+
+
+def with_sapo_phone(phone, sapo_mask):
+    if sapo_mask and phone.get('mode') == 'contact' and not phone['verified']:
+        phone.update(present=True, masked=sapo_mask, source='sapo')
+    return phone
+
+
+def save_phone(engine, cid, value):
+    require(scm_phone.mode() == 'contact', 'changed')
+    number = scm_phone.normalize(value)
+    email, sapo_mask = profile(engine, cid)
+    require(email['source'] != 'unavailable', 'email_unavailable', 503)
+    with engine.db.tx() as tx:
+        now = engine.db.now()
+        phone = with_sapo_phone(scm_phone.status(tx, cid, now), sapo_mask)
+        if not phone['present']:
+            # A contact is never evidence of phone ownership. Only the OTP
+            # flow may write scma_phone or reserve a number for an account.
+            tx.do('INSERT OR IGNORE INTO scma_bid_phone(cid,phone,created) VALUES (?,?,?)',
+                  cid, number, now)
+            phone = scm_phone.status(tx, cid, now)
+            require(phone['present'], 'changed')
+    return dict(verified=True, now=now, phone=phone, email=email)
 
 
 def save(engine, cid, value):
@@ -132,10 +165,10 @@ def save(engine, cid, value):
 
 
 def required(engine, cid):
-    result = status(engine, cid)
+    result, sapo_mask = profile(engine, cid)
     require(result['source'] != 'unavailable', 'email_unavailable', 503)
     require(result['present'], 'email_required', 403)
-    return result
+    return result, sapo_mask
 
 
 def owner_contact(tx, cid, result):
@@ -152,5 +185,8 @@ def owner_contact(tx, cid, result):
         if original and original != row['phone']:
             result['sapoPhone'] = original
         result.update(verifiedPhone=row['phone'], phone=row['phone'], phoneSource='verified')
+    elif scm_phone.valid(original):
+        result['phoneSource'] = 'sapo'
     else:
-        result['phoneSource'] = 'sapo' if original else 'missing'
+        fallback = scm_phone.contact(tx, cid)
+        result.update(phone=fallback or original or '', phoneSource='auction' if fallback else 'missing')

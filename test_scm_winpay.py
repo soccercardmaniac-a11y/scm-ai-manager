@@ -59,7 +59,7 @@ class Payment(TestCase):
         for n,(cid,price) in enumerate([('222',300000),('333',100000)]):
             with self.db.tx() as tx:
                 tx.do('INSERT INTO scma_phone VALUES(?,?,?)',cid,'0900000'+cid,self.t)
-            self.call(cid,dict(op='offer',price=price,version=n,key=str(uuid.uuid4()),lot=lot))
+            self.call(cid,dict(op='offer',terms='responsibility-v1',price=price,version=n,key=str(uuid.uuid4()),lot=lot))
         self.t=seller.T+600
         self.db.tick()
 

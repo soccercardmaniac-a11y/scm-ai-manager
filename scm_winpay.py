@@ -9,6 +9,7 @@ import re
 import secrets
 import threading
 import time
+import scm_nonpayment
 
 from scm_bank import bank_id, norm, GATEWAY
 from scm_auctions import payment_hours
@@ -134,6 +135,7 @@ def prepare(engine,cid,data):
             db.advance(tx,t)
             sale=tx.one("SELECT * FROM scma_sale WHERE lot=? AND leader=? AND status='won'",lot,cid)
             require(sale and t<sale['deadline'],'closed')
+            scm_nonpayment.check_source(tx,lot)
             q=_row(tx,lot)
             if q:
                 require(q['cid']==cid,'session')
@@ -278,26 +280,75 @@ def record(db,lot,oid,o,rows):
             tx.do("UPDATE scma_winpay SET state='review' WHERE lot=?",lot)
 
 
-def _find(api,c,q,db):
+def _find(api,c,q,db,*,strict=False):
     if q['oid']:return {q['oid']}
     with db.tx() as tx:skip={r['oid'] for r in tx.rows('SELECT oid FROM scma_void_order WHERE lot=?',q['lot'])}
-    found=set()
+    found,seen=set(),set()
     for page in range(1,6):
-        rows=api._find_orders(c,100,page,'id,line_items,created_on')
-        if page==1 and (not rows or not any(o.get('line_items') for o in rows)):
+        if strict:
+            # Never declare nonpayment from a fallback projection that may
+            # have omitted closed orders, an incomplete page or a bad read.
+            rows=api.read(c,'orders.json',status='any',limit=100,page=page)['orders']
+            require(type(rows) is list and len(rows)<=100 and all(type(o) is dict for o in rows),'review')
+        else:
+            rows=api._find_orders(c,100,page,'id,line_items,created_on')
+        if not strict and page==1 and (not rows or not any(o.get('line_items') for o in rows)):
             # Sapo may accept the field projection but omit line items.
             rows=api.read(c,'orders.json',limit=100,page=page)['orders']
             require(isinstance(rows,list),'pending')
         for o in rows:
             oid=canonical_id(o.get('id'))
+            if strict:
+                require(oid and oid not in seen,'review')
+                seen.add(oid)
             if not oid or oid in skip:continue
-            if not o.get('line_items') and (instant(o.get('created_on'))>=q['started'] or not o.get('created_on')):
+            if not o.get('line_items') and (strict or instant(o.get('created_on'))>=q['started'] or not o.get('created_on')):
                 o=api.read(c,'orders/'+oid+'.json')['order']
+            if strict:
+                require(canonical_id(o.get('id'))==oid and type(o.get('line_items')) is list and o['line_items']
+                        and all(isinstance(i,dict) and (i.get('sku') or canonical_id(i.get('variant_id')))
+                                for i in o['line_items']),'review')
             if any(isinstance(i,dict) and (i.get('sku')==q['sku'] or canonical_id(i.get('variant_id'))==q['variant'])
                    for i in o.get('line_items') or []):found.add(oid)
         if len(rows)<100:break
         if all(0<instant(o.get('created_on'))<q['started'] for o in rows):break
+    else:
+        require(not strict,'review')
     return found
+
+
+def verify_closed(engine,lot):
+    """Reconcile again before a penalty, relist or resale. No stock writes."""
+    api,db=engine.provider,engine.db
+    with _lock(lot):
+        with db.tx() as tx:
+            q=_row(tx,lot)
+            require(q and q['status']=='expired' and q['deadline']<=db.now() and q['state']=='hidden'
+                    and q['leader']==q['cid'] and not q['cleanup'] and not q['oid']
+                    and q['pid'] and q['variant'],'review')
+            voids=tx.rows('SELECT oid FROM scma_void_order WHERE lot=?',lot)
+        with api.client() as c:
+            require(_item(api,c,q)==(False,0),'review')
+            found=_find(api,c,q,db,strict=True)
+            for old in voids:
+                oid=old['oid']
+                order=api.read(c,'orders/'+oid+'.json')['order']
+                rows=api.read(c,'orders/'+oid+'/transactions.json')['transactions']
+                try:
+                    require(not order.get('refunds') and
+                            evidence(q,oid,order,rows,db.now())['state']=='void','review')
+                except (Stop,TypeError,KeyError,ValueError,StopIteration,AttributeError):
+                    with db.tx() as tx:
+                        tx.do("UPDATE scma_winpay SET state='review' WHERE lot=? AND state='hidden'",lot)
+                    raise Stop('review')
+            if len(found)==1:
+                oid=next(iter(found))
+                record(db,lot,oid,api.read(c,'orders/'+oid+'.json')['order'],
+                       api.read(c,'orders/'+oid+'/transactions.json')['transactions'])
+            elif found:
+                with db.tx() as tx:
+                    tx.do("UPDATE scma_winpay SET state='review' WHERE lot=? AND state='hidden'",lot)
+            require(not found,'review')
 
 
 def check(engine,lot):

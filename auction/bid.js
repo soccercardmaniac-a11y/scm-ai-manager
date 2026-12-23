@@ -7,11 +7,15 @@ const api='https://scm-ai-manager.onrender.com/scm/auction/v1';
 const vnd=n=>Number(n).toLocaleString('vi-VN')+'₫';
 const when=t=>new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'medium'});
 
+const bannedText='Quyền đấu giá của tài khoản đã bị khóa vĩnh viễn do không thanh toán đúng hạn. Liên hệ SCM nếu cần đối soát.';
 const msg={
+ auction_banned:bannedText,
+ terms:'Điều kiện tham gia đã cập nhật. Hãy tải lại trang trước khi đặt giá.',
+ review:'SCM đang đối soát phiên này. Vui lòng thử lại sau.',
  email_required:'Bổ sung email liên hệ trước khi đặt giá.',
  email_invalid:'Nhập địa chỉ email hợp lệ, ví dụ ban@example.com.',
  email_unavailable:'SCM chưa kiểm tra được email của bạn. Vui lòng thử lại.',
- phone_required:'Hãy xác minh số điện thoại trước khi đặt giá.',
+ phone_required:'Hãy bổ sung số điện thoại trước khi đặt giá.',
  sms_unavailable:'Chưa kết nối được dịch vụ xác minh SMS. Hãy thử lại sau.',
  phone_invalid:'Nhập số di động Việt Nam bắt đầu bằng 0 hoặc +84.',
  phone_expired:'Yêu cầu đã hết hạn. Hãy gửi yêu cầu xác minh mới.',
@@ -112,7 +116,7 @@ function galleryFor(item){
  gallery.append(enlarge);
  if(pics.length>1){
   const thumbs=make('div',undefined,'sl-thumbs');
-  pics.forEach((src,k)=>{const b=button('',()=>zoom(k),'sl-thumb'),img=make('img');img.src=src;img.alt='Ảnh '+(k+1);b.append(img);thumbs.append(b)});
+  pics.forEach((src,k)=>{const b=button('',()=>zoom(k),'sl-thumb'),img=make('img');img.loading='lazy';img.src=src;img.alt='Ảnh '+(k+1);b.append(img);thumbs.append(b)});
   gallery.append(thumbs)
  }
  return gallery
@@ -138,7 +142,7 @@ async function management(){
 
    return
   }
-  const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/desk.js?v=9');
+  const mod=await import('https://scm-ai-manager.onrender.com/scm/auction/desk.js?v=10');
   const host=make('div');
   root.querySelector('.sl-wrap').replaceChildren(host);
   offset=data.now*1000-Date.now();
@@ -169,16 +173,18 @@ const verifyPath='/dau-gia?xac-minh=1';
 const verifyVisit=new URLSearchParams(location.search).get('xac-minh')==='1';
 const loginPath='/account/login?returnUrl='+(verifyVisit?encodeURIComponent(verifyPath):'/dau-gia');
 const login=label=>link(label,loginPath);
-const needsPhone=()=>phoneBlocked||state?.phone?.verified!==true;
+const contactOnly=()=>state?.phone?.mode==='contact';
+const phoneOK=()=>state?.phone?.verified===true||contactOnly()&&state.phone.present===true;
+const needsPhone=()=>phoneBlocked||!phoneOK();
 const needsEmail=()=>state?.email?.present!==true;
 const needsProfile=()=>needsPhone()||needsEmail();
 const sale=i=>i.sale===true&&!i.practice;
-const active=i=>sale(i)&&i.status==='open'&&i.end>clock();
-const payable=i=>sale(i)&&i.winner&&i.status==='won'&&i.deadline>clock();
+const active=i=>sale(i)&&!i.paused&&i.status==='open'&&i.end>clock();
+const payable=i=>sale(i)&&!i.paused&&i.winner&&i.status==='won'&&i.deadline>clock();
 const owned=i=>sale(i)&&i.winner;
 const watch=i=>sale(i)&&(i.myMax||i.winner);
 const opened=i=>active(i)&&i.proxy&&i.deposit===0&&!i.readOnly&&i.next>=1&&i.next<=cap;
-const allowed=i=>logged&&state?.verified&&state.live&&!state.manager&&!needsProfile()&&opened(i);
+const allowed=i=>logged&&state?.verified&&state.live&&!state.manager&&!state.auctionBanned&&!needsProfile()&&opened(i);
 const timeValue=n=>String(n).padStart(2,'0');
 function timeLeft(t){
  const s=Math.max(0,t-clock()),d=Math.floor(s/86400);
@@ -222,10 +228,11 @@ function phoneStage(){
  if(!logged||!state||state.manager)return '';
  const pending=state.phone?.pending;
  // A short-lived code already issued to this member takes priority.
- if(needsPhone()&&pending?.stage==='sent'&&pending.expires>clock())return 'sent';
+ if(!contactOnly()&&needsPhone()&&pending?.stage==='sent'&&pending.expires>clock())return 'sent';
  if(needsEmail())return state.email?.source==='missing'?'email':'unavailable';
  if(!state.phone)return 'unavailable';
- if(!needsPhone())return 'verified';
+ if(!needsPhone())return 'complete';
+ if(contactOnly())return 'contact';
  if(!pending)return 'request';
  if(!Number.isFinite(pending.expires)||pending.expires<=clock())return 'expired';
  return pending.stage==='sent'?'sent':'queued'
@@ -249,7 +256,7 @@ function phonePanel(){
  panel.replaceChildren();
  panel.hidden=true;
  if(state.manager){
-  if(verifyVisit){
+  if(verifyVisit&&state.phoneMode!=='contact'){
    panel.hidden=false;
    panel.append(make('h2','Xác minh số điện thoại của khách'),link('Xem yêu cầu xác minh',deskPath+'&muc=xac-minh'))
   }
@@ -257,22 +264,27 @@ function phonePanel(){
  }
  if(!logged){
   if(!verifyVisit)return;
-  panel.hidden=false;panel.append(make('h2','Thông tin liên hệ đấu giá'),p('Bạn cần có email và xác minh số điện thoại trước khi đặt giá.'),login('Đăng nhập để xác minh'));return
+  panel.hidden=false;panel.append(make('h2','Thông tin liên hệ đấu giá'),p('Cần có email và số điện thoại trước khi đặt giá.'),login('Đăng nhập để cập nhật'));return
  }
+ if(state.auctionBanned){panel.classList.remove('sl-verified');panel.hidden=false;panel.append(p(bannedText));return}
  if(!stage)return;
- panel.hidden=false;panel.classList.toggle('sl-verified',stage==='verified');
+ panel.hidden=false;panel.classList.toggle('sl-verified',stage==='complete');
  const copy=make('div'),mask=maskedPhone();
  if(stage==='unavailable'){
   copy.append(make('h2','Kiểm tra thông tin liên hệ'),p(needsEmail()?msg.email_unavailable:msg.service));
   panel.append(copy,button('Kiểm tra lại',()=>reload(true)));return
  }
  if(stage==='email'){
-  copy.append(make('h2','Bổ sung email liên hệ'),p(needsPhone()?'Bạn cần thêm email và xác minh số điện thoại trước khi đặt giá.':'Số điện thoại '+mask+' đã xác minh. Thêm email để đặt giá.'));
+  copy.append(make('h2','Bổ sung email liên hệ'),p(needsPhone()?'Cập nhật email và số điện thoại trước khi đặt giá.':'Đã có số điện thoại '+mask+'. Thêm email để đặt giá.'));
   panel.append(copy,button('Thêm email',()=>openPhone()));return
  }
- if(stage==='verified'){
-  copy.append(make('h2','Đã đủ thông tin để đặt giá'),p(emailLabel()+' · Số điện thoại '+mask+' đã xác minh.'));
+ if(stage==='complete'){
+  copy.append(make('h2','Đã đủ thông tin liên hệ'),p(emailLabel()+' · Số điện thoại '+mask+(state.phone.verified?' đã xác minh.':'')));
   panel.append(copy);return
+ }
+ if(stage==='contact'){
+  copy.append(make('h2','Bổ sung số điện thoại'),p(emailLabel()+'. Thêm số di động để SCM liên hệ khi bạn thắng.'));
+  panel.append(copy,button('Thêm số điện thoại',()=>openPhone()));return
  }
  const sms=state.phone?.mode==='sms';
  const title=stage==='sent'?'Nhập mã xác minh '+mask:stage==='queued'?'Đang chờ mã xác minh '+mask:'Xác minh số điện thoại';
@@ -284,7 +296,7 @@ function phonePanel(){
 }
 function syncPhone(){
  if(!phoneScreen||!modal.open||busy)return;
- if(phoneStage()==='verified'||(phonePolling()&&phoneSignature!==phoneKey()))openPhone()
+ if(phoneStage()==='complete'||(phonePolling()&&phoneSignature!==phoneKey()))openPhone()
 }
 function emailForm(){
  const form=make('form',undefined,'sl-phone-form'),input=make('input');
@@ -305,7 +317,7 @@ function emailForm(){
   }
   profileAction('emailSave',{email})
  };
- show('Bổ sung email',p(needsPhone()?'Thêm email, sau đó xác minh số điện thoại để đặt giá.':'Bạn đã xác minh số điện thoại. Thêm email để hoàn tất thông tin đấu giá.'),form);
+ show('Bổ sung email',p(needsPhone()?'Sau khi lưu email, bạn cần hoàn tất thông tin số điện thoại.':'Thêm email để hoàn tất thông tin đấu giá.'),form);
  input.focus({preventScroll:true})
 }
 function openPhone(edit=false){
@@ -324,8 +336,8 @@ function openPhone(edit=false){
  if(phoneScreen==='unavailable'){
   show('Kiểm tra thông tin liên hệ',p(needsEmail()?msg.email_unavailable:msg.service),button('Kiểm tra lại',()=>{modal.close();reload(true)}));return
  }
- if(phoneScreen==='verified'){
-  show('Thông tin đấu giá',p(emailLabel()),p('Số điện thoại '+mask+' đã xác minh. Bạn có thể đặt giá ngay. Nếu cần thay đổi thông tin, hãy liên hệ SCM.'),button('Quay lại đấu giá',()=>modal.close()));return
+ if(phoneScreen==='complete'){
+  show('Thông tin đấu giá',p(emailLabel()),p('Số điện thoại '+mask+(state.phone.verified?' đã xác minh.':'.')+' Bạn đã đủ thông tin liên hệ. Nếu cần thay đổi, hãy liên hệ SCM.'),button('Quay lại đấu giá',()=>modal.close()));return
  }
  if(phoneScreen==='queued'){
   show('Đang chờ mã xác minh',make('h3','Số nhận mã '+mask),
@@ -337,7 +349,7 @@ function openPhone(edit=false){
  if(phoneScreen==='expired'){
   show('Yêu cầu đã hết hạn',p('Mã cũ không còn hiệu lực. Bạn có thể gửi yêu cầu mới.'),button('Yêu cầu mã mới',()=>openPhone(true)));return
  }
- const sent=phoneScreen==='sent',form=make('form',undefined,'sl-phone-form');
+ const sent=phoneScreen==='sent',saveOnly=phoneScreen==='contact',form=make('form',undefined,'sl-phone-form');
  const input=make('input'),label=make('label',sent?'Mã xác minh 6 chữ số':'Số điện thoại di động');
  input.id=sent?'sl-code':'sl-number';label.htmlFor=input.id;
  input.type=sent?'text':'tel';input.inputMode=sent?'numeric':'tel';
@@ -346,9 +358,9 @@ function openPhone(edit=false){
  input.setAttribute('aria-describedby','sl-phone-help sl-error');
  input.addEventListener('input',()=>{pick('error').textContent=''});
  const help=sent?p('Chỉ nhập mã tại đây. Không chia sẻ mã với bất kỳ ai.'):
-  make('p','Khi gửi yêu cầu, bạn đồng ý cho SCM sử dụng số điện thoại này để xác minh tài khoản đấu giá.','sl-consent');
+  make('p',saveOnly?'Vui lòng kiểm tra kỹ số điện thoại trước khi lưu.':'Khi gửi yêu cầu, bạn đồng ý cho SCM sử dụng số điện thoại này để xác minh tài khoản đấu giá.','sl-consent');
  help.id='sl-phone-help';
- const send=make('button',sent?'Xác nhận mã':'Gửi yêu cầu xác minh','sl-btn');send.type='submit';
+ const send=make('button',sent?'Xác nhận mã':saveOnly?'Lưu số điện thoại':'Gửi yêu cầu xác minh','sl-btn');send.type='submit';
  form.append(label,input,help,send);
  form.onsubmit=e=>{
   e.preventDefault();
@@ -361,12 +373,14 @@ function openPhone(edit=false){
   }else{
    const phone=input.value.trim().replace(/[\s().-]/g,'');
    if(!/^(?:0|\+84)[35789]\d{8}$/.test(phone)){pick('error').textContent=msg.phone_invalid;focus(input);return}
-   profileAction('phoneRequest',{phone})
+   profileAction(saveOnly?'phoneSave':'phoneRequest',{phone})
   }
  };
  if(sent){
   show('Nhập mã xác minh',p((sms?'Nhập mã trong SMS gửi tới ':'Nhập mã SCM gửi qua SMS hoặc cuộc gọi tới ')+mask+'. Mã có hiệu lực 5 phút kể từ lúc cấp.'),
    countdown('Mã hết hạn sau',q.expires),form,change(),refresh())
+ }else if(saveOnly){
+  show('Bổ sung số điện thoại',p('SCM dùng số này để liên hệ về phiên đấu giá. Bạn có thể đặt giá ngay sau khi lưu.'),form)
  }else{
   const explanation=sms?'SCM chuyển số điện thoại cho eOTP để gửi mã xác minh gồm 6 chữ số qua SMS.':'Sau khi nhận yêu cầu, nhân viên SCM sẽ gửi mã gồm 6 chữ số qua SMS hoặc gọi điện cho bạn. Yêu cầu có hiệu lực trong 24 giờ.';
   show('Xác minh số điện thoại',p(explanation),form);
@@ -380,15 +394,15 @@ async function profileAction(op,data){
  busy=true;readSequence++;lastReload=Date.now();
  const controls=Array.from(modal.querySelectorAll('input,button'));
  controls.forEach(el=>el.disabled=true);
- pick('error').textContent=email?'Đang lưu email…':confirm?'Đang kiểm tra mã…':'Đang gửi yêu cầu…';
+ pick('error').textContent=email?'Đang lưu email…':confirm?'Đang kiểm tra mã…':op==='phoneSave'?'Đang lưu số điện thoại…':'Đang gửi yêu cầu…';
  try{
   const reply=await ask(op,data,true);
   if(!state||!Number.isFinite(reply.now)||(email?reply.email?.present!==true:!reply.phone))throw Error('service');
-  paint({...state,now:reply.now,...(email?{email:reply.email}:{phone:reply.phone})});
+  paint({...state,now:reply.now,email:reply.email||state.email,phone:reply.phone||state.phone});
   busy=false;
   if(modal.open){
    openPhone();
-   if(confirm&&phoneScreen==='verified')pick('dialog-title').textContent='Xác minh thành công'
+   if(confirm&&phoneScreen==='complete')pick('dialog-title').textContent='Xác minh thành công'
   }
  }catch(e){
   if(e.message==='session'){problem(e);return}
@@ -481,6 +495,7 @@ function actions(i,box){
   box.append(p(i.deposit?'Chỉ xem lại. Khoản cọc cũ được hoàn khi phiên kết thúc.':'Phiên thử chỉ để xem lại.'));return
  }
  if(!sale(i)){box.append(p('Xem trước sản phẩm. Phiên chưa nhận giá.'));return}
+ if(i.paused){box.append(p(msg.review));return}
  if(i.winner){winnerInfo(i,box);return}
  if(i.status==='upcoming'){box.append(p('Bắt đầu lúc '+when(i.start)));return}
  if(!active(i)){
@@ -491,39 +506,102 @@ function actions(i,box){
   box.append(make('div',i.leading?'Bạn đang dẫn đầu':'Bạn đã bị vượt giá','sl-state'+(i.leading?'':' sl-out')),pair('Mức tối đa của bạn',vnd(i.myMax)))
  }
  if(state.manager){box.append(p('Tài khoản cửa hàng chỉ xem và quản lý phiên.'));return}
+ if(state.auctionBanned){box.append(p('Đã khóa quyền đấu giá.'));return}
  if(!state.live||!opened(i)){box.append(p(i.next>cap?'Đã đạt mức giới hạn.':'Tạm dừng nhận giá.'));return}
  box.append(pair(i.leading?'Có thể nâng từ':'Đặt từ',vnd(i.next)));
  if(!logged){box.append(login('Đăng nhập để đặt giá'));return}
  if(needsProfile()){
   const stage=phoneStage();
-  box.append(button(stage==='email'?'Bổ sung email để đặt giá':stage==='unavailable'?'Kiểm tra thông tin':'Xác minh để đặt giá',()=>openPhone()));return
+  box.append(button(stage==='email'?'Bổ sung email để đặt giá':stage==='contact'?'Bổ sung số để đặt giá':stage==='unavailable'?'Kiểm tra thông tin':'Xác minh để đặt giá',()=>openPhone()));return
  }
  if(allowed(i))box.append(button(i.leading?'Nâng giá tối đa':'Đặt giá tối đa',()=>bid(i)))
+}
+// Auction catalogue. Keep inputs mounted during live price refreshes.
+const kinds={box:'Box',pack:'Pack',single:'Thẻ lẻ',supplies:'Supplies',other:'Khác'};
+const kindsOf=i=>Object.hasOwn(kinds,i.category)?i.category:'other';
+const amountOf=i=>i.price??i.opening??0;
+const fold=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replaceAll('đ','d');
+const tools=make('div',undefined,'sl-tools'),views=make('div',undefined,'sl-views'),line=make('div',undefined,'sl-result');
+const count=make('span'),clear=button('Xóa bộ lọc',resetSearch,'sl-link');
+let grid=new URLSearchParams(location.search).get('hien-thi')==='luoi',low=null,high=null;
+function refreshList(){if(state)render()}
+function menu(name,values){
+ const s=make('select');s.setAttribute('aria-label',name);
+ for(const [k,v] of Object.entries(values))s.add(new Option(v,k));
+ s.onchange=refreshList;return s
+}
+const order=menu('Sắp xếp',{default:'Sắp xếp mặc định',end:'Kết thúc sớm nhất',start:'Mới mở nhất',up:'Giá thấp đến cao',down:'Giá cao đến thấp',popular:'Nhiều lượt đặt nhất'});
+const kind=menu('Loại sản phẩm',{'':'Loại sản phẩm',...kinds});
+const query=make('input');query.type='search';query.placeholder='Tìm theo tên phiên';query.setAttribute('aria-label',query.placeholder);query.oninput=refreshList;
+const priceButton=button('Khoảng giá',()=>{
+ const form=make('form'),error=p('');
+ function field(name,value){
+  const label=make('label',name),input=make('input');
+  input.inputMode='numeric';input.placeholder='Không giới hạn';input.value=value===null?'':value.toLocaleString('vi-VN');
+  label.append(input);form.append(label);return input
+ }
+ const from=field('Từ (₫)',low),to=field('Đến (₫)',high);
+ const apply=make('button','Áp dụng','sl-btn');
+ form.append(error,apply,button('Bỏ khoảng giá',()=>setPrice(null,null),'sl-btn sl-alt'));
+ function setPrice(a,b){low=a;high=b;modal.close();refreshList()}
+ const read=input=>{
+  const s=input.value.trim();
+  return !s?null:/^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(s)?Number(s.replaceAll('.','')):NaN
+ };
+ form.onsubmit=e=>{
+  e.preventDefault();
+  const a=read(from),b=read(to);
+  if([a,b].some(x=>x!==null&&!Number.isSafeInteger(x)))error.textContent='Nhập số tiền bằng đồng, ví dụ 100.000.';
+  else if(a!==null&&b!==null&&a>b)error.textContent='Giá thấp nhất không được cao hơn giá cao nhất.';
+  else setPrice(a,b)
+ };
+ error.setAttribute('role','alert');error.className='sl-range-error';form.className='sl-range';
+ show('Khoảng giá',p('Lọc theo giá đang hiển thị, bao gồm cả hai mốc.'),form)
+},'sl-price-filter');
+for(const [mode,label,path] of [[false,'Danh sách','M3 5h18M3 12h18M3 19h18'],[true,'Lưới','M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z']]){
+ const b=button('',()=>{
+  grid=mode;refreshList();
+  const url=new URL(location.href);
+  if(grid)url.searchParams.set('hien-thi','luoi');else url.searchParams.delete('hien-thi');
+  try{window.history.replaceState(window.history.state,'',url)}catch{/* Layout still works in embedders. */}
+ },'sl-tab');
+ b.title=label;b.setAttribute('aria-label',label);
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),icon=document.createElementNS(svg.namespaceURI,'path');
+ icon.setAttribute('d',path);svg.setAttribute('viewBox','0 0 24 24');svg.append(icon);b.append(svg);views.append(b)
+}
+count.setAttribute('role','status');clear.hidden=true;
+tools.append(order,kind,priceButton,views);line.append(count,clear,query);notice.before(tools,line);
+function resetSearch(){
+ low=high=null;kind.value=query.value='';order.value='default';refreshList()
 }
 function lot(i){
  const article=make('article',undefined,'sl-panel sl-lot');
  article.dataset.lot=i.id;
  if(i.image||i.photos?.length)article.append(galleryFor(i));else article.classList.add('sl-no-pic');
  const info=make('div',undefined,'sl-details'),head=make('div',undefined,'sl-head sl-status');
- const status=i.practice?'Phiên thử • Không bán':!sale(i)?'Xem trước':active(i)?'Đang mở':i.status==='upcoming'?(i.start>clock()?'Sắp mở':'Đang cập nhật'):i.status==='empty'?'Không có lượt đặt':i.status==='open'?'Đang chốt':'Đã kết thúc';
+ const status=i.paused?'Tạm dừng':i.practice?'Phiên thử • Không bán':!sale(i)?'Xem trước':active(i)?'Đang mở':i.status==='upcoming'?(i.start>clock()?'Sắp mở':'Đang cập nhật'):i.status==='empty'?'Không có lượt đặt':i.status==='open'?'Đang chốt':'Đã kết thúc';
  head.append(make('span',status,active(i)?'sl-live':'sl-muted'));
  if(i.status==='upcoming'&&i.start>clock())head.append(countdown('Mở sau',i.start));
- else if(i.status==='open'&&i.end>clock())head.append(countdown('Còn',i.end));
+ else if(!i.paused&&i.status==='open'&&i.end>clock())head.append(countdown('Còn',i.end));
  info.append(head,make('h2',labelOf(i)));
+ const more=grid?make('details'):info;
+ if(grid)more.append(make('summary','Chi tiết'));
  if(i.description){
   const desc=make('div',undefined,'sl-description');
   for(const paragraph of i.description.trim().split(/\r?\n(?:[ \t]*\r?\n)+/))desc.append(p(paragraph));
-  info.append(desc)
+  more.append(desc)
  }
  const price=make('div',undefined,'sl-price');
  price.append(p(!i.bids?'Giá khởi điểm':i.status==='open'?'Giá hiện tại':'Giá chốt'),make('strong',vnd(i.price??i.opening)));
  const stats=make('div',undefined,'sl-stats');
+ if(i.category&&kindsOf(i)!=='other')stats.append(make('span',kinds[i.category]));
  if(i.bids)stats.append(button(i.bids+' lượt đặt',()=>recent(i),'sl-link'));
  else stats.append(make('span','Chưa có lượt đặt'));
  if(i.participants)stats.append(make('span',i.participants+' người'));
  info.append(price,stats);
- if(i.end)info.append(pair('Kết thúc',when(i.end)));
- if(active(i))info.append(pair('Bước giá hiện tại',vnd(i.step||stepFor(i.price))));
+ if(i.end)more.append(pair('Kết thúc',when(i.end)));
+ if(active(i))more.append(pair('Bước giá hiện tại',vnd(i.step||stepFor(i.price))));
+ if(grid&&more.children.length>1)info.append(more);
  actions(i,info);article.append(info);return article
 }
 const filters=[['all','Tất cả'],['open','Đang mở'],['mine','Của tôi'],['wins','Đã thắng']];
@@ -534,13 +612,14 @@ for(const [id,title] of filters){
 function choose(id,scroll=false){
  filter=id;
  for(const b of pick('filters').children)b.setAttribute('aria-pressed',String(b.dataset.filter===filter));
- if(state)render();
+ if(scroll)resetSearch();else refreshList();
  if(scroll)pick('filters').scrollIntoView({block:'start'})
 }
-function blank(){
+function blank(filtered){
  const el=make('div',undefined,'sl-panel sl-empty');
  const mine=['mine','wins'].includes(filter);
  if(mine&&!logged){el.append(make('h2','Đăng nhập để xem phiên của bạn'),p('Theo dõi mức giá tối đa, kết quả và thời hạn thanh toán.'),login('Đăng nhập SCM'));return el}
+ if(filtered){el.append(make('h2','Không có phiên phù hợp'),button('Xem mọi mức giá và loại sản phẩm',resetSearch,'sl-link'));return el}
  el.append(make('h2',filter==='mine'?'Bạn chưa tham gia phiên nào':filter==='wins'?'Bạn chưa thắng phiên nào':'Hiện chưa có phiên đang mở'),
   p(mine?'Bạn có thể xem các phiên đang nhận giá và chọn món mình thích.':'Khi SCM mở phiên mới, sản phẩm sẽ tự hiện ở đây. Bạn có thể xem trước cách đặt giá tự động.'));
  if(filter!=='all')el.append(button('Xem tất cả phiên',()=>choose('all'),'sl-link'));
@@ -548,23 +627,51 @@ function blank(){
  else el.append(button('Tìm hiểu bước giá',priceGuide,'sl-link'));
  return el
 }
+function catalogue(all,q){
+ const price=low!==null||high!==null;
+ const match=i=>(!kind.value||kind.value===kindsOf(i))&&(!q||fold(labelOf(i)).includes(q))&&
+  (low===null||amountOf(i)>=low)&&(high===null||amountOf(i)<=high);
+ const rank=i=>payable(i)?0:active(i)?1:sale(i)&&i.status==='upcoming'?2:sale(i)?3:4;
+ const now=clock(),closing=i=>i.end>now?i.end:Infinity;
+ const sort=(a,b)=>{
+  switch(order.value){
+   case 'up':return amountOf(a)-amountOf(b);
+   case 'down':return amountOf(b)-amountOf(a);
+   case 'popular':return (b.bids||0)-(a.bids||0);
+   case 'end':return closing(a)-closing(b)||b.end-a.end;
+   case 'start':return Number(active(b))-Number(active(a))||b.start-a.start;
+   default:return rank(a)-rank(b)||(rank(a)===1?a.end-b.end:b.end-a.end)
+  }
+ };
+ const list=all.filter(i=>match(i)&&(filter==='all'||(filter==='open'?active(i):filter==='mine'?watch(i):owned(i)))).sort(sort);
+ const range=low===null?'Đến '+vnd(high):high===null?'Từ '+vnd(low):vnd(low)+' – '+vnd(high);
+ priceButton.setAttribute('aria-pressed',String(price));
+ const label=list.length+' phiên'+(price?' · '+range:'');
+ if(count.textContent!==label)count.textContent=label;
+ clear.hidden=!(kind.value||price||q);
+ lots.classList.toggle('sl-grid',grid);
+ Array.from(views.children).forEach((b,k)=>b.setAttribute('aria-pressed',String(grid===!!k)));
+ return list
+}
 function render(){
  const all=state.lots||[];
- const key=JSON.stringify([all,state.manager,state.live,state.wallet,phoneKey(),filter,all.map(i=>[active(i),!!payable(i),i.start>clock(),i.end>clock()])]);
+ const q=fold(query.value.trim());
+ const key=JSON.stringify([all,state.manager,state.live,state.auctionBanned,state.wallet,phoneKey(),filter,grid,order.value,kind.value,q,low,high,all.map(i=>[active(i),!!payable(i),i.start>clock(),i.end>clock()])]);
  if(key===renderKey)return;
  renderKey=key;
  pick('manager').hidden=!state.manager;
  renderWins(all);legacy();phonePanel();
- const rank=i=>payable(i)?0:active(i)?1:sale(i)&&i.status==='upcoming'?2:sale(i)?3:4;
- const list=all.filter(i=>filter==='all'||(filter==='open'?active(i):filter==='mine'?watch(i):owned(i))).sort((a,b)=>rank(a)-rank(b)||(rank(a)===1?a.end-b.end:b.end-a.end));
+ const list=catalogue(all,q);
  const previous=document.activeElement;
  const row=previous?.closest('[data-lot]')?.dataset.lot;
+ const open=new Set(Array.from(lots.querySelectorAll('details[open]'),d=>d.closest('[data-lot]').dataset.lot));
  const nodes=list.map(lot);
- if(!nodes.length||(filter==='all'&&list.every(i=>i.practice)))nodes.unshift(blank());
+ for(const node of nodes)if(open.has(node.dataset.lot))node.querySelector('details')?.setAttribute('open','');
+ if(!nodes.length||(clear.hidden&&filter==='all'&&list.every(i=>i.practice)))nodes.unshift(blank(!clear.hidden));
  lots.replaceChildren(...nodes);
  if(row){
   const current=nodes.find(n=>n.dataset.lot===row);
-  Array.from(current?.querySelectorAll('button')||[]).find(b=>b.textContent===previous.textContent)?.focus({preventScroll:true})
+  Array.from(current?.querySelectorAll('button,summary,a')||[]).find(b=>b.textContent===previous.textContent)?.focus({preventScroll:true})
  }
 }
 function amountField(i,seed){
@@ -605,10 +712,11 @@ function bid(i,seed=i.next){
   if(!allowed(i)){pick('error').textContent=msg.closed;return}
   const confirm=button('Xác nhận đặt giá',()=>{
    if(!allowed(i)){pick('error').textContent=msg.closed;return}
-   submit('offer',{lot:i.id,price:n,version:i.bids})
+   submit('offer',{lot:i.id,price:n,version:i.bids,terms:'responsibility-v1'})
   });
   show('Xác nhận giá tối đa',make('h3',labelOf(i)),countdown('Kết thúc sau',i.end),pair('Giá hiện tại',vnd(i.price)),pair('Mức tối đa của bạn',vnd(n)),
    p('Khi thắng, bạn cam kết thanh toán giá chốt trong '+paymentHours(i)+' giờ từ lúc thắng. Phí giao hàng tính riêng nếu có. Bạn có thể chọn Keep Stack miễn phí.'),
+   make('strong','Nếu không thanh toán đúng hạn, tài khoản sẽ bị khóa quyền đấu giá vĩnh viễn sau khi SCM đối soát.'),
    confirm,button('Sửa giá',()=>bid(i,n),'sl-btn sl-alt'))
  };
  show(i.leading?'Nâng giá tối đa':'Đặt giá tối đa',make('h3',labelOf(i)),countdown('Kết thúc sau',i.end),pair(i.bids?'Giá hiện tại':'Giá khởi điểm',vnd(i.price)),...(i.myMax?[pair('Giới hạn đã đặt',vnd(i.myMax))]:[]),form);
@@ -618,9 +726,9 @@ function paint(data){
  if(!Array.isArray(data.lots)||!Number.isFinite(data.now))throw Error('service');
  offset=data.now*1000-Date.now();
  state=data;
- if(state.phone?.verified===true)phoneBlocked=false;
+ if(phoneOK())phoneBlocked=false;
  render();tick();syncPhone();
- if(verifyStart&&phoneStage()&&!modal.open){
+ if(verifyStart&&!state.auctionBanned&&phoneStage()&&!modal.open){
   verifyStart=false;openPhone()
  }
 }
@@ -664,6 +772,7 @@ async function submit(op,data){
    if(state&&!state.manager&&modal.open){busy=false;lock();openPhone()}
    return
   }
+  if(op==='offer'&&e.message==='auction_banned'){state.auctionBanned=true;modal.close();render();message(bannedText);return}
   if(op==='offer'&&['price','closed','duplicate'].includes(e.message)){
    try{
     const fresh=await ask();paint(fresh);

@@ -2,13 +2,23 @@
 
 ## Đăng một món bán thật
 
-1. Mở [Quản lý đấu giá](https://scmhobbystore.com/dau-gia?quan-tri=1) bằng tài khoản chủ cửa hàng. Chọn **Tạo phiên**. Nhập tên, tình trạng, giá khởi điểm theo đồng, giờ mở và giờ chốt theo giờ Việt Nam. Chọn tối đa 4 ảnh, đặt ảnh bìa ở đầu.
+1. Mở [Quản lý đấu giá](https://scmhobbystore.com/dau-gia?quan-tri=1) bằng tài khoản chủ cửa hàng. Chọn **Tạo phiên**. Chọn loại sản phẩm (Box, Pack, Thẻ lẻ, Phụ kiện, Khác) hoặc để tự nhận diện theo tên. Nhập tên, tình trạng, giá khởi điểm theo đồng, giờ mở và giờ chốt theo giờ Việt Nam. Chọn tối đa 4 ảnh, đặt ảnh bìa ở đầu.
 2. Chọn **Lưu nháp** và xem lại. **Đăng giới thiệu** chỉ để khách xem. Nếu giờ bắt đầu còn ở tương lai, chọn **Lên lịch đấu giá**. Nếu giờ bắt đầu đã đến hoặc để trống và giờ chốt vẫn ở tương lai, chọn **Mở ngay**. Kiểm tra giá khởi điểm và giờ chốt trước khi xác nhận mở bán thật. Khi mở ngay, hệ thống ghi nhận thời điểm xác nhận làm giờ bắt đầu và giữ nguyên giờ chốt. Sau khi xác nhận, thông tin được khóa. Dành riêng một món cho mỗi phiên vì lịch đấu giá không tự trừ tồn kho bán lẻ.
 3. Theo dõi người dẫn đầu và lịch sử giá công khai. Chủ cửa hàng không được tham gia.
 4. Để chốt sớm, mở chi tiết phiên đang đấu và chọn **Kết thúc ngay**. Kiểm tra giá và số lượt trước khi xác nhận. Nếu có lượt trả giá mới trong lúc xác nhận, hãy kiểm tra lại thông tin được cập nhật. Phiên có người trả giá sẽ chốt theo giá công khai, đưa hàng vào giỏ người thắng và tính 12 giờ từ thời điểm chốt thực tế. Phiên chưa có ai trả giá sẽ kết thúc với trạng thái không có người thắng. Cả hai trường hợp đều không thể mở lại.
 5. **Hủy phiên** sẽ dừng đấu và không công nhận người thắng. Chỉ dùng khi muốn hủy kết quả.
 
-## OTP tự động khi đăng ký
+## Xem và tìm phiên
+
+Khách có thể chọn **Danh sách** hoặc [**Lưới**](https://scmhobbystore.com/dau-gia?hien-thi=luoi), tìm tên có dấu hoặc không dấu, kết hợp loại sản phẩm và khoảng giá. Khoảng giá tính theo giá công khai hiện tại, gồm cả hai mốc. Khi chưa có lượt đặt, hệ thống dùng giá khởi điểm. Chọn **Kết thúc sớm nhất** để theo dõi phiên sắp chốt. Mở **Chi tiết** trong mỗi ô để xem mô tả, bước giá và thời điểm chốt.
+
+## Thông tin liên hệ trước khi đấu giá
+
+Khách đăng nhập bằng bất kỳ phương thức nào đều cần có email và số di động Việt Nam đúng định dạng. Có thể [bổ sung tại đây](https://scmhobbystore.com/dau-gia?xac-minh=1). SCM dùng thông tin có sẵn, chỉ hỏi phần còn thiếu và lưu thông tin bổ sung theo mã khách trong hệ thống đấu giá. Thông tin đăng nhập và giao hàng bên Sapo được giữ nguyên.
+
+Hiện khách không cần mã SMS hay mã cấp thủ công. Số tự khai chưa được xác thực và không dùng làm bằng chứng sở hữu số. Muốn yêu cầu xác minh lại khi đã chuẩn bị dịch vụ, đặt `SCM_BID_PHONE_VERIFY=1`. Việc thêm khóa SMS riêng lẻ không tự đổi điều kiện trả giá.
+
+## Cấu hình OTP khi kích hoạt lại
 
 Tạo [dự án eOTP](https://eotp.com.vn/app/register) cho website `scmhobbystore.com`. Chọn tích hợp API, SMS, 6 chữ số và 300 giây. Cần dự án đã duyệt, tắt chế độ thử và đủ số dư trước khi dùng. Xem [hướng dẫn eOTP](https://eotp.com.vn/docs/).
 
@@ -25,14 +35,7 @@ Lưu và triển khai. Kiểm tra trạng thái tại [Xác thực SĐT](https:/
 
 Khi đã kích hoạt, [biểu mẫu đăng ký](https://scmhobbystore.com/account/register) yêu cầu mã OTP trước khi gửi thông tin tài khoản cho Sapo. Mật khẩu chỉ gửi đến Sapo. Nếu đổi email hoặc số điện thoại, khách phải xác minh lại. Khách có 15 phút để đăng ký sau khi xác minh. Khi khách đăng nhập vào mục đấu giá, SCM đối chiếu email, số điện thoại và thời gian tạo tài khoản với Sapo. Nếu quá 30 ngày mới vào mục đấu giá, hồ sơ thiếu dữ liệu hoặc tài khoản được tạo qua kênh khác, khách cần xác minh lại trước khi trả giá.
 
-Quy tắc chặn đăng ký áp dụng cho biểu mẫu của giao diện Sapo này. SCM không thay đổi cơ chế tạo tài khoản nội bộ của Sapo. Máy chủ đấu giá luôn kiểm tra số đã xác thực khi nhận giá, kể cả với tài khoản tạo từ nơi khác.
-
-## Xác thực trước khi trả giá trong thời gian chờ kết nối eOTP
-
-1. Trước khi đặt giá, khách cần có email hợp lệ và số điện thoại đã xác minh, áp dụng với mọi cách đăng nhập. Mở [Thông tin đấu giá](https://scmhobbystore.com/dau-gia?xac-minh=1). Nếu tài khoản Sapo thiếu email, khách bổ sung email liên hệ tại đây. Email này chỉ dùng cho đấu giá và không thay đổi thông tin đăng nhập Sapo. Khách nhập số di động Việt Nam của mình, bắt đầu bằng 0 hoặc +84. Yêu cầu chờ cấp mã có hiệu lực 24 giờ.
-2. Chủ cửa hàng mở [Xác thực SĐT](https://scmhobbystore.com/dau-gia?quan-tri=1&muc=xac-minh). Danh sách cập nhật mỗi 20 giây khi mở mục này. Chọn **Cấp mã** khi có thể gọi hoặc nhắn SMS ngay. Mã chỉ hiển thị một lần. Cửa hàng tự liên hệ đúng số hiện cùng mã. Không cung cấp mã qua email, tin nhắn mạng xã hội hay cuộc gọi đến.
-3. Khách nhập đủ 6 chữ số trên chính tài khoản đã yêu cầu trong vòng 5 phút từ lúc cấp mã. Sau 5 lần nhập sai hoặc khi hết hạn, khách cần gửi yêu cầu mới. Mỗi số chỉ liên kết với một tài khoản đấu giá. Cho phép tối đa 6 yêu cầu trong 24 giờ, mỗi lần cách nhau ít nhất 60 giây.
-4. Máy chủ kiểm tra trạng thái xác thực khi nhận từng mức giá. Khi khách đã xác thực, chủ cửa hàng có thể xem số trong chi tiết khách ở phiên có người đó tham gia. SCM lưu số theo mã khách Sapo trong hệ thống đấu giá và giữ nguyên thông tin giao hàng bên Sapo. Khách có thể xem phiên, thanh toán món đã thắng và rút số dư cũ trong lúc chờ xác thực.
+Quy tắc chặn đăng ký áp dụng cho biểu mẫu của giao diện Sapo này. SCM không thay đổi cơ chế tạo tài khoản nội bộ của Sapo. Khi bật yêu cầu xác minh đấu giá, máy chủ sẽ kiểm tra số đã xác thực khi nhận giá, kể cả với tài khoản tạo từ nơi khác.
 
 ## Trả giá và chốt
 
@@ -47,6 +50,12 @@ Khi chỉ có một người tham gia, giá chốt bằng giá khởi điểm. V
 - Giỏ thắng là dữ liệu riêng của tài khoản trên máy chủ. Sapo chỉ nhận mặt hàng thanh toán khi người thắng bấm nút. Mỗi phiên có một mã SCM-WIN riêng, tồn tối đa một. Mã này có thể hiển thị tạm trong danh mục khi khách mở thanh toán. Máy chủ thu hồi sau khi phát hiện đơn hoặc sau 15 phút, tối đa đến hạn mua. Khách có thể quay lại giỏ trước hạn thanh toán của từng món. Không tự sửa giá, tồn kho hay trạng thái hiển thị của mã này.
 - Tại [Thanh toán](https://scmhobbystore.com/dau-gia?quan-tri=1&muc=thanh-toan), đối chiếu đơn trước khi giao. Kiểm tra tài khoản, mã phiên, thời điểm và số tiền nếu thấy yêu cầu đối soát. Không yêu cầu khách chuyển lại khi đã chuyển. Đơn sai tài khoản không xác lập quyền nhận hàng. Không có thao tác đánh dấu thanh toán bằng tay từ trình duyệt.
 - Tại [Keep Stack](https://scmhobbystore.com/dau-gia?quan-tri=1&muc=keep-stack), giữ riêng hàng đã trả tiền theo khách. Không tính phí lưu giữ và không tự hết hạn. Sau khi giao thực tế chọn **Xác nhận đã giao**. Đơn giao hàng bình thường xử lý qua Sapo.
+
+## Khi người thắng không thanh toán
+
+1. Mở [Thanh toán](https://scmhobbystore.com/dau-gia?quan-tri=1&muc=thanh-toan), tìm **Quá hạn thanh toán**, chọn **Kiểm tra đơn**. Đối chiếu đúng khách, mã phiên, số tiền, hạn thanh toán, đơn Sapo và giao dịch ngân hàng. Với đơn còn chờ, xử lý đối soát trên Sapo rồi bấm **Kiểm tra lại thanh toán**. Chưa rõ giao dịch thì không khóa khách hoặc đăng lại.
+2. Khi chắc chắn chưa nhận tiền, bấm **Xác nhận chưa thanh toán**, đánh dấu xác nhận sau khi đã kiểm tra. Nếu lượt thắng thuộc quy định mới, xác nhận này khóa vĩnh viễn quyền đặt giá và nâng giá của tài khoản đấu giá. Khách vẫn có thể thanh toán các món khác và nhận hàng Keep Stack. Lượt thắng trước quy định mới không bị khóa hồi tố.
+3. Bấm **Đăng lại** rồi **Tạo bản nháp**. Mỗi phiên gốc tạo tối đa một bản nháp mới, giữ tên, ảnh, mô tả, loại và giá khởi điểm. Nhập thời gian mới, lưu rồi chọn **Mở ngay** hoặc **Lên lịch đấu giá**. Phiên cũ giữ nguyên lịch sử. Nếu phát hiện giao dịch hợp lệ đến muộn hoặc mâu thuẫn với kết luận cũ, hệ thống dừng áp dụng lệnh khóa tương ứng và chặn bán lại để đối soát.
 
 ## Chuyển đổi
 

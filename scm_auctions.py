@@ -237,7 +237,7 @@ def _floor(lot, cid, mine):
     return lot['price'] + increment(lot['price'])
 
 
-def place(tx, cid, request, t):
+def place(tx, cid, request, t, *, require_terms=False):
     """Commit one authenticated maximum, or replay the same accepted operation."""
     require(type(cid) is str and re.fullmatch('[1-9][0-9]{0,18}', cid), 'session', 401)
     require(isinstance(request, dict), 'invalid')
@@ -252,16 +252,22 @@ def place(tx, cid, request, t):
     if old:
         require((old['lot'], old['ceiling'], old['version']) == (key, price, version), 'duplicate')
         return
+    import scm_nonpayment
+    require(not scm_nonpayment.blocked(tx,cid), 'auction_banned', 403)
+    if require_terms:
+        require(request.get('terms')==scm_nonpayment.TERMS,'terms',409)
     lot = tx.one("""SELECT s.* FROM scma_sale s JOIN scma_item i ON s.lot=i.id
                     WHERE s.lot=? AND i.phase='listed' AND s.status='open' AND s.start<=? AND s.stop>?""",
                  key, t, t)
     require(lot, 'closed')
+    scm_nonpayment.check_source(tx,key)
     mine = _own(tx, lot, cid)
     require(version == lot['bids'] and price >= _floor(lot, cid, mine)
             and (mine is None or price > mine), 'price')
     seq = tx.one('SELECT COALESCE(MAX(seq),0)+1 AS n FROM scma_sale_offer WHERE lot=?', key)['n']
     tx.do("""INSERT INTO scma_sale_offer(lot,seq,cid,ceiling,at,opid,version)
              VALUES(?,?,?,?,?,?,?)""", key, seq, cid, price, t, opid, version)
+    scm_nonpayment.accept(tx,cid,request)
     if lot['leader'] == cid:
         return
     # Break ties by acceptance sequence, including two offers in the same second.

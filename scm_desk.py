@@ -21,6 +21,8 @@ from scm_public import PILOT,PRIVATE,WALLET,SCHEMA as CHECKOUT_SCHEMA,launch,pre
 import scm_exercise
 import scm_checkout
 import scm_auctions
+import scm_categories
+import scm_nonpayment
 import scm_phone
 import scm_sms
 
@@ -29,6 +31,7 @@ SERVICE = 'https://scm-ai-manager.onrender.com/scm/auction'
 IMAGE_LIMIT = 560 * 1024
 MAX_BODY = 3200000
 LEGACY_STARTS = ('publish','openPilot','exercise','testQr','privateQR')
+UNPAID_ACTIONS = ('confirmUnpaid','relist','recheckWinner')
 DB_SCHEMA = (
     QR_TRIAL_SCHEMA,
     CHECKOUT_SCHEMA,
@@ -56,7 +59,9 @@ def photo_url(item, photo):
 def decorate(tx, out):
     """Only public metadata. A preview never participates in bidding or payments."""
     visible = {item['id']:item for item in out['lots']}
-    rows=tx.rows("SELECT * FROM scma_item WHERE phase IN ('listed','preview') ORDER BY updated DESC")
+    rows=tx.rows("""SELECT i.*,c.category,r.source FROM scma_item i LEFT JOIN scma_category c ON c.lot=i.id
+                    LEFT JOIN scma_relist r ON r.child=i.id
+                    WHERE i.phase IN ('listed','preview') ORDER BY i.updated DESC""")
     for row in rows:
         lot=row['id']
         keys=json.loads(row['photos'])
@@ -72,7 +77,11 @@ def decorate(tx, out):
             item=visible[lot]
         else:
             continue
-        item.update(photos=photos, description=row['description'])
+        if row['source'] and item['status'] in ('open','upcoming','preview','won') and scm_nonpayment.conflict(tx,lot):
+            item.update(readOnly=True,paused=True)
+            if item.get('winner'):item['checkoutStatus']='review'
+        item.update(photos=photos, description=row['description'],
+                    category=row['category'] or scm_categories.infer(row['title']))
 
 
 def safe_jpeg(data):
@@ -211,11 +220,14 @@ def string(value,limit,allow_blank=False):
 
 
 def lots(tx,now,sale_mode=False):
-    items=tx.rows("SELECT * FROM scma_item ORDER BY updated DESC,id")
+    items=tx.rows("""SELECT i.*,c.category AS categoryMode FROM scma_item i LEFT JOIN scma_category c
+                     ON c.lot=i.id ORDER BY i.updated DESC,i.id""")
     active={l['id']:l for l in tx.rows('SELECT * FROM scma_lot ORDER BY start DESC')}
     sales=scm_auctions.admin(tx,now) if sale_mode else {}
     for item in items:
         item['photos']=json.loads(item['photos'])
+        item['category']=item['categoryMode'] or scm_categories.infer(item['title'])
+        item['categoryMode']=item['categoryMode'] or 'auto'
         item['status']=item['phase']
         item['bids']=item['participants']=0
         item['price']=item['opening']
@@ -233,6 +245,7 @@ def lots(tx,now,sale_mode=False):
                         paymentHours=scm_auctions.PAYMENT_HOURS)
         if item['phase']=='preview' and item['stop'] and item['stop']<=now:
             item['status']='expired'
+        if sale_mode:scm_nonpayment.details(tx,item)
     for l in active.values():
         if l['id'] in (PRIVATE,WALLET):continue
         items.append(dict(**l,photos=[],description='',phase='listed',rev=0))
@@ -290,9 +303,11 @@ def save(db,tx,data,t):
     if old:
         tx.do("UPDATE scma_item SET title=?,description=?,photos=?,start=?,stop=?,opening=?,step=?,rev=rev+1,updated=? WHERE id=?",
               *values,t,old['id'])
+        if 'category' in data:scm_categories.store(tx,old['id'],data['category'])
         return old['id']
     lot='SCM-'+secrets.token_hex(6).upper()
     tx.do("INSERT INTO scma_item VALUES(?,?,?,?,?,?,?,?,'draft',1,?)",lot,*values,t)
+    if 'category' in data:scm_categories.store(tx,lot,data['category'])
     return lot
 
 
@@ -315,7 +330,8 @@ def overview(engine):
             withdrawals=tx.rows("SELECT id,cid,amount,at,status,payout FROM scma_withdrawal ORDER BY CASE WHEN status IN ('pending','approved') THEN 0 ELSE 1 END,at DESC"),
             review=tx.rows("SELECT lot,cid,oid,amount,code,kind,created FROM scma_intent WHERE status='review' ORDER BY created DESC"))
         if sale_mode:
-            out.update(maximum=scm_auctions.LIMIT,paymentHours=scm_auctions.PAYMENT_HOURS,phones=scm_phone.queue(tx,t),
+            out.update(maximum=scm_auctions.LIMIT,paymentHours=scm_auctions.PAYMENT_HOURS,phoneMode=scm_phone.mode(),
+                       phones=[] if scm_phone.mode()=='contact' else scm_phone.queue(tx,t),
                        smsActive=scm_sms.ready(),smsLimit=scm_sms.daily_limit(),signupState=engine.info.get("store_signup"),
                        bands=(*scm_auctions.BANDS,(scm_auctions.LIMIT+1,scm_auctions.increment(scm_auctions.LIMIT))))
         else:
@@ -400,6 +416,9 @@ def write(engine,tx,data,t,op,checked,cid):
         return launch(db,tx,data,t)
     id_=string(data.get('id'),48)
     require(data.get('confirm')==op,'confirm')
+    if op in UNPAID_ACTIONS:
+        require(sale_mode and ready(engine) and engine.provider is not None,'offline')
+        return scm_nonpayment.apply(tx,data,t,op,checked,cid)
     if op in ('approved','rejected','sent'):
         w=tx.one('SELECT * FROM scma_withdrawal WHERE id=?',id_)
         require(w and w['amount']==integer(data.get('amount'),1,10**10) and
@@ -446,6 +465,9 @@ def write(engine,tx,data,t,op,checked,cid):
         phases,phase=transitions[op]
         require(item['phase'] in phases,'locked')
         if op in ('preview','publish','publishSale','publishNow'):
+            if sale_mode and scm_nonpayment.source(tx,id_):
+                require(checked==id_,'review')
+                scm_nonpayment.check_source(tx,id_)
             pics=json.loads(item['photos'])
             paths=[folder(db)/(p+'.jpg') for p in pics]
             require(paths and all(p.is_file() and not p.is_symlink() for p in paths),'photo_required')
@@ -480,7 +502,7 @@ def mutate(engine,cid,data):
     if getattr(db,'bid_mode',False):
         require(op not in LEGACY_STARTS,'offline')
     else:
-        require(op not in ('publishSale','publishNow','finishSale','collected'),'offline')
+        require(op not in ('publishSale','publishNow','finishSale','collected',*UNPAID_ACTIONS),'offline')
     key=string(data.get('key'),64)
     require(re.fullmatch('[a-f0-9-]{32,64}',key),'invalid')
     content={k:v for k,v in data.items() if k!='proof'}
@@ -496,6 +518,11 @@ def mutate(engine,cid,data):
             old=previous(tx)
             if old:return old
         checked=check_product(engine,op,data)
+    elif getattr(db,'bid_mode',False) and op in ('preview','publishNow','publishSale',*UNPAID_ACTIONS):
+        require(string(data.get('id'),48)==data['id'],'invalid')
+        if op in UNPAID_ACTIONS:
+            require(ready(engine) and engine.provider is not None,'offline')
+        checked=scm_nonpayment.preflight(engine,data,op,previous)
     with db.tx() as tx:
         old=previous(tx)
         if old:return old

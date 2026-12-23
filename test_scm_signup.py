@@ -30,7 +30,7 @@ A, B = '987321', '987322'
 class Fixture:
     def setUp(self):
         staff.Desk.setUp(self)
-        self.enterContext(patch.dict(os.environ, SCM_EOTP_ENABLED='1', SCM_EOTP_DAILY_LIMIT='20',
+        self.enterContext(patch.dict(os.environ, SCM_BID_PHONE_VERIFY='1', SCM_EOTP_ENABLED='1', SCM_EOTP_DAILY_LIMIT='20',
                                      SCM_EOTP_API_KEY='eo_live_'+'x'*16, SCM_EOTP_SECRET_KEY='eo_sec_'+'y'*32))
         self.engine.provider = SimpleNamespace(client=lambda: nullcontext(), read=Mock())
         self.engine.public = lambda: self.db.snapshot()

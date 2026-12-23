@@ -1,6 +1,7 @@
 """Phone proof tests with temporary ledgers, in-process HTTP and a fake Sapo provider."""
 from collections import OrderedDict
 import json
+import os
 import unittest
 from unittest.mock import patch
 
@@ -25,6 +26,7 @@ MEMBER = '/scm/auction/v1'
 class PhonePolicy(unittest.TestCase):
     def setUp(self):
         staff.Desk.setUp(self)
+        self.enterContext(patch.dict(os.environ, SCM_BID_PHONE_VERIFY='1'))
 
     def member(self, cid, op, **args):
         return phone.member(self.db, KEY, cid, dict(op=op, **args))['phone']
@@ -131,7 +133,7 @@ class PhoneHTTP(unittest.TestCase):
         self.lot = staff.Desk.write(self, 'save', **dict(self.fields, opening=10000))
         staff.Desk.write(self, 'publishSale', id=self.lot, rev=1)
         self.t += 11
-        self.offer = cmd('offer', price=300000, version=0, lot=self.lot)
+        self.offer = cmd('offer', price=300000, version=0, lot=self.lot, terms='responsibility-v1')
         server = FastMCP('phone-test', host='127.0.0.1', stateless_http=True, json_response=True)
         scm_identity.install(server, 'test', KEY, self.info, self.engine)
         scm_desk.install(server, KEY, self.engine, self.info)
@@ -152,6 +154,7 @@ class PhoneHTTP(unittest.TestCase):
             return self.post(OWNER, 'phoneIssue', True, id=token, confirm='phoneIssue')
 
     def test_only_owner_can_issue_only_verified_member_can_bid(self):
+        self.enterContext(patch.dict(os.environ, SCM_BID_PHONE_VERIFY='1'))
         self.post(None, 'phoneRequest', status=401, phone=NUMBER)
         self.post(OWNER, 'phoneRequest', status=403, phone=NUMBER)
         fake = dict(verified=True, phone=NUMBER, phoneVerified=True)
@@ -198,6 +201,7 @@ class PhoneHTTP(unittest.TestCase):
         self.assertNotRegex(visible, r'(?<![0-9a-f])047311(?![0-9a-f])')
 
     def test_confirm_bound_to_signed_customer_and_request(self):
+        self.enterContext(patch.dict(os.environ, SCM_BID_PHONE_VERIFY='1'))
         ta = self.post(A, 'phoneRequest', phone=NUMBER)['phone']['pending']['id']
         tb = self.post(B, 'phoneRequest', phone=OTHER)['phone']['pending']['id']
         ca, cb = self.issue(ta, 321111)['code'], self.issue(tb, 322222)['code']

@@ -5,6 +5,7 @@ customer must return it from that same signed account. Never expose a code
 to a member endpoint, log it, or store it in plaintext in the ledger.
 """
 import hmac
+import os
 import re
 import secrets
 import scm_sms
@@ -17,6 +18,8 @@ ATTEMPTS = 5
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scma_phone(
  cid TEXT PRIMARY KEY, phone TEXT UNIQUE NOT NULL, verified_at INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS scma_bid_phone(
+ cid TEXT PRIMARY KEY, phone TEXT NOT NULL, created BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS scma_phone_request(
  cid TEXT PRIMARY KEY, id TEXT NOT NULL UNIQUE, phone TEXT NOT NULL,
  created INTEGER NOT NULL, expires INTEGER NOT NULL, issued INTEGER,
@@ -38,6 +41,19 @@ def normalize(number):
 def masked(phone):
     return phone[:2]+'••• ••'+phone[-3:]
 
+def mode():
+    # Loading provider keys alone must not change enrollment requirements.
+    if os.getenv('SCM_BID_PHONE_VERIFY')!='1':return 'contact'
+    return 'sms' if scm_sms.ready() else 'manual'
+
+def valid(number):
+    try:return normalize(number)
+    except Stop:return None
+
+def contact(tx,cid):
+    row=tx.one('SELECT phone FROM scma_bid_phone WHERE cid=?',cid)
+    return valid(row['phone']) if row else None
+
 def tag(secret,*parts):
     return hmac.digest(secret.encode(),('scm-phone-v1:'+':'.join(parts)).encode(),'sha256').hex()
 
@@ -47,15 +63,22 @@ def clean(tx,now):
 
 def status(tx,cid,now):
     saved=tx.one('SELECT phone FROM scma_phone WHERE cid=?',cid)
-    if scm_sms.ready():
+    policy=mode()
+    if policy=='contact':
+        value=saved['phone'] if saved else contact(tx,cid)
+        return dict(required=True,mode=policy,present=bool(value),verified=bool(saved),
+                    source='verified' if saved else 'auction' if value else 'missing',
+                    masked=masked(value) if value else '',pending=None)
+    if policy=='sms':
         p=tx.one('SELECT id,phone,expires,remote AS issued FROM scma_otp WHERE subject=? AND expires>?',cid,now)
     else:
         p=tx.one('SELECT * FROM scma_phone_request WHERE cid=? AND expires>?',cid,now)
-    return dict(required=True,mode='sms' if scm_sms.ready() else 'manual',verified=bool(saved),masked=masked(saved['phone']) if saved else '',
+    return dict(required=True,mode=policy,verified=bool(saved),masked=masked(saved['phone']) if saved else '',
                 pending=dict(id=p['id'],masked=masked(p['phone']),expires=p['expires'],
                              stage='sent' if p['issued'] else 'queued') if p and not saved else None)
 
-def required(tx,cid):
+def required(tx,cid,sapo_mask=''):
+    if mode()=='contact' and (sapo_mask or contact(tx,cid)):return
     require(tx.one('SELECT 1 FROM scma_phone WHERE cid=?',cid),'phone_required',403)
 
 def request(tx,secret,cid,phone,t):
@@ -110,13 +133,13 @@ def member(db,secret,cid,data):
     return result
 
 def queue(tx,t):
-    if scm_sms.ready():return []
+    if mode()!='manual':return []
     return [dict(id=p['id'],cid=p['cid'],masked=masked(p['phone']),created=p['created'],
                  expires=p['expires'],stage='sent' if p['issued'] else 'queued')
             for p in tx.rows('SELECT * FROM scma_phone_request WHERE expires>? ORDER BY issued IS NOT NULL,created LIMIT 200',t)]
 
 def issue(db,secret,owner,data):
-    require(not scm_sms.ready(),'offline')
+    require(mode()=='manual','offline')
     token=data.get('id')
     require(type(token) is str and re.fullmatch('[0-9a-f]{32}',token) and data.get('confirm')=='phoneIssue','invalid')
     with db.tx() as tx:

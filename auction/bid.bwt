@@ -34,10 +34,10 @@
 <section class="sl-panel sl-rules">
 <h2>Cách tham gia</h2>
 <ol>
-<li><strong>Hoàn tất thông tin liên hệ</strong><p>Dù đăng nhập bằng cách nào, bạn cần có email liên hệ và xác minh số điện thoại trước khi đặt giá. Không cần đặt cọc.</p></li>
+<li><strong>Hoàn tất thông tin liên hệ</strong><p>Dù đăng nhập bằng cách nào, bạn cần có email và số điện thoại liên hệ. Không cần đặt cọc.</p></li>
 <li><strong>Đặt giá tối đa</strong><p>SCM thay bạn tăng giá vừa đủ để dẫn đầu, trong giới hạn bạn chọn. Nếu hai mức tối đa bằng nhau, người đặt trước dẫn đầu.</p>
 <button id="sl-steps" class="sl-link" type="button">Xem bảng bước giá <span aria-hidden="true">↗</span></button></li>
-<li><strong>Thanh toán trong 12 giờ</strong><p>Khi bạn thắng, món hàng tự vào giỏ. Bạn có 12 giờ từ lúc phiên chốt để thanh toán. Với các phiên đã chốt trước khi thay đổi, hạn trong giỏ vẫn giữ nguyên.</p></li>
+<li><strong>Đặt giá có trách nhiệm</strong><p>Chỉ đặt mức bạn sẵn sàng thanh toán. Khi thắng, bạn có 12 giờ từ lúc chốt phiên để thanh toán trong Giỏ thắng đấu giá.</p><p>Nếu bạn thắng nhưng không thanh toán đúng hạn, SCM sẽ <b>khóa vĩnh viễn quyền đấu giá</b> của tài khoản sau khi đối soát giao dịch.</p></li>
 <li><strong>Giao ngay hoặc Keep Stack</strong><p>Chọn Keep Stack khi thanh toán để SCM giữ hàng miễn phí dài hạn tại cửa hàng. Bạn có thể gom nhiều món rồi nhận sau.</p></li>
 </ol>
 </section>

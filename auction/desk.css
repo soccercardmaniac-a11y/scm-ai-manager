@@ -151,3 +151,8 @@ dialog label{display:block;margin-bottom:20px}
 .phone-row{border-top:1px solid var(--border)}
 .phone-code{text-align:center;border-radius:12px;background:#eef5ff;padding:18px 10px;font-size:14px}
 .phone-code b{display:block;font-size:32px;color:var(--blue);letter-spacing:5px;font-variant-numeric:tabular-nums}
+label select{margin-top:6px}
+.overdue{border-top:1px solid var(--border);padding-top:14px;overflow-wrap:anywhere}
+.overdue small{display:block;margin-top:3px}
+label.attest{display:flex;align-items:flex-start;gap:10px;line-height:1.55;font-weight:500;margin:16px 0}
+label.attest input{flex:none;width:19px;height:19px;accent-color:var(--blue);margin:2px 0}
