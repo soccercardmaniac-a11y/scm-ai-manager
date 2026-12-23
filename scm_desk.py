@@ -17,7 +17,7 @@ from starlette.responses import JSONResponse, Response
 from scm_identity import HOST, Stop, require, verify, is_manager, throttle
 from scm_evidence import HOLD, canonical_id
 from scm_qr_trial import SCHEMA as QR_TRIAL_SCHEMA, summary as qr_summary
-from scm_public import PILOT,PRIVATE,SCHEMA as CHECKOUT_SCHEMA,launch,preflight
+from scm_public import PILOT,PRIVATE,WALLET,SCHEMA as CHECKOUT_SCHEMA,launch,preflight
 import scm_exercise
 import scm_checkout
 
@@ -211,7 +211,7 @@ def lots(tx,now):
         if item['phase']=='preview' and item['stop'] and item['stop']<=now:
             item['status']='expired'
     for l in active.values():
-        if l['id']==PRIVATE:continue
+        if l['id'] in (PRIVATE,WALLET):continue
         items.append(dict(**l,photos=[],description='',phase='listed',rev=0))
     for item in items:
         if item['id']==PILOT:

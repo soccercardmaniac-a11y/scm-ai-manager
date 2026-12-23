@@ -6,6 +6,7 @@ from scm_evidence import HOLD
 from scm_hold import SKU
 from scm_qr_trial import LOCK,VARIANT,get_item,put
 
+WALLET='SCM-WALLET-TOPUP'
 PILOT='SCM-THU-COC-01'
 PRIVATE='SCM-QR-RIENG-01'
 LENGTH=30*60
@@ -43,6 +44,11 @@ def launch(db,tx,data,t):
 
 def eligible(db,tx,cid,code):
     t=db.now()
+    if db.live and tx.one("""SELECT 1 FROM scma_intent i JOIN scma_lot l ON i.lot=l.id
+            WHERE i.code=? AND i.cid=? AND i.kind='topup' AND i.lot=? AND l.status='wallet'
+              AND i.status='created' AND i.oid IS NULL AND i.receipt IS NULL
+              AND i.variant=? AND i.sku=? AND i.amount=? AND i.expires>?""",
+            code,cid,WALLET,VARIANT,SKU,HOLD,t+2):return True
     return db.live and tx.one("""SELECT 1 FROM scma_intent i JOIN scma_lot l ON l.id=i.lot
             WHERE i.code=? AND i.cid=? AND i.kind='deposit' AND i.status='created'
               AND i.variant=? AND i.sku=? AND i.amount=? AND i.expires>?
@@ -55,7 +61,8 @@ def leases(tx,t):
              JOIN scma_lot l ON l.id=i.lot WHERE i.status='created' AND i.expires>?
              AND NOT EXISTS(SELECT 1 FROM scma_inline x WHERE x.code=a.code
                  AND x.stage IN ('profile','provider_form','province','amount','note','qr_image'))
-             AND l.status='open' AND l.stop>?""",t,t)
+             AND ((i.kind='deposit' AND l.status='open' AND l.stop>?)
+               OR (i.kind='topup' AND i.lot=? AND l.status='wallet'))""",t,t,WALLET)
     return {r['code'] for r in rows}
 
 def stock_to(c,n):
@@ -74,6 +81,8 @@ def checkout(engine,cid,code,*,direct=False):
             old=tx.one('SELECT 1 FROM scma_checkout WHERE code=?',code)
             previous=tx.one('SELECT COUNT(*) AS n FROM scma_checkout')['n']
             tx.do('INSERT INTO scma_checkout(code,started) VALUES(?,?) ON CONFLICT DO NOTHING',code,db.now())
+            tx.do("""INSERT INTO scma_funding(code,started)
+                  SELECT code,? FROM scma_intent WHERE code=? AND kind='topup' ON CONFLICT DO NOTHING""",db.now(),code)
             n=len(leases(tx,db.now()))
         # Commit the lease first so that a restart during either PUT always
         # leaves a durable cleanup task. Never refill a consumed reservation.

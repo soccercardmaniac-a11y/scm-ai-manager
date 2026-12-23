@@ -1,0 +1,156 @@
+// Lightweight DOM and same-origin cart stubs. All requests handled in memory.
+import {readFileSync} from 'node:fs';
+import {runInNewContext} from 'node:vm';
+import {test} from 'node:test';
+import assert from 'node:assert/strict';
+import {webcrypto} from 'node:crypto';
+import {setImmediate as turn} from 'node:timers/promises';
+class El{
+ classList={toggle(){}};
+ setAttribute(key,value){this[key]=value}
+ querySelectorAll(s){return this.all().filter(e=>s==='[data-closes]'&&e.dataset.closes)}
+ constructor(tag){this.tag=tag;this.children=[];this.style={};this.dataset={};this.isConnected=true}
+ append(...els){this.children.push(...els)}
+ replaceChildren(...els){this.children=els}
+ get firstElementChild(){return this.children[0]}
+ get lastElementChild(){return this.children.at(-1)}
+ cloneNode(){return new El(this.tag)}
+ replaceWith(newElement){this.textContent=newElement.textContent}
+ addEventListener(k,f){this['on'+k]=f}
+ click(){return this.onclick()}
+ remove(){}
+ showModal(){this.open=true}
+ close(){this.open=false}
+ all(){return [this,...this.children.flatMap(e=>e.all())]}
+ querySelector(s){return this.all().find(e=>e.tag===s||'.'+e.className===s||s==='[data-until]'&&e.dataset.until||s==='[data-payment]'&&e.dataset.payment)}
+}
+async function view(options={}){
+ const el=Object.fromEntries(['scm-live','sl-wallet','sl-lots','sl-modal','sl-demo','sl-body','sl-dialog-title','sl-error','sl-notice','sl-proof','sl-count','sl-settle'].map(s=>[s,new El(s)]));
+ el['sl-proof'].content={textContent:options.guest?'':'11.unused'};
+ const root=el['scm-live'],lots=el['sl-lots'],wallet=el['sl-wallet'],body=el['sl-body'];
+ root.append(lots,wallet,new El('.sl-rules'),new El('[data-sl="refresh"]'),new El('[data-sl="close"]'));
+ lots.append(new El('empty'));
+ const doc={getElementById:k=>el[k],createElement:tag=>new El(tag),addEventListener(){}};
+ const now=Math.floor(Date.now()/1000);
+ const item={id:'LOT',title:'DAKA',status:'open',practice:true,deposit:20000,end:now+1800,step:10000,next:10000,price:0,bids:0,proxy:true,qrReady:true,...options.item};
+ const w={free:0,held:0,wait:0,pending:[],history:[],topup:null,...options.wallet};
+ const state={now,verified:!options.guest,opened:true,live:true,lots:[item],wallet:w,...options.state};
+ const ticket={code:'SCMA'+'F'.repeat(24),amount:20000,expires:now+300,variant:'244307329',status:'created',kind:'topup',...options.ticket};
+ if(options.resume)w.topup=ticket;
+ const cart={item_count:0,items:[],note:'',...options.cart};
+ const actions=[],calls=[];
+ const json=d=>({ok:true,json:()=>structuredClone(d)});
+ const fetch=async(url,params)=>{
+  if(url.includes('?page='))return {ok:true,text:()=>'<template id="sl-proof">11.'+url.split('?page=')[1]+'.'+'a'.repeat(64)+'</template>'};
+  if(url==='/cart.js'){actions.push('read');return json(cart)}
+  if(url==='/cart/add.js'){
+   actions.push('add');
+   if(options.lost)throw Error('lost response');
+   Object.assign(cart,{item_count:1,items:[{variant_id:Number(params.body.get('variantId')),quantity:Number(params.body.get('quantity'))}],total_price:20000,...options.added});
+   return json(cart)
+  }
+  if(url==='/cart/update.js'){actions.push('note');cart.note=params.body.get('note');return json(cart)}
+  const o=JSON.parse(params.body);
+  if(o.op==='challenge')return json({challenge:'a'.repeat(48),pages:[100000001,600000001]});
+  if(o.op==='view')return json(state);
+  calls.push(o);actions.push(o.op);
+  if(o.op==='open'){state.opened=true;state.wallet=w;return json(state)}
+  if(o.op==='topup'){
+   w.topup=ticket;
+   Object.assign(cart,options.afterTopup);
+   return json({...state,ticket:{...ticket,...options.returned}})
+  }
+  if(o.op==='checkout'){
+   Object.assign(cart,options.afterLease);
+   return json({verified:true,ready:true,now,...options.lease})
+  }
+  if(o.op==='join'){item.held=true;w.free-=20000;w.held+=20000;return json(state)}
+  throw Error('unexpected operation')
+ };
+ const window=new El('window'),location={search:'',assign:s=>actions.push(s)};
+ runInNewContext(readFileSync(new URL('../member.js',import.meta.url),'utf8'),
+  {window,location,crypto:webcrypto,document:doc,AbortController,URLSearchParams,fetch,setTimeout,clearTimeout,setInterval(){}});
+ const find=(e,text)=>e.all().find(b=>b.textContent===text);
+ const click=async(e,text)=>{const b=find(e,text);assert.ok(b,text);await b.click();await turn()};
+ await turn();
+ return {lot:lots,wallet,body,w,item,cart,ticket,window,calls,actions,find,click,el}
+}
+const start='Nạp ví 20.000₫ qua QR',confirm='Xác nhận nạp qua Sapo',join='Cọc 20.000₫ bằng ví SCM';
+const resume='Tiếp tục nạp ví',again='Tôi chưa đặt đơn · Mở lại Sapo';
+const old={kind:'deposit',status:'review',expires:1,legacySwitch:true,code:'SCMA'+'B'.repeat(24)};
+const exact={item_count:1,items:[{variant_id:244307329,quantity:1}],total_price:20000,total_discount:0,note:'SCMA'+'F'.repeat(24)};
+
+test('Sign-in and explicit activation before funding. No public inline QR',async()=>{
+ const guest=await view({guest:true,state:{opened:false,wallet:null}});
+ assert.equal(guest.find(guest.lot,'Đăng nhập để tham gia').href,'/account/login?returnUrl=/dau-gia');
+ assert.ok(!guest.find(guest.lot,start));
+ const s=await view({state:{opened:false,wallet:null}});
+ await s.click(s.lot,'Kích hoạt ví để tham gia');
+ await s.click(s.body,'Xác nhận kích hoạt');
+ assert.deepEqual(s.actions,['open']);
+ assert.ok(s.find(s.wallet,start)&&s.find(s.lot,start));
+ assert.ok(!s.find(s.lot,'Cọc 20.000₫ bằng QR Sapo'));
+ for(const options of [{state:{live:false}},{item:{topupReady:false}},{item:{readOnly:true}},{item:{held:true}},{item:{status:'upcoming'}},{item:{practice:false},state:{manager:true}},{item:{intent:old,practice:false}},{item:{intent:{...old,legacySwitch:false}}},{wallet:{free:20000}},{resume:true,ticket:{status:'review'}},{resume:true,ticket:{status:'waiting'}}]){
+  const t=await view(options);assert.ok(!t.find(t.wallet,start)&&!t.find(t.lot,start)&&!t.find(t.lot,resume));assert.deepEqual(t.calls,[])
+ }
+});
+test('One explicit 20k load, native checkout, back navigation and a separate hold without bidding',async()=>{
+ const s=await view();
+ await s.click(s.wallet,start);
+ assert.deepEqual(s.actions,[]);
+ const words=s.body.all().map(el=>el.textContent).join(' ');
+ assert.match(words,/5 phút.*Chuyển khoản QR tự động.*Đặt hàng.*Quét QR một lần.*quay lại Đấu giá/);
+ const go=s.find(s.body,confirm);
+ await Promise.all([go.click(),go.click()]);
+ assert.deepEqual(s.actions,['read','topup','read','checkout','read','add','read','note','read','/checkout']);
+ const [req,lease]=s.calls;
+ assert.equal(req.amount,20000);assert.equal(req.lot,'LOT');assert.equal(req.confirm,'topup');assert.match(req.key,/^[a-f0-9-]{36}$/);
+ assert.equal(lease.code,s.ticket.code);assert.equal(s.cart.note,lease.code);
+ s.ticket.status='waiting';s.window.onpageshow({persisted:true});await turn();
+ assert.ok(s.find(s.lot,'Kiểm tra giao dịch'));assert.ok(!s.find(s.lot,join));
+ s.ticket.status='paid';s.w.free=20000;
+ await s.click(s.lot,'Kiểm tra giao dịch');
+ assert.ok(s.find(s.wallet,'Đã nạp 20.000₫ vào ví.'));
+ await s.click(s.lot,join);assert.equal(s.calls.length,2);
+ await s.click(s.body,'Xác nhận cọc 20.000₫');
+ assert.deepEqual(s.calls.map(c=>c.op),['topup','checkout','join']);
+ assert.equal(s.calls[2].method,'wallet');assert.equal(s.calls[2].amount,20000);
+ assert.ok(s.find(s.lot,'Đặt giá tối đa'));assert.ok(!s.find(s.lot,start)&&!s.find(s.wallet,start))
+});
+test('A previous rehearsal transaction requires a specific disclaimer and reference',async()=>{
+ for(const free of [0,20000]){
+  const s=await view({item:{intent:old},wallet:{free}});
+  await s.click(s.lot,free?join:start);
+  assert.ok(s.body.all().some(el=>el.textContent?.includes('Không thanh toán đơn cọc cũ')));
+  assert.equal(s.actions.length,0);
+  await s.click(s.body,'Tôi chưa chuyển đơn cũ · '+(free?'Cọc từ ví':'Mở Sapo'));
+  assert.equal(s.calls[0].op,free?'join':'topup');assert.equal(s.calls[0].previous,old.code)
+ }
+});
+test('Refuse unrelated cart or note before mint, before lease and after lease',async()=>{
+ for(const [options,actions] of [
+  [{cart:exact},['read']],[{cart:{note:'keep'}},['read']],[{cart:{items:[{}]}},['read']],
+  [{afterTopup:{note:'keep'}},['read','topup','read']],
+  [{afterLease:{note:'keep'}},['read','topup','read','checkout','read']]
+ ]){
+  const s=await view(options);await s.click(s.lot,start);await s.click(s.body,confirm);
+  assert.deepEqual(s.actions,actions)
+ }
+});
+test('An exact resume never touches the existing item. Any mismatch blocks even the lease',async()=>{
+ for(const diff of [null,{note:''},{note:'retail'},{total_price:20001},{total_discount:1},{total_discounts:1},{items:[{variant_id:244307329,quantity:2}]},{items:[{variant_id:244307328,quantity:1}]}]){
+  const s=await view({resume:true,cart:{...exact,...diff}});await s.click(s.lot,resume);await s.click(s.body,again);
+  assert.deepEqual(s.actions,diff?['read']:['read','checkout','read','read','/checkout'])
+ }
+});
+test('No checkout after wrong ticket, expiry, denial, discount or unconfirmed add',async()=>{
+ for(const options of [{ticket:{code:'bad'}},{ticket:{status:'waiting'}},{ticket:{amount:1}},{ticket:{variant:'1'}},{ticket:{expires:1}},{returned:{code:'wrong'}},{returned:{amount:1}},{lease:{verified:false}},{lease:{ready:false}},{lease:{now:Date.now()/1000+310}},{added:{total_discount:1}},{added:{note:'keep'}},{lost:true}]){
+  const s=await view(options);await s.click(s.lot,start);await s.click(s.body,confirm);
+  assert.ok(!s.actions.includes('/checkout')&&!s.actions.includes('note'));
+  if(options.lost){
+   await s.click(s.body,'Đóng và cập nhật ví');
+   await s.click(s.lot,resume);await s.click(s.body,again);
+   assert.equal(s.actions.filter(a=>a==='add').length,1)
+  }else if(!options.added)assert.ok(!s.actions.includes('add'))
+ }
+});

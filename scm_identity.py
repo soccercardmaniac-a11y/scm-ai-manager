@@ -145,7 +145,7 @@ def install(mcp,key,secret,info,engine):
     def handle(data):
         action=data.get('op')
         if action=='challenge':return challenge(time.time())
-        require(type(action) is str and action in ('view','open','bid','practiceBid','join','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
+        require(type(action) is str and action in ('view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
             return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))
@@ -160,11 +160,20 @@ def install(mcp,key,secret,info,engine):
                 require(manager,'forbidden',403)
                 from scm_checkout import inspect_expired
                 return inspect_expired(engine,cid,data.get('code'))
-            if manager and action in ('join','maxBid'):
+            if manager and action in ('join','maxBid','topup'):
                 from scm_exercise import find
                 require(type(data.get('lot')) is str,'invalid',400)
                 with engine.db.tx() as tx:
                     require(find(engine.db,tx,data['lot']),'owner_bid',403)
+            # Old public tabs must not generate more server-side Sapo orders.
+            if action in ('bid','practiceBid','join'):
+                require(data.get('method')!='qr','offline')
+            if action=='directQR' and data.get('refreshOnly') is not True:
+                from scm_public import PRIVATE
+                require(type(data.get('code')) is str,'invalid')
+                with engine.db.tx() as tx:
+                    require(tx.one("""SELECT 1 FROM scma_intent WHERE code=? AND cid=?
+                           AND (oid IS NOT NULL OR lot=?)""",data['code'],cid,PRIVATE),'offline')
             result=engine.handle(cid,data)
             result['manager']=manager
             if action=='view' and data.get('desk') is True and not os.environ.get('SCM_AUCTION_OWNER_REF'):

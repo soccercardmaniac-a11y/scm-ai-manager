@@ -163,11 +163,15 @@ class Proxy(unittest.TestCase):
         scm_identity.install(api,'test',KEY,self.engine.info,self.engine)
         with TestClient(api.streamable_http_app()) as c:
             c.headers.update({'origin':scm_identity.HOST})
-            for op in ('join','maxBid'):
+            for op in ('join','maxBid','topup'):
                 resp=c.post('/scm/auction/v1',json=cmd(op,proof=proof(),lot=sale,amount=HOLD,method='qr',price=1000000,version=0))
                 self.assertEqual((resp.status_code,resp.json()['error']),(403,'owner_bid'))
+            # Stale public forms are retired even for the owner in a rehearsal.
             resp=c.post('/scm/auction/v1',json=cmd('join',proof=proof(),lot=lot,amount=HOLD,method='qr'))
+            self.assertEqual((resp.status_code,resp.json()['error']),(409,'offline'))
+            resp=c.post('/scm/auction/v1',json=cmd('topup',proof=proof(),lot=lot,amount=HOLD))
             self.assertEqual(resp.status_code,200)
+            self.assertEqual(resp.json()['ticket']['kind'],'topup')
         for item in (PILOT,PRIVATE):self.assertRaises(Stop,self.join,item,OWNER)
 
     def test_free_demo_not_chargeable(self):

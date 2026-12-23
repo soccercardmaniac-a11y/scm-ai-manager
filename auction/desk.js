@@ -368,7 +368,7 @@ export async function mount(host,ticket,showPrivateQR){
    const check=!showPrivateQR?'':!privateStatus||active?
     '<div class="bar">'+btn('privateQR',active?'Xem lại QR riêng':'Kiểm tra QR riêng 20.000₫')+'</div>':
     '<p>Đơn kiểm tra riêng · '+paymentBadge(privateStatus.status)+'</p>';
-   return '<h2>Cọc qua QR Sapo</h2><p>Đã bật nhận cọc. Mỗi người cọc 20.000₫ một lần cho mỗi phiên.</p>'+
+   return '<h2>Ví SCM và cọc đấu giá</h2><p>Khách đăng nhập và nạp ví qua trang thanh toán QR của Sapo khi thiếu số dư. Mỗi người tự cọc 20.000₫ từ ví một lần cho mỗi phiên. Nạp ví chưa phải là đặt cọc.</p>'+
     check+
     (test?`<p>${test.status==='open'?'Phiên thử kết thúc lúc '+date(test.stop)+' (giờ Việt Nam).':'Phiên thử đã kết thúc.'} Toàn bộ cọc được hoàn về ví SCM khi chốt phiên.</p><div class="bar">${btn('detail','Chi tiết phiên thử','',test.id)}${back}</div>`:
      data.items.some(i=>['open','upcoming'].includes(i.status))?'':
@@ -452,7 +452,7 @@ export async function mount(host,ticket,showPrivateQR){
   const due=wins.filter(i=>!i.paid).reduce((total,i)=>total+i.due,0);
   const lot=i=>btn('detail',i.title,'link',i.id);
   $('#pane').innerHTML=`<div class="stack"><section class="panel">${wins.length?`<div class="bar between pad"><h2>Thanh toán sau đấu giá</h2><b>Chờ thu ${cash(due)}</b></div>${grid(['Phiên','Người thắng','Giá thắng','Sau trừ cọc','Trạng thái'],wins.map(i=>[lot(i),who(i.leader),cash(i.price),cash(i.due),badge(i.paid?'paid':'unpaid')]))}`:noItems('Chưa có phiên thắng','Khi chốt phiên, hệ thống sẽ trừ 20.000₫ tiền cọc vào giá thắng.')}</section>
-   ${data.review.length?`<section class="panel"><h2 class="pad">Giao dịch cần đối soát</h2>${grid(['Phiên','Khách hàng','Đơn Sapo','Mã đối soát','Số tiền'],data.review.map(o=>[btn('detail',o.lot,'link',o.lot),who(o.cid),esc(o.oid||'—'),esc(o.code),cash(o.amount)]))}<p class="pad">Kiểm tra đơn và chứng từ trong Sapo. Hệ thống chưa tự ghi nhận các khoản này.</p></section>`:''}</div>`
+   ${data.review.length?`<section class="panel"><h2 class="pad">Giao dịch cần đối soát</h2>${grid(['Phiên','Khách hàng','Đơn Sapo','Mã đối soát','Số tiền'],data.review.map(o=>[o.kind==='topup'?'Nạp ví':btn('detail',o.lot,'link',o.lot),who(o.cid),esc(o.oid||'—'),esc(o.code),cash(o.amount)]))}<p class="pad">Kiểm tra đơn và chứng từ trong Sapo. Hệ thống chưa tự ghi nhận các khoản này.</p></section>`:''}</div>`
   $('#pane .stack').insertAdjacentHTML('afterbegin',qrPanel())
  }
  function withdrawals(){
@@ -504,14 +504,14 @@ export async function mount(host,ticket,showPrivateQR){
     if(i.id!==id||i.phase!=='draft')throw Error('changed');
     const stop=(Math.floor((current.now+25200)/86400)+1)*86400-25200;
     const who=owner?'Mọi người đều xem được. Chỉ tài khoản quản trị này được thử cọc và trả giá.':'Mọi tài khoản đăng nhập đều được thử cọc và trả giá.';
-    if(!await ask('Mở phiên thử đến hết hôm nay?',i.title+'\nMở ngay đến '+date(stop-1)+' (giờ Việt Nam). Khởi điểm 0₫, bước 10.000₫. Không bán sản phẩm.\n'+who+'\nCọc thật 20.000₫ một lần qua ví hoặc QR Sapo. Khi chốt, hoàn toàn bộ cọc đã xác nhận vào ví SCM, kể cả người dẫn đầu.',owner?'Mở thử cho quản trị đến hết ngày':'Mở thử công khai đến hết ngày'))return;
+    if(!await ask('Mở phiên thử đến hết hôm nay?',i.title+'\nMở ngay đến '+date(stop-1)+' (giờ Việt Nam). Khởi điểm 0₫, bước 10.000₫. Không bán sản phẩm.\n'+who+'\nCọc thật 20.000₫ một lần từ ví SCM. Có thể nạp ví qua QR Sapo. Khi chốt, hoàn toàn bộ cọc đã xác nhận vào ví SCM, kể cả người dẫn đầu.',owner?'Mở thử cho quản trị đến hết ngày':'Mở thử công khai đến hết ngày'))return;
     const saved=await change('exercise',{id,rev:i.rev,opening:0,step:10000,duration:'today',stop,audience:owner?'owner':'public',amount:20000});
     await refresh();return details(saved.id)
    }
    case 'rehearse':case 'practiceQR':{
     const i=current.item,amount=action==='practiceQR'?20000:0;
     if(i.id!==id||i.phase!=='draft')throw Error('changed');
-    if(!await ask('Mở phiên thử công khai 2 phút?',i.title+'\nMở ngay từ 0₫, bước 10.000₫. Không chốt bán. Bản nháp gốc được giữ nguyên.\n'+(amount?'Mỗi người cọc thật 20.000₫ từ ví hoặc QR. Hết giờ hoàn toàn bộ về ví SCM.':'Không thu tiền và không tạo đơn hàng.'),amount?'Mở thử có cọc thật':'Mở thử miễn phí'))return;
+    if(!await ask('Mở phiên thử công khai 2 phút?',i.title+'\nMở ngay từ 0₫, bước 10.000₫. Không chốt bán. Bản nháp gốc được giữ nguyên.\n'+(amount?'Mỗi người cọc thật 20.000₫ từ ví SCM. Có thể nạp ví qua QR Sapo. Hết giờ hoàn toàn bộ về ví SCM.':'Không thu tiền và không tạo đơn hàng.'),amount?'Mở thử có cọc thật':'Mở thử miễn phí'))return;
     const saved=await change('exercise',{id,rev:i.rev,opening:0,step:10000,duration:120,amount});
     await refresh();return details(saved.id)
    }

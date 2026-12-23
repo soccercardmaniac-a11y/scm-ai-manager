@@ -38,14 +38,19 @@ def verdict(q,order,rows,gateway,t,*,trial_recheck=False,pilot_recheck=False):
     ids=[v for v in (order.get('customer_id'),customer.get('id') if isinstance(customer,dict) else None) if v is not None]
     if not ids or not all(canonical_id(v)==q['cid'] for v in ids):return 'review'
     if not q['created']<=instant(order.get('created_on'))<q['expires']:return 'review'
-    if q['kind'] not in ('deposit','balance') or q['amount']<=0 or q['kind']=='deposit' and q['amount']!=HOLD:return 'review'
+    if q['kind'] not in ('deposit','topup','balance') or q['amount']<=0:return 'review'
+    if q['kind'] in ('deposit','topup') and q['amount']!=HOLD:return 'review'
+    if q['kind']=='topup':
+        from scm_public import WALLET,VARIANT,SKU
+        if (q.get('lot')!=WALLET or q.get('variant')!=VARIANT or q.get('sku')!=SKU or
+                not re.fullmatch(r'SCMA[0-9A-F]{24}',q['code'])):return 'review'
     if vnd(order.get('total_price'))!=q['amount'] or vnd(order.get('total_discounts'))!=0 or order.get('discount_codes'):return 'review'
     lines=order.get('line_items')
     if not isinstance(lines,list) or len(lines)!=1 or not isinstance(lines[0],dict):return 'review'
     line=lines[0]
     if canonical_id(line.get('variant_id'))!=q['variant'] or line.get('sku')!=q['sku']:return 'review'
     if type(line.get('quantity')) is not int or line['quantity']!=1 or vnd(line.get('price'))!=q['amount']:return 'review'
-    if q['kind']=='deposit' and line.get('requires_shipping') is not False:return 'review'
+    if q['kind'] in ('deposit','topup') and line.get('requires_shipping') is not False:return 'review'
     shipping=order.get('shipping_lines')
     if not isinstance(shipping,list) or any(not isinstance(x,dict) or vnd(x.get('price'))!=0 for x in shipping):return 'review'
     if not isinstance(rows,list):return 'review'
@@ -67,15 +72,15 @@ def verdict(q,order,rows,gateway,t,*,trial_recheck=False,pilot_recheck=False):
     if r.get('payment_method_id') is not None and canonical_id(r['payment_method_id'])!='7665769':return 'review'
     at=instant(r.get('created_on'))
     if not instant(order.get('created_on'))<=at<q['expires'] or at>=t+1:return 'review'
-    # Only tests without winners allow late discovery. A late payment, a
+    # Only wallet funding and tests without winners allow late discovery. A late payment, a
     # closed sale or a normal bid never qualify for a retrospective hold.
     if t>=q['expires']:
-        from scm_public import PILOT,PRIVATE
+        from scm_public import PILOT,PRIVATE,WALLET
         owner=trial_recheck and re.fullmatch(r'SCMT[0-9A-F]{24}',q['code'])
         # pilot_recheck is set only by the ledger after checking the reserved
         # pilot or a stored no-sale rehearsal. The client cannot set it.
-        public=pilot_recheck and (q.get('lot') in (PILOT,PRIVATE) or re.fullmatch(r'SCM-[0-9A-F]{12}',q.get('lot',''))) and re.fullmatch(r'SCMA[0-9A-F]{24}',q['code'])
-        if q['kind']!='deposit' or not (owner or public):return 'review'
+        public=pilot_recheck and (q.get('lot') in (PILOT,PRIVATE,WALLET) or re.fullmatch(r'SCM-[0-9A-F]{12}',q.get('lot',''))) and re.fullmatch(r'SCMA[0-9A-F]{24}',q['code'])
+        if q['kind'] not in ('deposit','topup') or not (owner or public):return 'review'
     if not reference(order,r):return 'review'
     paid_at=instant(order.get('paid_on'))
     if not q['created']<=paid_at<min(q['expires'],t+1):return 'review'
