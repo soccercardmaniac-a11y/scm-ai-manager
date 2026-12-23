@@ -163,7 +163,7 @@ def _create(db,api,c,q):
 
 def _ensure_display(db,api,c,q):
     """Synchronise exactly one existing SCM checkout SKU, never a retail item."""
-    from scm_desk import photo_bytes
+    from scm_desk import photo_bytes,photo_url
     with db.tx() as tx:
         tx.do('INSERT OR IGNORE INTO scma_win_display(lot) VALUES(?)',q['lot'])
         d=tx.one('SELECT * FROM scma_win_display WHERE lot=?',q['lot'])
@@ -195,16 +195,29 @@ def _ensure_display(db,api,c,q):
     photo=read_photo()
     receipt=d['image_id']
     if not photo:
-        # If the network failed after a POST, reconcile by GET. Never blindly
-        # upload again on a timeout and never replace other product images.
-        require(not d['uploading'] and not receipt,'image_pending')
+        # Old attachment-only uploads use marker 1. Before the one-time
+        # switch to a first-party source, confirm the product still has no
+        # images. A timeout in either new method never replays a write.
+        legacy=(d['uploading']==1 and d['issue'] in ('http_422','image_pending') and d['retry_at']>0)
+        require((not d['uploading'] or legacy) and not receipt,'image_pending')
         raw=photo_bytes(db,q['lot'],key,False)
         require(hashlib.sha256(raw).hexdigest()==key and raw.startswith(b'\xff\xd8'),'image')
+        if legacy:
+            require(not read_photo(),'image_pending')
         with db.tx() as tx:
-            require(tx.do("""UPDATE scma_win_display SET uploading=1 WHERE lot=? AND uploading=0
-                          AND synced=0 AND image_id IS NULL""",q['lot']).rowcount==1,'changed')
-        res=c.post(ADMIN+path,json={'image':dict(filename=filename,position=1,
-                    attachment=base64.b64encode(raw).decode('ascii'))})
+            require(tx.do("""UPDATE scma_win_display SET uploading=2 WHERE lot=? AND uploading=?
+                          AND synced=0 AND image_id IS NULL""",q['lot'],d['uploading']).rowcount==1,'changed')
+        src=photo_url(q['lot'],key)
+        # Use the exact published auction cover, never a remote URL supplied
+        # by a bidder. Sapo can import this JPEG without a base64 body.
+        res=c.post(ADMIN+path,json={'image':{'src':src}})
+        if getattr(res,'status_code',None)==422 and not legacy:
+            require(not read_photo(),'image_pending')
+            with db.tx() as tx:
+                require(tx.do('UPDATE scma_win_display SET uploading=3 WHERE lot=? AND uploading=2',
+                              q['lot']).rowcount==1,'changed')
+            res=c.post(ADMIN+path,json={'image':dict(filename=filename,position=1,
+                        attachment=base64.b64encode(raw).decode('ascii'))})
         if getattr(res,'status_code',None)==429:
             with db.tx() as tx:tx.do('UPDATE scma_win_display SET uploading=0 WHERE lot=?',q['lot'])
             raise Stop('quota')
@@ -219,7 +232,7 @@ def _ensure_display(db,api,c,q):
     if receipt:
         require(receipt==canonical_id(photo['id']),'image_id')
     else:
-        require(urlsplit(photo['src']).path.split('/')[-1].lower().startswith(filename[:-4]),'image_id')
+        require(urlsplit(photo['src']).path.split('/')[-1].lower().startswith((filename[:-4],key)),'image_id')
     with db.tx() as tx:
         tx.do("""UPDATE scma_win_display SET image_id=?,uploading=0,synced=?,retry_at=0,issue=NULL
               WHERE lot=?""",canonical_id(photo['id']),db.now(),q['lot'])
@@ -576,7 +589,7 @@ def sync_catalog(engine):
     # customer details, prices, filenames or payment references in health data.
     with db.tx() as tx:
         now=db.now()
-        entries=tx.rows("""SELECT s.lot,s.leader,p.state,p.pid,p.cid,d.synced,d.retry_at,d.issue
+        entries=tx.rows("""SELECT s.lot,s.leader,p.state,p.pid,p.cid,d.synced,d.retry_at,d.issue,d.uploading,d.image_id
                  FROM scma_sale s LEFT JOIN scma_winpay p ON p.lot=s.lot
                  LEFT JOIN scma_win_display d ON s.lot=d.lot
                  WHERE s.status='won' AND s.deadline>? AND s.stop<=? AND s.bids>0
@@ -593,6 +606,9 @@ def sync_catalog(engine):
                 todo.append(e['lot'])
         previous=engine.info.get('winner_products',{})
         report=dict(eligible=len(entries),ready=ready,review=review,checkedAt=now,
+                    linked=sum(bool(e['pid']) for e in entries),
+                    pictures=sum(bool(e['image_id']) for e in entries),
+                    pendingImages=sum(bool(e['uploading']) for e in entries),
                     created=previous.get('created',0),upgraded=previous.get('upgraded',0))
         issue=next((e['issue'] for e in entries if e['issue'] and not e['synced']),None)
         if issue:report['issue']=issue
@@ -604,7 +620,15 @@ def sync_catalog(engine):
                 report[outcome]+=1
                 report['ready']+=1
         except Exception as ex:
-            if isinstance(ex,httpx.HTTPStatusError):reason='http_'+str(ex.response.status_code)
+            if isinstance(ex,httpx.HTTPStatusError):
+                action=ex.request.method.lower()
+                target='image' if ex.request.url.path.endswith('/images.json') else 'product'
+                try:
+                    errors=ex.response.json().get('errors',{})
+                    fields=sorted(set(errors) & {'base','image','src','file','filename','attachment','position',
+                                  'product','product_id','name','alias','tags','sku','variants','price','variant'})
+                except Exception:fields=[]
+                reason='_'.join([action,target,str(ex.response.status_code),*fields])
             elif isinstance(ex,Stop):reason=ex.reason
             else:reason=type(ex).__name__
             with db.tx() as tx:

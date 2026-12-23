@@ -24,8 +24,9 @@ class Fake:
     def client(self):return nullcontext(self)
     def post(self,url,json):
         if url.endswith('/admin/products/10/images.json'):
-            assert not self.images and json['image']['attachment']
-            image=dict(id=12,product_id=10,position=1,src='https://cdn.example/'+json['image']['filename'])
+            source=json['image'].get('src','')
+            assert not self.images and (source.startswith('https://scm-ai-manager.onrender.com/scm/auction/media/SCM-') or json['image']['attachment'])
+            image=dict(id=12,product_id=10,position=1,src='https://cdn.example/'+(source.rsplit('/',1)[-1] or json['image']['filename']))
             self.images.append(image)
             return SimpleNamespace(raise_for_status=lambda:None,json=lambda:{'image':deepcopy(image)})
         assert url.endswith('/admin/products.json')
@@ -300,6 +301,18 @@ class Payment(TestCase):
             self.assertEqual(self.engine.info['winner_products']['ready'],1)
         self.assertEqual(self.api.calls,1)
         self.assertEqual(len(self.api.images),1)
+
+    def test_recover_legacy_rejection_on_existing_product_only(self):
+        pay.sync_catalog(self.engine)
+        self.api.images.clear()
+        with self.db.tx() as tx:
+            tx.do("""UPDATE scma_win_display SET uploading=1,image_id=NULL,issue='image_pending',
+                     synced=0,retry_at=? WHERE lot=?""",self.t-1,self.lot)
+        pay.sync_catalog(self.engine)
+        self.assertEqual(self.engine.info['winner_products']['ready'],1)
+        self.assertEqual(self.api.calls,1)
+        self.assertEqual(len(self.api.images),1)
+        self.assertFalse(self.api.p['published_on'])
 
     def test_timeout_on_product_post_holds_without_duplicate_or_stock(self):
         post=self.api.post
