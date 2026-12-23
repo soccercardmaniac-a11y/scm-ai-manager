@@ -100,13 +100,15 @@ function withdraw(){
  show('Yêu cầu rút tiền',pair('Khả dụng',vnd(state.wallet.free)),p('Số tiền muốn rút (đồng)'),input,p('Khoản này sẽ được giữ lại đến khi SCM đối soát. SCM sẽ liên hệ trực tiếp để xác nhận thông tin nhận tiền.'),button('Gửi yêu cầu rút',()=>{if(input.reportValidity())submit('withdraw',{amount:Number(input.value)})}))
 }
 const labelOf=i=>i.practice?i.title.replace(/^\[Thử (?:2 phút|đến hết ngày)\] /,''):(i.title||'Sản phẩm đấu giá');
-function galleryFor(item){
+let selectedPhoto=0;
+function galleryFor(item,path){
  const pics=item.photos?.length?item.photos:[item.image];
  const gallery=make('div',undefined,'sl-gallery');
- const enlarge=button('',()=>zoom(0),'sl-photo');
- const image=make('img');image.alt=labelOf(item);image.loading='lazy';image.src=pics[0];image.decoding='async';
- enlarge.setAttribute('aria-label','Xem ảnh lớn của '+labelOf(item));
- enlarge.append(image,make('span',pics.length>1?'Xem '+pics.length+' ảnh':'Phóng to'));
+ let index=direct&&pics[selectedPhoto]?selectedPhoto:0;
+ const enlarge=path?link('',path,'sl-photo'):button('',()=>zoom(index),'sl-photo');
+ const image=make('img');image.alt=labelOf(item);image.loading=direct?'eager':'lazy';image.src=pics[index];image.decoding='async';
+ enlarge.setAttribute('aria-label',(path?'Xem chi tiết ':'Xem ảnh lớn của ')+labelOf(item));
+ enlarge.append(image,make('span',path?'Xem chi tiết →':pics.length>1?'Xem '+pics.length+' ảnh':'Phóng to'));
  const zoom=index=>{
   const large=make('img');large.src=pics[index];large.alt=labelOf(item);large.style.cssText='width:100%;max-height:64vh;object-fit:contain';
   const nav=make('div',undefined,'sl-head');
@@ -116,7 +118,15 @@ function galleryFor(item){
  gallery.append(enlarge);
  if(pics.length>1){
   const thumbs=make('div',undefined,'sl-thumbs');
-  pics.forEach((src,k)=>{const b=button('',()=>zoom(k),'sl-thumb'),img=make('img');img.loading='lazy';img.src=src;img.alt='Ảnh '+(k+1);b.append(img);thumbs.append(b)});
+  pics.forEach((src,k)=>{
+   const b=button('',()=>{
+    if(!direct)return zoom(k);
+    selectedPhoto=index=k;image.src=src;
+    for(const child of thumbs.children)child.setAttribute('aria-pressed',String(child===b))
+   },'sl-thumb'),img=make('img');
+   if(direct)b.setAttribute('aria-pressed',String(k===index));
+   img.loading='lazy';img.src=src;img.alt='Ảnh '+(k+1);b.append(img);thumbs.append(b)
+  });
   gallery.append(thumbs)
  }
  return gallery
@@ -592,22 +602,55 @@ function shareButton(i){
  b.insertAdjacentHTML('afterbegin','<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.5l6.8-4m-6.8 7 6.8 4"/></svg>');
  return b
 }
+function productInfo(i){
+ const block=make('section',undefined,'sl-description');
+ const {boxes,packs,cards,notes}=i.specs||{};
+ const facts=make('div',undefined,'sl-facts');
+ function fact(n,unit,caption){
+  if(!n)return;
+  const el=make('div');
+  el.append(make('strong',n.toLocaleString('vi-VN')+' '+unit),make('span',caption));facts.append(el)
+ }
+ fact(boxes,'box','Số lượng');
+ fact(packs,'pack',boxes?'Mỗi box':'Số lượng');
+ fact(cards,'thẻ','Mỗi pack');
+ if(packs&&cards)fact((boxes||1)*packs*cards,'thẻ','Tổng cộng');
+ if(direct)block.append(make('h3',facts.childElementCount||notes?'Cấu hình sản phẩm':'Chi tiết sản phẩm'));
+ if(facts.childElementCount)block.append(facts);
+ for(const text of [notes,i.description]){
+  if(text)for(const line of text.trim().split(/\r?\n(?:[ \t]*\r?\n)+/))block.append(p(line))
+ }
+ return block
+}
 function lot(i){
  const article=make('article',undefined,'sl-panel sl-lot');
  article.dataset.lot=i.id;
- if(i.image||i.photos?.length)article.append(galleryFor(i));else article.classList.add('sl-no-pic');
+ const path=!direct&&validCode(i.shareCode)?sharePath(i.shareCode):'';
+ if(i.image||i.photos?.length)article.append(galleryFor(i,path));else article.classList.add('sl-no-pic');
  const info=make('div',undefined,'sl-details'),head=make('div',undefined,'sl-head sl-status');
  const status=i.paused?'Tạm dừng':i.practice?'Phiên thử • Không bán':!sale(i)?'Xem trước':active(i)?'Đang mở':i.status==='upcoming'?(i.start>clock()?'Sắp mở':'Đang cập nhật'):i.status==='empty'?'Không có lượt đặt':i.status==='open'?'Đang chốt':'Đã kết thúc';
  head.append(make('span',status,active(i)?'sl-live':'sl-muted'));
  if(i.status==='upcoming'&&i.start>clock())head.append(countdown('Mở sau',i.start));
  else if(!i.paused&&i.status==='open'&&i.end>clock())head.append(countdown('Còn',i.end));
- info.append(head,make('h2',labelOf(i)));
+ const title=make('h2');
+ if(path){
+  title.append(link(labelOf(i),path,'sl-open'));
+  article.classList.add('sl-clickable');
+  article.onclick=e=>{
+   if(e.target.closest('button,a,details,input')||window.getSelection()?.toString())return;
+   location.assign(path)
+  }
+ }else title.textContent=labelOf(i);
+ info.append(head,title);
  const more=grid?make('details'):info;
- if(grid)more.append(make('summary','Chi tiết'));
- if(i.description){
-  const desc=make('div',undefined,'sl-description');
-  for(const paragraph of i.description.trim().split(/\r?\n(?:[ \t]*\r?\n)+/))desc.append(p(paragraph));
-  more.append(desc)
+ if(grid)more.append(make('summary','Xem nhanh'));
+ const desc=i.description||i.specs?productInfo(i):null;
+ if(!direct&&desc){
+  if(path&&!grid){
+   const {packs,cards,boxes}=i.specs||{};
+   if(packs&&cards)info.append(p(packs+' pack'+(boxes?'/box':'')+' · '+cards+' thẻ/pack'));
+   info.append(link('Chi tiết sản phẩm →',path,'sl-link'))
+  }else more.append(desc)
  }
  const price=make('div',undefined,'sl-price');
  price.append(p(!i.bids?'Giá khởi điểm':i.status==='open'?'Giá hiện tại':'Giá chốt'),make('strong',vnd(i.price??i.opening)));
@@ -621,7 +664,9 @@ function lot(i){
  if(i.end)more.append(pair('Kết thúc',when(i.end)));
  if(active(i))more.append(pair('Bước giá hiện tại',vnd(i.step||stepFor(i.price))));
  if(grid&&more.children.length>1)info.append(more);
- actions(i,info);article.append(info);return article
+ actions(i,info);
+ if(direct&&desc)info.append(desc);
+ article.append(info);return article
 }
 const filters=[['all','Tất cả'],['open','Đang mở'],['mine','Của tôi'],['wins','Đã thắng']];
 for(const [id,title] of filters){
@@ -629,6 +674,7 @@ for(const [id,title] of filters){
  b.dataset.filter=id;b.setAttribute('aria-pressed',String(id===filter));pick('filters').append(b)
 }
 if(direct){
+ root.classList.add('sl-product');
  grid=false;tools.hidden=line.hidden=pick('filters').hidden=true;
  pick('filters').before(link('← Tất cả phiên đấu giá','/dau-gia','sl-link'))
 }

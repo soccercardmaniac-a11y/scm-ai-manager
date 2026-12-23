@@ -156,3 +156,8 @@ label select{margin-top:6px}
 .overdue small{display:block;margin-top:3px}
 label.attest{display:flex;align-items:flex-start;gap:10px;line-height:1.55;font-weight:500;margin:16px 0}
 label.attest input{flex:none;width:19px;height:19px;accent-color:var(--blue);margin:2px 0}
+.specs{padding:15px;background:#f3f7fd;border:1px solid #deebfa;border-radius:12px}
+.specs .quantities{display:grid;grid-template-columns:repeat(auto-fit,minmax(99px,1fr));gap:12px;margin:14px 0}
+.specs #specs-summary:not(:empty){display:block;color:var(--teal);margin-bottom:12px;font-weight:700}
+.specs .stats{border:0;padding:0;margin-top:9px}
+.specs .lines{margin-top:8px}

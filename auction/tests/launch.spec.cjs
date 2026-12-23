@@ -37,7 +37,7 @@ async function detail(t,props={},live=true){
    Object.assign(item,{id:'SCM-A11111111111',relistedFrom:id,status:'draft',phase:'draft',start:null,stop:null,rev:1,sale:false,leader:null,canRelist:false,unpaidConfirmedAt:null,participants:0,bids:0});
    return ok({id:item.id,saved:true})
   }
-  if(d.op==='save')Object.assign(item,{categoryMode:d.category,category:d.category,stop:d.stop});
+  if(d.op==='save')Object.assign(item,{categoryMode:d.category,category:d.category,stop:d.stop,specs:d.specs});
   if(d.op==='finishSale'){
    if(item.bump){
     Object.assign(item,{bids:2,price:2000,participants:2});
@@ -199,4 +199,32 @@ test('outstanding bank review never offers confirmation or relist',async t=>{
  await page.getByText('Đã kiểm tra trạng thái thanh toán.',{exact:true}).waitFor();
  assert.equal(writes[0].op,'recheckWinner');
  assert.equal(writes[0].price,past.price)
+});
+
+test('optional public box and pack quantities round-trip on a narrow screen',async t=>{
+ const {page,button,writes}=await detail(t,{specs:{boxes:2,packs:6,cards:4,notes:'Ảnh <i>minh họa</i>'}});
+ await page.setViewportSize({width:320,height:820});
+ await button('Chỉnh sửa').click();
+ const field=name=>page.locator('[name='+name+']');
+ assert.equal(await field('cards').inputValue(),'4');
+ assert.equal(await field('notes').inputValue(),'Ảnh <i>minh họa</i>');
+ assert.match(await page.locator('#specs-summary').textContent(),/48 thẻ/);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await field('boxes').fill('');
+ assert.equal(await page.locator('#label-packs').innerText(),'Số pack');
+ await field('packs').fill('0');
+ await button('Lưu nháp').click();
+ assert.deepEqual(writes,[]);
+ await field('packs').fill('3');
+ await field('notes').fill('  <b>Ảnh minh họa</b>  ');
+ await field('category').selectOption('pack');
+ await button('Lưu nháp').click();
+ await button('Chỉnh sửa').waitFor();
+ assert.deepEqual(writes[0].specs,{cards:4,packs:3,notes:'<b>Ảnh minh họa</b>'});
+ assert.equal(await page.locator('.specs .lines').innerText(),'<b>Ảnh minh họa</b>');
+ assert.equal(await page.locator('.specs .lines b').count(),0);
+});
+test('owner can open a published listing at its own public link',async t=>{
+ const {page}=await detail(t,{...running,shareCode:10555});
+ assert.equal(await page.getByRole('link',{name:'Xem trang khách'}).getAttribute('href'),'/dau-gia?page=10555')
 });

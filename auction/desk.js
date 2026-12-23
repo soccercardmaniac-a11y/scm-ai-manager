@@ -225,17 +225,32 @@ export async function mount(host,ticket){
  }
  async function refresh(){data=await api('overview');list()}
 
+ function specsBlock(specs){
+  if(!specs)return '';
+  const {boxes,packs,cards,notes}=specs;
+  const values=(boxes?stat('Số box',boxes):'')+(packs?stat(boxes?'Pack / box':'Số pack',packs):'')+(cards?stat('Thẻ / pack',cards):'');
+  return `<section class="specs"><h3>Quy cách sản phẩm</h3>${values?'<div class="stats">'+values+'</div>':''}${notes?'<p class="lines">'+esc(notes)+'</p>':''}</section>`
+ }
  function editor(i={}){
   if(!i.id){current=null;photos=[]}
   dirty=false;
   const money=(name,title,n,max)=>`<label>${title} (₫)<input name="${name}" type="number" inputmode="numeric" required min="${data.minimum??1}" step="1" max="${max}" placeholder="Nhập số tiền" value="${n??''}"><small id="hint-${name}"></small></label>`;
   const datetime=(name,label)=>`<label>${label}<input name="${name}" type="datetime-local" value="${vn(i[name])}"></label>`;
+  const quantity=(name,label)=>`<label><span id="label-${name}">${label}</span><input name="${name}" type="number" min="1" max="10000" step="1" inputmode="numeric" value="${esc(i.specs?.[name])}"></label>`;
   page(head(i.id?'Sửa bản nháp':'Tạo phiên đấu giá')+`<form id="editor" autocomplete="off">
    <div class="columns"><div class="stack">
     <section class="panel pad stack"><h2>Thông tin sản phẩm</h2>
      <label>Tên sản phẩm<input name="title" maxlength="155" required placeholder="Tên cầu thủ, bộ thẻ, năm phát hành…" value="${esc(i.title)}"></label>
      <label>Loại sản phẩm<select name="category">${Object.entries(categories).map(([v,label])=>`<option value="${v}" ${v===i.categoryMode?'selected':''}>${label}</option>`).join('')}</select><small>Dùng để lọc phiên trên trang đấu giá.</small></label>
      <label>Mô tả <small>(tùy chọn)</small><textarea name="description" maxlength="2400" rows="4" placeholder="Tình trạng, số seri, điểm grading và lưu ý cho người mua">${esc(i.description)}</textarea></label>
+     <section class="specs" aria-labelledby="specs-title">
+      <h3 id="specs-title">Quy cách sản phẩm <small>(tùy chọn)</small></h3>
+      <p class="muted">Bán theo pack thì để trống số box. Nếu chưa rõ số lượng, hãy để trống ô tương ứng.</p>
+      <div class="quantities">${quantity('boxes','Số box')}${quantity('packs','Số pack')}${quantity('cards','Thẻ / pack')}</div>
+      <output id="specs-summary" class="muted" aria-live="polite"></output>
+      <label>Thông tin bổ sung<textarea name="notes" maxlength="800" rows="3" placeholder="Dòng thẻ, loại thẻ đặc biệt, tỉ lệ theo hãng hoặc quy cách phụ kiện…">${esc(i.specs?.notes)}</textarea></label>
+      <small>Khách sẽ thấy nội dung này trên trang chi tiết phiên.</small>
+     </section>
      <div><h3>Ảnh sản phẩm</h3><p class="muted">Tối đa 4 ảnh JPG, PNG hoặc WebP, mỗi ảnh tối đa 20 MB. Ảnh đầu tiên là ảnh bìa.</p></div>
      <div id="photos"></div><label id="drop">${icon('upload')}<b>Chọn ảnh hoặc kéo thả vào đây</b><input aria-label="Tải ảnh sản phẩm" type="file" accept="image/jpeg,image/png,image/webp,.jpg,.jpeg,.jfif,.png,.webp,.heic,.heif,.avif" multiple id="files"></label>
      <div id="check-pictures" hidden>${btn('checkPhotos','Kiểm tra ảnh','','','check')}</div>
@@ -255,6 +270,11 @@ export async function mount(host,ticket){
   const f=$('#editor');
   f.onsubmit=e=>{e.preventDefault();run(()=>save(f,i))};
   const hint=()=>{
+   const {boxes,packs,cards}=f.elements;
+   $('#label-packs').textContent=boxes.value?'Pack / box':'Số pack';
+   const complete=packs.value&&cards.value&&[boxes,packs,cards].every(x=>x.validity.valid);
+   const total=(boxes.valueAsNumber||1)*packs.valueAsNumber*cards.valueAsNumber;
+   $('#specs-summary').textContent=complete?'Tổng số thẻ trong phiên dự kiến là '+total.toLocaleString('vi-VN')+' thẻ.':'';
    const n=f.elements.opening.valueAsNumber;
    const step=data.bands?.find(([upper])=>n<upper)?.[1];
    $('#hint-opening').textContent=n===0?'0₫ · Lượt đầu từ '+cash(step):n>0?cash(n):'';
@@ -311,7 +331,10 @@ export async function mount(host,ticket){
   const start=stamp(d.get('start')),stop=stamp(d.get('stop'));
   if(start&&stop&&start>=stop)throw Error('time');
   if(!d.get('title').trim())throw Error('invalid');
-  const res=await change('save',{id:i.id,rev:i.rev,title:d.get('title').trim(),description:d.get('description').trim(),start,stop,
+  const specs={};
+  for(const key of ['boxes','packs','cards'])if(d.get(key))specs[key]=Number(d.get(key));
+  if(d.get('notes').trim())specs.notes=d.get('notes').trim();
+  const res=await change('save',{specs,id:i.id,rev:i.rev,title:d.get('title').trim(),description:d.get('description').trim(),start,stop,
     opening:Number(d.get('opening')),category:d.get('category'),photos:photos.map(p=>p.value)});
   dirty=false;
   page('<div class="panel pad">Đã lưu nháp. Đang mở bản xem trước… '+btn('list','Danh sách phiên','link')+'</div>');
@@ -415,6 +438,7 @@ export async function mount(host,ticket){
   ${i.relistedFrom?'<div>'+btn('detail','Phiên gốc · '+i.relistedFrom,'link',i.relistedFrom)+'</div>':''}
   ${i.relistConflict?'<p class="note">Cần đối soát lại phiên gốc. Tạm dừng nhận giá và mở thanh toán mới.</p>':''}
   ${i.description?`<p class="lines">${esc(i.description)}</p>`:''}
+  ${specsBlock(i.specs)}
   <div class="stats">${i.pilot?'':stat('Giá khởi điểm',cash(i.opening))+stat(i.proxy?'Bước giá tự động':'Bước giá',cash(i.step))}${i.phase==='listed'&&!i.sale?stat('Cọc mỗi người',cash(i.deposit??data.hold)):stat('Hạn trả tiền',paymentHours(i)+' giờ sau khi chốt')}</div>
   <div class="stats">${stat('Bắt đầu · giờ VN',date(i.start))}${stat('Kết thúc · giờ VN',closing(i))}</div>
   ${i.phase==='listed'?`<div class="stats">${i.pilot?'':stat('Giá công khai',i.bids?cash(i.price):'Chưa có')+stat('Lượt trả giá',i.bids)}${stat('Người tham gia',i.participants)}</div>`:''}
@@ -435,7 +459,8 @@ export async function mount(host,ticket){
    const now=d.now+Math.floor((Date.now()-since)/1000);
    const next=[i.start,i.stop].filter(t=>t>now).sort((a,b)=>a-b)[0];
    const visible=publicNow&&(!i.stop||now<i.stop);
-   area.innerHTML=actions(i,now)+(visible?'<a href="/dau-gia" target="_blank" rel="noopener" class="back">'+icon('eye')+'Xem trang khách</a>':'');
+   const path=Number.isInteger(i.shareCode)?'/dau-gia?page='+i.shareCode:'/dau-gia';
+   area.innerHTML=actions(i,now)+(visible?'<a href="'+path+'" target="_blank" rel="noopener" class="back">'+icon('eye')+'Xem trang khách</a>':'');
    if(!editable){
     if(i.sale&&i.status==='open'&&now<i.stop){
      const edge=now<=i.start?i.start+1:i.stop;

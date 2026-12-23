@@ -43,7 +43,9 @@ async function shop(t,{logged=true,manager=false,lots=[{...lot}],wallet=null,pho
  return {page,calls,state,session,click:label=>page.getByRole('button',{name:label,exact:true}).click()}
 }
 test('bundle fits template and avoids legacy simulator, funding, storage and sensitive customer fields',()=>{
- assert.ok(Buffer.byteLength(markup)<72000);
+ // Match scm_portal.template and reserve space for the deployed proof key.
+ const shipped=markup.replace(script,()=>script.replace(/^[ \t]+/gm,'')).replace('__SERVER_ONLY__','x'.repeat(64));
+ assert.ok(Buffer.byteLength(shipped)<72000);
  assert.equal((markup.match(/__SERVER_ONLY__/g)||[]).length,1);
  assert.doesNotMatch(css+script,/\{\{|\{%|<\/script|<\/style|localStorage|sessionStorage|document\.cookie/);
  assert.doesNotMatch(markup,/customer\.(email|phone|address)|sl-demo|practice\.js|Nạp tiền|Kích hoạt ví/);

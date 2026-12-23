@@ -41,6 +41,8 @@ DB_SCHEMA = (
        photos TEXT NOT NULL, start BIGINT, stop BIGINT, opening BIGINT NOT NULL, step BIGINT NOT NULL,
        phase TEXT NOT NULL CHECK(phase IN ('draft','preview','listed','archived')),
        rev BIGINT NOT NULL, updated BIGINT NOT NULL)""",
+    """CREATE TABLE IF NOT EXISTS scma_specs(
+       lot TEXT PRIMARY KEY REFERENCES scma_item(id), specs TEXT NOT NULL)""",
     """CREATE TABLE IF NOT EXISTS scma_staff_log(
        opid TEXT PRIMARY KEY, cid TEXT NOT NULL, digest TEXT NOT NULL, at BIGINT NOT NULL,
        action TEXT NOT NULL, subject TEXT NOT NULL)""",
@@ -132,7 +134,8 @@ def public_cover(db,code):
 def decorate(tx, out):
     """Only public metadata. A preview never participates in bidding or payments."""
     visible = {item['id']:item for item in out['lots']}
-    rows=tx.rows(f"""SELECT i.*,c.category,r.source,{SHARE_FIELDS} FROM scma_item i LEFT JOIN scma_category c ON c.lot=i.id
+    rows=tx.rows(f"""SELECT i.*,c.category,r.source,p.specs,{SHARE_FIELDS} FROM scma_item i LEFT JOIN scma_category c ON c.lot=i.id
+                    LEFT JOIN scma_specs p ON p.lot=i.id
                     LEFT JOIN scma_share h ON h.lot=i.id LEFT JOIN scma_sale s ON s.lot=i.id
                     LEFT JOIN scma_relist r ON r.child=i.id
                     WHERE i.phase IN ('listed','preview') ORDER BY i.updated DESC""")
@@ -153,6 +156,7 @@ def decorate(tx, out):
             continue
         code=_share_code(row,out['now'],out.get('saleMode'))
         if code and photos:item['shareCode']=code
+        if row['specs']:item['specs']=json.loads(row['specs'])
         if row['source'] and item['status'] in ('open','upcoming','preview','won') and scm_nonpayment.conflict(tx,lot):
             item.update(readOnly=True,paused=True)
             if item.get('winner'):item['checkoutStatus']='review'
@@ -295,12 +299,33 @@ def string(value,limit,allow_blank=False):
     return value
 
 
+def set_specs(tx, lot, specs):
+    """Save only explicit, public product attributes. An empty object clears them."""
+    require(type(specs) is dict and specs.keys() <= {'boxes','packs','cards','notes'}, 'invalid')
+    clean={k:integer(specs[k],1,10000) for k in ('boxes','packs','cards') if k in specs}
+    notes=string(specs.get('notes',''),800,True)
+    if notes:clean['notes']=notes
+    if not clean:
+        tx.do('DELETE FROM scma_specs WHERE lot=?',lot)
+        return
+    tx.do("""INSERT INTO scma_specs(lot,specs) VALUES(?,?)
+             ON CONFLICT(lot) DO UPDATE SET specs=excluded.specs""",
+          lot,json.dumps(clean,ensure_ascii=False))
+
+
+def get_specs(tx, lot):
+    row=tx.one('SELECT specs FROM scma_specs WHERE lot=?',lot)
+    return json.loads(row['specs']) if row else {}
+
+
 def lots(tx,now,sale_mode=False):
-    items=tx.rows("""SELECT i.*,c.category AS categoryMode FROM scma_item i LEFT JOIN scma_category c
-                     ON c.lot=i.id ORDER BY i.updated DESC,i.id""")
+    items=tx.rows("""SELECT i.*,c.category AS categoryMode,p.specs FROM scma_item i LEFT JOIN scma_category c
+                     ON c.lot=i.id LEFT JOIN scma_specs p ON p.lot=i.id ORDER BY i.updated DESC,i.id""")
     active={l['id']:l for l in tx.rows('SELECT * FROM scma_lot ORDER BY start DESC')}
     sales=scm_auctions.admin(tx,now) if sale_mode else {}
     for item in items:
+        specs=item.pop('specs')
+        if specs:item['specs']=json.loads(specs)
         item['photos']=json.loads(item['photos'])
         item['category']=item['categoryMode'] or scm_categories.infer(item['title'])
         item['categoryMode']=item['categoryMode'] or 'auto'
@@ -380,10 +405,12 @@ def save(db,tx,data,t):
         tx.do("UPDATE scma_item SET title=?,description=?,photos=?,start=?,stop=?,opening=?,step=?,rev=rev+1,updated=? WHERE id=?",
               *values,t,old['id'])
         if 'category' in data:scm_categories.store(tx,old['id'],data['category'])
+        if 'specs' in data:set_specs(tx,old['id'],data['specs'])
         return old['id']
     lot='SCM-'+secrets.token_hex(6).upper()
     tx.do("INSERT INTO scma_item VALUES(?,?,?,?,?,?,?,?,'draft',1,?)",lot,*values,t)
     if 'category' in data:scm_categories.store(tx,lot,data['category'])
+    if 'specs' in data:set_specs(tx,lot,data['specs'])
     return lot
 
 
@@ -423,6 +450,12 @@ def detail(db,data):
         db.advance(tx,t)
         item=next((it for it in lots(tx,t,getattr(db,'bid_mode',False)) if it['id']==lot),None)
         require(item,'missing',404)
+        share=tx.one(f"""SELECT i.phase,i.stop,{SHARE_FIELDS} FROM scma_item i
+                        JOIN scma_share h ON h.lot=i.id LEFT JOIN scma_sale s ON s.lot=i.id
+                        WHERE i.id=?""",lot)
+        if share and item['photos']:
+            code=_share_code(share,t,getattr(db,'bid_mode',False))
+            if code:item['shareCode']=code
         history=tx.rows('SELECT action,at FROM scma_staff_log WHERE subject=? ORDER BY at DESC,rowid DESC LIMIT 30',lot)
         if item.get('sale'):
             item['winnerCart']=bool(item['phase']=='listed' and item['status']=='won' and t<item['deadline']

@@ -169,3 +169,9 @@ Chạy `python -m unittest test_scm_identity test_scm_ledger test_scm_ops test_s
 - Mỗi mã chia sẻ được lưu riêng trong SQLite. Trang `/dau-gia?page=N` dùng dải 10001–99999999, tách biệt với các trang ký xác thực đăng nhập. Chỉ phiên được xem công khai mới có ảnh xem trước. Trang chung dùng ảnh thương hiệu SCM.
 - Thiết lập Open Graph nằm trong nhánh riêng của bố cục Sapo. Khi sửa, kiểm tra cả trang chung và trang của một phiên bằng yêu cầu ẩn danh. Ảnh xem trước có thể được mạng xã hội lưu tạm.
 - Thông tin thanh toán và nhận hàng của người thắng nằm trong mục **Đã thắng** và giỏ riêng. Mức tối đa chỉ hiển thị cho chính người đặt khi mở hộp thoại đặt giá.
+
+### Chi tiết sản phẩm trong từng phiên
+
+- Bấm vào ảnh, tên hoặc vùng trống của thẻ phiên công khai để mở đúng đường dẫn chia sẻ. Các thao tác đặt giá, xem lịch sử, xem nhanh và chia sẻ vẫn tách riêng.
+- Trong **Quản lý phiên → Tạo phiên đấu giá → Quy cách sản phẩm**, nhập số box, số pack mỗi box và số thẻ mỗi pack. Nếu chỉ bán pack, bỏ trống số box rồi nhập tổng số pack. Trang chi tiết tính tổng khi đã biết số pack và số thẻ mỗi pack.
+- Với thẻ lẻ hoặc phụ kiện, chỉ cần điền những trường phù hợp. Phần thông tin bổ sung hiển thị công khai. Giữ trống những thông số chưa xác định. Phiên đăng lại dùng quy cách của phiên cũ làm dữ liệu khởi tạo.

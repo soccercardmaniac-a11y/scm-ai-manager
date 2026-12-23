@@ -193,5 +193,6 @@ def apply(tx,data,t,op,checked,cid):
              SELECT ?,title,description,photos,NULL,NULL,opening,step,'draft',1,?
              FROM scma_item WHERE id=?""",draft,t,lot)
     scm_categories.copy_from(tx,lot,draft)
+    tx.do('INSERT INTO scma_specs(lot,specs) SELECT ?,specs FROM scma_specs WHERE lot=?',draft,lot)
     tx.do("INSERT INTO scma_relist(source,child,manager,at) VALUES(?,?,?,?)",lot,draft,cid,t)
     return draft

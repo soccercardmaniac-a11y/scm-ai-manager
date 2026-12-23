@@ -153,3 +153,45 @@ test('range rejects malformed and inverted VND, includes 0 and both endpoints, r
  await page.locator('[data-lot="pack"]').waitFor({state:'detached'});assert.deepEqual(await ids(),['supplies']);
  await click('Khoảng giá');await click('Bỏ khoảng giá');assert.equal((await ids()).length,4)
 });
+test('a lot opens from the photo, title and card without interfering with actions',async t=>{
+ const {page,lots,click}=await shop(t,375);
+ const box=page.locator('[data-lot="box"]');
+ lots[0].specs={boxes:1,packs:10,cards:6,notes:'Có thể gặp thẻ đánh số. <img onerror=bad>'};
+ lots[0].photos=['/img','/img?second'];
+ await page.locator('#sl-refresh').click();
+ await box.getByText('10 pack/box · 6 thẻ/pack').waitFor();
+ const detail='https://shop.test/dau-gia?page=45670101';
+ const check=async()=>{
+  await page.waitForURL(detail);await box.locator('.sl-facts').waitFor();
+  assert.deepEqual(await box.locator('.sl-facts strong').allTextContents(),['1 box','10 pack','6 thẻ','60 thẻ']);
+  assert.equal(await box.locator('.sl-description img').count(),0);
+  assert.ok(await box.getByText(/Có thể gặp thẻ/).isVisible());
+  assert.ok(await box.getByText('Đăng nhập để đặt giá').isVisible())
+ };
+ await box.locator('a.sl-photo').click();await check();
+ for(const width of [320,360,430,560,768,980,1280]){
+  await page.setViewportSize({width,height:830});
+  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
+ }
+ await box.locator('.sl-thumb').nth(1).click();
+ assert.equal(await box.locator('.sl-photo img').getAttribute('src'),'/img?second');
+ lots[0].price=12000;lots[0].bids=1;
+ await page.locator('#sl-refresh').click();await box.getByText('12.000₫',{exact:true}).waitFor();
+ assert.equal(await box.locator('.sl-photo img').getAttribute('src'),'/img?second');
+ await box.locator('.sl-photo').click();await page.getByText('2 / 2').waitFor();await click('Đóng');
+ for(const target of ['h2 a','.sl-price']){
+  await page.getByRole('link',{name:/Tất cả phiên đấu giá/}).click();await click('Lưới');
+  await box.locator(target).click();await check()
+ }
+});
+test('partial product details show only actual specifications, including notes for supplies',async t=>{
+ const {page,lots}=await shop(t);
+ lots[0].specs={boxes:2,packs:10,cards:6};
+ lots[3].specs={notes:'25 cái/gói'};
+ for(const [code,value] of [[45670101,'120 thẻ'],[45670104,'25 cái/gói']]){
+  await page.goto('https://shop.test/dau-gia?page='+code);
+  await page.locator('.sl-description').getByText(value,{exact:true}).waitFor()
+ }
+ assert.equal(await page.locator('.sl-facts').count(),0);
+ assert.ok(await page.locator('[data-lot="supplies"] .sl-stats').getByText('Supplies').isVisible())
+});
