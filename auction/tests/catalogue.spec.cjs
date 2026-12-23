@@ -39,9 +39,10 @@ async function shop(t,width=375){
 }
 test('list and grid keep filters, square pictures, direct actions, details and live updates at mobile and desktop widths',async t=>{
  const {page,lots,ids,click}=await shop(t,320);
- assert.equal(await page.locator('.sl-grid').count(),0);
+ assert.equal(await page.locator('.sl-grid .sl-lot').count(),5);
+ assert.equal(await page.getByRole('button',{name:'Lưới',exact:true}).getAttribute('aria-pressed'),'true');
  assert.equal(await page.locator('.sl-lot .sl-share').count(),5);
- await click('Đang mở');await click('Lưới');
+ await click('Đang mở');
  assert.equal((await ids()).length,4);
  for(const width of [320,375,430,560,980,1280]){
   await page.setViewportSize({width,height:840});
@@ -58,7 +59,26 @@ test('list and grid keep filters, square pictures, direct actions, details and l
  await page.locator('#sl-refresh').click();await page.locator('[data-lot="box"] .sl-price').getByText('80.000₫').waitFor();
  assert.ok(await page.isVisible('[data-lot="box"] .sl-description'));
  await page.reload();await page.waitForSelector('.sl-grid .sl-lot');
- await click('Danh sách');assert.equal(await page.locator('.sl-grid').count(),0)
+ await click('Danh sách');assert.equal(await page.locator('.sl-grid').count(),0);
+ assert.equal(new URL(page.url()).searchParams.get('hien-thi'),'danh-sach');
+ await page.reload();await page.waitForSelector('.sl-lot');
+ assert.equal(await page.locator('.sl-grid').count(),0);
+ assert.equal(await page.getByRole('button',{name:'Danh sách',exact:true}).getAttribute('aria-pressed'),'true');
+ await click('Lưới');assert.equal(new URL(page.url()).searchParams.has('hien-thi'),false);
+ await page.reload();await page.waitForSelector('.sl-grid .sl-lot')
+});
+test('only an explicit list preference opts out of the default grid',async t=>{
+ const {page,click}=await shop(t,1280);
+ for(const suffix of ['','?hien-thi=luoi','?hien-thi=other','?ref=scm#catalogue']){
+  await page.goto('https://shop.test/dau-gia'+suffix);
+  await page.waitForSelector('.sl-grid .sl-lot');
+ }
+ await click('Đang mở');await click('Danh sách');
+ assert.equal(await page.locator('.sl-lot').count(),4);
+ assert.equal(new URL(page.url()).search,'?ref=scm&hien-thi=danh-sach');
+ await click('Lưới');
+ assert.equal(await page.locator('.sl-grid .sl-lot').count(),4);
+ assert.equal(page.url(),'https://shop.test/dau-gia?ref=scm#catalogue')
 });
 test('native sharing and copy give the same canonical URL without current host, tracking or private URL data',async t=>{
  const {page,click,lots}=await shop(t,320);
@@ -155,6 +175,7 @@ test('range rejects malformed and inverted VND, includes 0 and both endpoints, r
 });
 test('a lot opens from the photo, title and card without interfering with actions',async t=>{
  const {page,lots,click}=await shop(t,375);
+ await click('Danh sách');
  const box=page.locator('[data-lot="box"]');
  lots[0].specs={boxes:1,packs:10,cards:6,notes:'Có thể gặp thẻ đánh số. <img onerror=bad>'};
  lots[0].photos=['/img','/img?second'];
@@ -180,7 +201,7 @@ test('a lot opens from the photo, title and card without interfering with action
  assert.equal(await box.locator('.sl-photo img').getAttribute('src'),'/img?second');
  await box.locator('.sl-photo').click();await page.getByText('2 / 2').waitFor();await click('Đóng');
  for(const target of ['h2 a','.sl-price']){
-  await page.getByRole('link',{name:/Tất cả phiên đấu giá/}).click();await click('Lưới');
+  await page.getByRole('link',{name:/Tất cả phiên đấu giá/}).click();await page.waitForSelector('.sl-grid .sl-lot');
   await box.locator(target).click();await check()
  }
 });

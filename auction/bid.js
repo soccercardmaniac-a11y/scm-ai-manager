@@ -534,7 +534,7 @@ const amountOf=i=>i.price??i.opening??0;
 const fold=s=>s.toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replaceAll('đ','d');
 const tools=make('div',undefined,'sl-tools'),views=make('div',undefined,'sl-views'),line=make('div',undefined,'sl-result');
 const count=make('span'),clear=button('Xóa bộ lọc',resetSearch,'sl-link');
-let grid=new URLSearchParams(location.search).get('hien-thi')==='luoi',low=null,high=null;
+let grid=new URLSearchParams(location.search).get('hien-thi')!=='danh-sach',low=null,high=null;
 function refreshList(){if(state)render()}
 function menu(name,values){
  const s=make('select');s.setAttribute('aria-label',name);
@@ -573,7 +573,7 @@ for(const [mode,label,path] of [[false,'Danh sách','M3 5h18M3 12h18M3 19h18'],[
  const b=button('',()=>{
   grid=mode;refreshList();
   const url=new URL(location.href);
-  if(grid)url.searchParams.set('hien-thi','luoi');else url.searchParams.delete('hien-thi');
+  if(grid)url.searchParams.delete('hien-thi');else url.searchParams.set('hien-thi','danh-sach');
   try{window.history.replaceState(window.history.state,'',url)}catch{/* Layout still works in embedders. */}
  },'sl-tab');
  b.title=label;b.setAttribute('aria-label',label);

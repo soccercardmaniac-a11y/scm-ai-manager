@@ -10,7 +10,7 @@
 
 ## Xem và tìm phiên
 
-Khách có thể chọn **Danh sách** hoặc [**Lưới**](https://scmhobbystore.com/dau-gia?hien-thi=luoi), tìm tên có dấu hoặc không dấu, kết hợp loại sản phẩm và khoảng giá. Khoảng giá tính theo giá công khai hiện tại, gồm cả hai mốc. Khi chưa có lượt đặt, hệ thống dùng giá khởi điểm. Chọn **Kết thúc sớm nhất** để theo dõi phiên sắp chốt. Mở **Chi tiết** trong mỗi ô để xem mô tả, bước giá và thời điểm chốt.
+[Trang đấu giá](https://scmhobbystore.com/dau-gia) mặc định hiển thị dạng **Lưới**. Chọn **Danh sách** để xem từng phiên theo hàng ngang. Khi tải lại trang, trình duyệt giữ bố cục đã chọn theo đường dẫn. Khách có thể tìm tên có dấu hoặc không dấu, kết hợp loại sản phẩm và khoảng giá. Khoảng giá tính theo giá công khai hiện tại, gồm cả hai mốc. Khi chưa có lượt đặt, hệ thống dùng giá khởi điểm. Chọn **Kết thúc sớm nhất** để theo dõi phiên sắp chốt. Mở **Xem nhanh** trong mỗi ô để xem mô tả, bước giá và thời điểm chốt.
 
 ## Thông tin liên hệ trước khi đấu giá
 
