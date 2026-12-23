@@ -474,6 +474,11 @@ def install(mcp,secret,engine,info):
     css=(ROOT/'auction'/'desk.css').read_text(encoding='utf-8')
     bundle=js.replace('__SCM_CSS__',json.dumps(css,ensure_ascii=False))
 
+    @mcp.custom_route('/scm/auction/compact.js',methods=['GET'])
+    async def compact_script(request):
+        from scm_portal import compact_js
+        return Response(compact_js(),headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
+
     @mcp.custom_route('/scm/auction/practice.js',methods=['GET'])
     async def practice_script(request):
         from scm_portal import sandbox_js

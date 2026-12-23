@@ -27,5 +27,6 @@
 <dialog id="sl-modal" aria-labelledby="sl-dialog-title"><div class="sl-head"><h2 id="sl-dialog-title"></h2><button type="button" data-sl="close" class="sl-link">Đóng</button></div><div id="sl-body"></div><p role="status" id="sl-error"></p></dialog>
 <details id="sl-demo"><summary>Xem cách trả giá thử <small>Chỉ dùng tiền mô phỏng</small></summary></details>
 </div>
+{% if customer %}<script async crossorigin="anonymous" integrity="__COMPACT_HASH__" src="https://scm-ai-manager.onrender.com/scm/auction/compact.js"></script>{% endif %}
 <script>/*SCM_PORTAL_JS*/</script>
 </section>

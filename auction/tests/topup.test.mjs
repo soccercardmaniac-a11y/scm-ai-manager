@@ -27,6 +27,7 @@ class El{
 async function view(options={}){
  const el=Object.fromEntries(['scm-live','sl-wallet','sl-lots','sl-modal','sl-demo','sl-body','sl-dialog-title','sl-error','sl-notice','sl-proof','sl-fund','sl-count','sl-settle'].map(s=>[s,new El(s)]));
  el['sl-proof'].content={textContent:options.guest?'':'11.unused'};
+ if(options.panel)el['sl-contact']={content:{textContent:'buyer@example.test'},remove(){}};
  const root=el['scm-live'],lots=el['sl-lots'],wallet=el['sl-wallet'],body=el['sl-body'];
  root.append(lots,wallet,new El('.sl-rules'),new El('[data-sl="refresh"]'),new El('[data-sl="close"]'));
  lots.append(new El('empty'));
@@ -68,6 +69,7 @@ async function view(options={}){
   throw Error('unexpected operation')
  };
  const window=new El('window'),location={search:options.search||'',assign:s=>actions.push(s)};
+ if(options.panel)window.scmWalletPanel=options.panel;
  runInNewContext(readFileSync(new URL('../member.js',import.meta.url),'utf8'),
   {window,location,crypto:webcrypto,document:doc,AbortController,URLSearchParams,fetch,setTimeout,clearTimeout,setInterval(){}});
  const find=(e,text)=>e.all().find(b=>b.textContent===text);
@@ -116,6 +118,26 @@ test('One explicit 20k load, native checkout, back navigation and a separate hol
  assert.deepEqual(s.calls.map(c=>c.op),['topup','checkout','join']);
  assert.equal(s.calls[2].method,'wallet');assert.equal(s.calls[2].amount,20000);
  assert.ok(s.find(s.lot,'Đặt giá tối đa'));assert.ok(!s.find(s.lot,start)&&!s.find(s.wallet,start))
+});
+test('Hand only an exact wallet cart to the compact Sapo panel after confirmation',async()=>{
+ const shown=[];
+ const panel=data=>{shown.push(data);return true};
+ const bad=await view({panel,added:{total_price:35000}});
+ await bad.click(bad.wallet,start);
+ await bad.click(bad.body,confirm);
+ assert.equal(shown.length,0);
+ const s=await view({panel});
+ await s.click(s.wallet,start);
+ assert.equal(shown.length,0);
+ await s.click(s.body,confirm);
+ assert.deepEqual(s.actions,['read','topup','read','checkout','read','add','read','note','read']);
+ assert.equal(shown.length,1);
+ const [checkout]=shown;
+ assert.equal(checkout.buyer,'buyer@example.test');
+ assert.equal(checkout.ticket.code,s.cart.note);
+ assert.equal(checkout.modal.open,true);
+ assert.equal((await checkout.readCart()).item_count,1);
+ assert.equal((await checkout.view()).wallet.topup.code,s.cart.note)
 });
 test('A previous rehearsal transaction requires a specific disclaimer and reference',async()=>{
  for(const free of [0,20000]){

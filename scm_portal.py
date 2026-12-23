@@ -5,7 +5,7 @@ from auction_release import BASE,THEME,ALT,PUBLIC,bundle
 from scm_identity import require,Stop,identity_key
 ROOT=Path(__file__).resolve().parent
 PRACTICE='895c0d78b50f80f4581c3b5828058806608b416620c31a185af3f7ec6018f57d'
-MARK='SCM-PORTAL-18'
+MARK='SCM-PORTAL-19'
 def digest(v):
     return hashlib.sha256(v.replace('\r\n','\n').lstrip('\ufeff').rstrip('\r\n').encode()).hexdigest()
 
@@ -13,6 +13,9 @@ def sandbox_js():
     base=bundle()
     require(digest(base)==PRACTICE,'changed')
     return base.split('<script>',1)[1].split('</script>',1)[0]
+
+def compact_js():
+    return (ROOT/'auction'/'compact.js').read_bytes()
 
 def template():
     def read(key):return (ROOT/'auction'/('member.'+key)).read_text(encoding='utf-8')
@@ -24,6 +27,7 @@ def template():
     base=bundle()
     require(digest(base)==PRACTICE,'changed')
     page=read('bwt').replace('/*SCM_PORTAL_CSS*/',css).replace('/*SCM_PORTAL_JS*/',js).replace('__PORTAL_VERSION__',MARK)
+    page=page.replace('__COMPACT_HASH__','sha384-'+base64.b64encode(hashlib.sha384(compact_js()).digest()).decode())
     base=base.replace('<main id="scm-auction"','<main hidden id="scm-auction"').replace('<h1>Đấu giá thẻ</h1>','<h2>Tập trả giá</h2>')
     # The legacy local simulator is only used on request. Keep its script
     # separate and pin the exact reviewed bytes to avoid growing Sapo's page.

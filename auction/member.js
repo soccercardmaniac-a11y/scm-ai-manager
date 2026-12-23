@@ -189,9 +189,9 @@ function offer(item){
   const go=button(previous(item)?'Tôi chưa chuyển đơn cũ · Mở Sapo':resume?'Tôi chưa đặt đơn · Mở lại Sapo':'Xác nhận nạp qua Sapo',()=>checkout(resume?q:null,item,go));
   show('Nạp ví SCM · 20.000₫',p(labelOf(item)),...(['expired','voided'].includes(q?.status)?[p('Nếu đã chuyển cho lần nạp trước, không nạp lại.')]:[]),...(previous(item)?[warning()]:[]),
    p(resume?'Hạn nạp '+when(q.expires)+'. Nếu đã đặt đơn, đừng đặt lại.':'Có 5 phút từ khi xác nhận. Cần giỏ trống, không có ghi chú.'),
-   p('Sapo hiển thị mục “Đặt cọc tham gia đấu giá”. Thanh toán này chỉ nạp tiền vào ví, chưa giữ cọc.'),
-   p('Chọn “Chuyển khoản QR tự động” trên Sapo. Giữ nguyên ghi chú, kiểm tra tổng 20.000₫ rồi bấm “Đặt hàng”.'),
-   p('Quét QR một lần rồi quay lại Đấu giá. Khi ví nhận tiền, bạn tự chọn cọc từ ví. Nếu đã chuyển, đừng nạp lại.'),go)
+   p('Nạp ví không giao hàng. Nếu Sapo chưa có tỉnh/thành, hãy chọn tỉnh/thành của bạn.'),
+   p('Chọn “Chuyển khoản QR tự động”. Kiểm tra tổng 20.000₫ rồi bấm “Đặt hàng”.'),
+   p('Quét QR một lần rồi quay lại Đấu giá để cọc từ ví. Nếu đã chuyển, đừng nạp lại.'),go)
 }
 let openFunds=logged&&new URLSearchParams(location.search).get('nap-vi')==='1';
 function topupPanel(){
@@ -618,6 +618,7 @@ async function checkout(i,item,go){
    await write('/cart/update.js',{note:i.code})
   }
   if(await check())throw Error('cashier');
+  if(item&&window.scmWalletPanel?.({modal,show,clock,reload,readCart,ticket:i,buyer,view:()=>ask()}))return;
   location.assign('/checkout');moving=true
  }catch(e){
   if(go&&modal.open)body.replaceChildren(button('Đóng và cập nhật ví',()=>{modal.close();reload()}));

@@ -52,6 +52,22 @@ class Desk(unittest.TestCase):
     def get(self,id):
         return detail(self.db,{'id':id})
 
+    def test_checkout_script_integrity(self):
+        from scm_portal import template
+        from hashlib import sha384
+        srv=FastMCP('test',host='0.0.0.0',stateless_http=True,json_response=True)
+        install(srv,KEY,self.engine,self.info)
+        with TestClient(srv.streamable_http_app()) as client:
+            res=client.get('/scm/auction/compact.js',headers={'origin':HOST})
+            self.assertEqual(res.status_code,200)
+            self.assertEqual(res.headers['Access-Control-Allow-Origin'],HOST)
+            self.assertIn('window.scmWalletPanel',res.text)
+            self.assertNotIn(KEY,res.text)
+            sri='sha384-'+base64.b64encode(sha384(res.content).digest()).decode()
+            page=template()
+            self.assertIn('integrity="'+sri+'"',page)
+            self.assertLess(len(page.encode()),78000)
+
     def test_access_and_gallery(self):
         srv=FastMCP('test',host='0.0.0.0',stateless_http=True,json_response=True)
         install(srv,KEY,self.engine,self.info)
