@@ -108,10 +108,40 @@ def _verify(db, job, evidence):
                 **{k:specs[k] for k in ('boxes','packs','cards') if k in specs})
 
 
+def add_reference(db,job):
+    """Add the missing reference value to one live listing without changing its sale."""
+    if not db or not db.bid_mode or not db.live:return 'inactive'
+    price=scm_desk.integer(job['referencePrice'],1,10**10)
+    lot=job['lot']
+    with db.tx() as tx:
+        now=db.now()
+        if not 0<job['expires']-now<3600 or now>=job['end']:return 'expired'
+        row=tx.one("""SELECT i.title,i.stop,i.opening,i.rev,h.id AS share_id FROM scma_item i
+                   JOIN scma_sale s ON s.lot=i.id JOIN scma_share h ON h.lot=i.id
+                   WHERE i.id=? AND i.phase='listed' AND s.status='open'
+                   AND s.start<=? AND s.stop=i.stop""",lot,now)
+        if (not row or row['title']!=job['title'] or row['stop']!=job['end']
+                or row['opening']!=job['opening'] or row['share_id']+scm_desk.SHARE_OFFSET!=job['shareCode']):
+            return 'mismatch'
+        specs=scm_desk.get_specs(tx,lot)
+        if 'referencePrice' in specs:return 'current' if specs['referencePrice']==price else 'conflict'
+        digest=hashlib.sha256(f'price/{lot}/{price}'.encode()).hexdigest()
+        if tx.one('SELECT 1 FROM scma_staff_log WHERE opid=?',digest):return 'conflict'
+        scm_desk.set_specs(tx,lot,dict(specs,referencePrice=price))
+        require(tx.do('UPDATE scma_item SET rev=rev+1,updated=? WHERE id=? AND rev=?',now,lot,row['rev']).rowcount==1,'changed')
+        tx.do('INSERT INTO scma_staff_log VALUES(?,?,?,?,?,?)',digest,'release',digest,now,'Thêm giá tham khảo',lot)
+        public=dict(id=lot,status='open')
+        scm_desk.decorate(tx,dict(lots=[public],now=now,saleMode=True))
+        require(public.get('specs')==dict(specs,referencePrice=price) and public.get('shareCode')==job['shareCode'],'details')
+        return 'published'
+
+
 def publish(engine):
     if engine.info.get('backup') != 'verified' or engine.info.get('audit') != 'balanced':
         return 'storage'
     config = json.loads((ROOT/'portal_release.json').read_text())
+    if config.get('reference'):
+        return add_reference(engine.db,dict(config['reference'],expires=config['expires']))
     if not config.get('listing'):
         return 'inactive'
     job = dict(config['listing'], expires=config['expires'])

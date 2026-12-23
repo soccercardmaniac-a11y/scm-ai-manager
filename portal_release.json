@@ -1,7 +1,16 @@
 {
-  "previous": "8749a561622961664ff9046d2baaafe1be3595d38fa6362c0b68f9434b6b1ab3",
-  "next": "d8f5176f9defc5dc577a1c4adc9490524dd725d9efc5b2983deb7877f2a7062a",
-  "expires": 1798024079,
+  "previous": "d8f5176f9defc5dc577a1c4adc9490524dd725d9efc5b2983deb7877f2a7062a",
+  "next": "59d9f9bcf8ac630b51b1c088a8c5955c484810e01ac34d0d116c2ca5fc5d689c",
+  "expires": 1798024734,
   "auction_cart": true,
-  "share": true
+  "share": true,
+  "store_until": 1798024734,
+  "reference": {
+    "title": "1 Box DAKA FC Barcelona Final Whistle 2025–26",
+    "lot": "SCM-86B46D8C34A0",
+    "opening": 0,
+    "end": 1798034400,
+    "referencePrice": 1450000,
+    "shareCode": 10006
+  }
 }

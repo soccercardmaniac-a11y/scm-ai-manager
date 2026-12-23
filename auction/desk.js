@@ -186,7 +186,7 @@ export async function mount(host,ticket){
   current=null;photos=[];dirty=false;
   if(tab==='phones'&&data.phoneMode==='contact')tab='lots';
   const notice=data.live&&data.saleMode?'':`<div class="info">${icon('lock')}<div><b>Tạm ngừng mở phiên mới.</b> Bạn vẫn có thể lưu nháp và đăng giới thiệu.</div></div>`;
-  page(head('Quản lý đấu giá',btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+'<div id="pane"></div>');
+  page(head('Quản lý đấu giá','<a class="button" href="/dau-gia?doi-tac=1">Đối tác Supplies</a>'+btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+'<div id="pane"></div>');
   if(tab==='phones'&&data.phones)return phoneList();
   if(tab==='older')return previousPayments();
   if(tab==='dues')return paymentList();
@@ -227,8 +227,8 @@ export async function mount(host,ticket){
 
  function specsBlock(specs){
   if(!specs)return '';
-  const {boxes,packs,cards,notes}=specs;
-  const values=(boxes?stat('Số box',boxes):'')+(packs?stat(boxes?'Pack / box':'Số pack',packs):'')+(cards?stat('Thẻ / pack',cards):'');
+  const {boxes,packs,cards,notes,referencePrice}=specs;
+  const values=(boxes?stat('Số box',boxes):'')+(packs?stat(boxes?'Pack / box':'Số pack',packs):'')+(cards?stat('Thẻ / pack',cards):'')+(referencePrice?stat('Giá tham khảo',cash(referencePrice)):'');
   return `<section class="specs"><h3>Quy cách sản phẩm</h3>${values?'<div class="stats">'+values+'</div>':''}${notes?'<p class="lines">'+esc(notes)+'</p>':''}</section>`
  }
  function editor(i={}){
@@ -248,6 +248,8 @@ export async function mount(host,ticket){
       <p class="muted">Bán theo pack thì để trống số box. Nếu chưa rõ số lượng, hãy để trống ô tương ứng.</p>
       <div class="quantities">${quantity('boxes','Số box')}${quantity('packs','Số pack')}${quantity('cards','Thẻ / pack')}</div>
       <output id="specs-summary" class="muted" aria-live="polite"></output>
+      <label>Giá tham khảo (₫)<input name="referencePrice" type="number" min="1" max="10000000000" step="1" inputmode="numeric" placeholder="VD 1450000" value="${esc(i.specs?.referencePrice)}"></label>
+      <small>Nhập giá cho toàn bộ sản phẩm trong phiên. Để trống để ẩn. Giá này không ảnh hưởng đến lượt đặt hay số tiền thanh toán.</small>
       <label>Thông tin bổ sung<textarea name="notes" maxlength="800" rows="3" placeholder="Dòng thẻ, loại thẻ đặc biệt, tỉ lệ theo hãng hoặc quy cách phụ kiện…">${esc(i.specs?.notes)}</textarea></label>
       <small>Khách sẽ thấy nội dung này trên trang chi tiết phiên.</small>
      </section>
@@ -332,7 +334,7 @@ export async function mount(host,ticket){
   if(start&&stop&&start>=stop)throw Error('time');
   if(!d.get('title').trim())throw Error('invalid');
   const specs={};
-  for(const key of ['boxes','packs','cards'])if(d.get(key))specs[key]=Number(d.get(key));
+  for(const key of ['boxes','packs','cards','referencePrice'])if(d.get(key))specs[key]=Number(d.get(key));
   if(d.get('notes').trim())specs.notes=d.get('notes').trim();
   const res=await change('save',{specs,id:i.id,rev:i.rev,title:d.get('title').trim(),description:d.get('description').trim(),start,stop,
     opening:Number(d.get('opening')),category:d.get('category'),photos:photos.map(p=>p.value)});
@@ -434,6 +436,7 @@ export async function mount(host,ticket){
   <div class="gallery">${pics.length?`<img class="mainphoto" alt="${esc(i.title)}" src="${pics[0].src}"><div class="bar">${pics.length<2?'':pics.map((p,k)=>`<button type="button" data-act="zoom" data-id="${k}"><img src="${p.src}" alt="Xem ảnh ${k+1}"></button>`).join('')}</div>`:i.image?`<img class="mainphoto" alt="${esc(i.title)}" src="${esc(i.image)}">`:illustration}</div>
   <div class="stack summary"><div class="bar">${badge(i.practice&&i.status==='open'?'oldtest':i.pilot?(i.status==='open'?'testing':i.status==='empty'?'finished':i.status):i.status)}<small>${esc(i.id)}</small></div>
   <h2>${esc(i.title)}</h2>
+  ${i.partnerName?'<p class="note">Kho đối tác · '+esc(i.partnerName)+'</p>':''}
   ${i.category?`<small>Loại sản phẩm · ${esc(categories[i.category])}</small>`:''}
   ${i.relistedFrom?'<div>'+btn('detail','Phiên gốc · '+i.relistedFrom,'link',i.relistedFrom)+'</div>':''}
   ${i.relistConflict?'<p class="note">Cần đối soát lại phiên gốc. Tạm dừng nhận giá và mở thanh toán mới.</p>':''}

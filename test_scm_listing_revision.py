@@ -41,6 +41,25 @@ class ListingRevision(unittest.TestCase):
             result=scm_auctions.public(tx,'222',self.t)[0]
         self.assertEqual((result['winner'],result['due'],result['deadline']),(True,1000,self.t+43200))
 
+    def test_reference_price_is_display_only(self):
+        with self.db.tx() as tx:
+            scm_desk.set_specs(tx,self.lot,dict(boxes=1,packs=10,cards=6,notes='Ghi chú'))
+            scm_auctions.place(tx,'222',dict(lot=self.lot,price=23000,key=str(uuid.uuid4()),version=0),self.t)
+            old=tx.one("SELECT * FROM scma_sale WHERE lot=?",self.lot)
+        before=self.db.snapshot('222')['lots'][0]
+        job=dict(self.job,referencePrice=1450000,shareCode=before['shareCode'])
+        for change in (dict(title='Other'),dict(shareCode=10100),dict(end=self.t),dict(opening=1)):
+            self.assertNotEqual(correction.add_reference(self.db,dict(job,**change)),'published')
+        for invalid in (0,-1,12.3,True,'1450k',10**11):
+            with self.assertRaises(Stop):correction.add_reference(self.db,dict(job,referencePrice=invalid))
+        self.assertEqual(correction.add_reference(self.db,job),'published')
+        self.assertEqual(correction.add_reference(self.db,job),'current')
+        self.assertEqual(correction.add_reference(self.db,dict(job,referencePrice=25000)),'conflict')
+        self.assertEqual(self.db.snapshot('222')['lots'][0],dict(before,specs=dict(before['specs'],referencePrice=1450000)))
+        with self.db.tx() as tx:self.assertEqual(old,tx.one("SELECT * FROM scma_sale WHERE lot=?",self.lot))
+        self.t=job['end']
+        self.assertEqual(self.db.snapshot('222')['lots'][0]['due'],1000)
+
     def test_stale_release_or_wrong_item(self):
         for change in (dict(title='Other'),dict(opening=1),dict(lot='OTHER'),dict(before='Other'),
                        dict(end=T+200),dict(expires=self.t),dict(after='')):

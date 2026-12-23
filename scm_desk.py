@@ -301,8 +301,10 @@ def string(value,limit,allow_blank=False):
 
 def set_specs(tx, lot, specs):
     """Save only explicit, public product attributes. An empty object clears them."""
-    require(type(specs) is dict and specs.keys() <= {'boxes','packs','cards','notes'}, 'invalid')
+    require(type(specs) is dict and specs.keys() <= {'boxes','packs','cards','notes','referencePrice'}, 'invalid')
     clean={k:integer(specs[k],1,10000) for k in ('boxes','packs','cards') if k in specs}
+    if 'referencePrice' in specs:
+        clean['referencePrice']=integer(specs['referencePrice'],1,scm_auctions.LIMIT)
     notes=string(specs.get('notes',''),800,True)
     if notes:clean['notes']=notes
     if not clean:
@@ -323,7 +325,9 @@ def lots(tx,now,sale_mode=False):
                      ON c.lot=i.id LEFT JOIN scma_specs p ON p.lot=i.id ORDER BY i.updated DESC,i.id""")
     active={l['id']:l for l in tx.rows('SELECT * FROM scma_lot ORDER BY start DESC')}
     sales=scm_auctions.admin(tx,now) if sale_mode else {}
+    partners={r['lot']:r['name'] for r in tx.rows('SELECT p.lot,a.name FROM scma_partner_lot p JOIN scma_partner a ON a.cid=p.cid')}
     for item in items:
+        if item['id'] in partners:item['partnerName']=partners[item['id']]
         specs=item.pop('specs')
         if specs:item['specs']=json.loads(specs)
         item['photos']=json.loads(item['photos'])
@@ -696,6 +700,20 @@ def install(mcp,secret,engine,info):
     css=(ROOT/'auction'/'desk.css').read_text(encoding='utf-8')
     bundle=js.replace('__SCM_CSS__',json.dumps(css,ensure_ascii=False))
 
+    import scm_partner
+    partner_bundle=("const jpeg='data:image/jpeg;base64,';\n"+
+                    js[js.index('function readBlob('):js.index('export async function mount')]+
+                    (ROOT/'auction'/'partner.js').read_text(encoding='utf-8').replace('__PARTNER_CSS__',
+                    json.dumps((ROOT/'auction'/'partner.css').read_text(encoding='utf-8'),ensure_ascii=False)))
+
+    @mcp.custom_route('/scm/auction/english.js',methods=['GET'])
+    async def english_script(request):
+        return Response((ROOT/'auction'/'english.js').read_bytes(),headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
+
+    @mcp.custom_route('/scm/auction/partner.js',methods=['GET'])
+    async def partner_script(request):
+        return Response(partner_bundle,headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
+
     @mcp.custom_route('/scm/auction/compact.js',methods=['GET'])
     async def compact_script(request):
         from scm_portal import compact_js
@@ -735,6 +753,13 @@ def install(mcp,secret,engine,info):
 
     @mcp.custom_route('/scm/auction/desk',methods=['POST','OPTIONS'])
     async def staff_api(request):
+        return await guarded_api(request,handle)
+
+    @mcp.custom_route('/scm/auction/partner',methods=['POST','OPTIONS'])
+    async def partner_api(request):
+        return await guarded_api(request,scm_partner.handle)
+
+    async def guarded_api(request,handler):
         if request.headers.get('origin')!=HOST:return Response(status_code=403,headers=common)
         if request.method=='OPTIONS':return Response(status_code=204,headers=headers)
         try:
@@ -747,7 +772,7 @@ def install(mcp,secret,engine,info):
                 buf.extend(chunk)
             try:data=json.loads(buf)
             except (UnicodeError,ValueError,RecursionError):raise Stop('invalid',400)
-            result=await run_in_threadpool(handle,secret,engine,info,data)
+            result=await run_in_threadpool(handler,secret,engine,info,data)
             return JSONResponse(result,headers=headers)
         except Stop as exc:
             return JSONResponse({'error':exc.reason},status_code=exc.status,headers=headers)

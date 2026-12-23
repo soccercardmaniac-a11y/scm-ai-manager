@@ -1,0 +1,395 @@
+// Signed partner portal. Only the server decides the role and assigns stock.
+const css=__PARTNER_CSS__;
+const endpoint='https://scm-ai-manager.onrender.com/scm/auction/partner';
+const esc=s=>String(s??'').replace(/[&<>"']/g,ch=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[ch]));
+const vnd=n=>Number(n).toLocaleString('vi-VN')+'₫';
+const vn=t=>t?new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'short'}):'—';
+const utc=s=>s?Date.parse(s+':00+07:00')/1000:null;
+const kinds={accessories:'Phụ kiện',sleeves:'Sleeves',toploaders:'Toploaders','magnetic-holders':'Magnetic Holders','slab-accessories':'Phụ kiện Slab','storage-display':'Lưu trữ và trưng bày'};
+const states={draft:'Bản nháp',archived:'Đã lưu trữ',upcoming:'Sắp mở',open:'Đang mở',won:'Đã chốt',paid:'Đã thanh toán',empty:'Không có lượt đặt',cancelled:'Đã hủy',expired:'Quá hạn',closed:'Đã kết thúc',published:'Đang bán',publishing:'Đang đăng',reserved:'Chờ đăng',creating:'Đang tạo',uploading:'Đang tải ảnh',pending:'Chờ thanh toán',review:'Chờ đối soát',new:'Chưa nhận',accepted:'Đã nhận',packed:'Đã đóng gói',kept:'Đang giữ hàng',sent:'Đã bàn giao'};
+const err={
+ partner_exists:'Đã có tài khoản quản lý Kho Supplies. Hãy kiểm tra tài khoản đang hoạt động.',
+ session:'Phiên đăng nhập đã thay đổi. Hãy đăng nhập lại.',forbidden:'Tài khoản chưa có quyền thực hiện thao tác này.',
+ service:'Chưa kết nối được với SCM. Vui lòng thử lại.',offline:'SCM đang tạm dừng thao tác này. Hãy thử lại sau.',
+ invalid:'Kiểm tra lại các trường vừa nhập.',rate:'Bạn thao tác quá nhanh. Hãy chờ một chút rồi thử lại.',
+ duplicate:'Dữ liệu đã thay đổi. Kiểm tra danh sách trước khi đăng lại.',review:'Cần SCM kiểm tra trước khi tiếp tục. Hãy liên hệ chủ cửa hàng.',
+ orders_unavailable:'Chưa thể cập nhật đơn hàng từ Sapo. Hãy thử lại sau.',changed:'Trạng thái vừa thay đổi. Hãy cập nhật lại.',
+ time:'Hãy chọn thời gian hợp lệ theo giờ Việt Nam.',invalid_code:'Mã không hợp lệ hoặc đã hết hạn. Hãy lấy mã mới.',
+ expired:'Mã không còn hiệu lực. Hãy lấy mã mới.',photo:'Ảnh chưa hợp lệ. Vui lòng chọn ảnh khác.',
+ photo_count:'Hãy chọn từ 1 đến 4 ảnh.',duplicate_photo:'Ảnh này đã có trong danh sách.',
+ photo_size:'Mỗi ảnh cần nhỏ hơn 20 MB.',photo_dimensions:'Kích thước ảnh không hợp lệ.',
+ photo_heic:'Hãy lưu ảnh HEIC sang JPG rồi tải lại.',photo_bytes:'Ảnh quá lớn. Vui lòng chọn ảnh nhỏ hơn.',
+ photo_format:'Hãy chọn ảnh JPG, PNG hoặc WebP.',photo_decode:'Không thể đọc ảnh này. Hãy chọn ảnh khác.',photo_read:'Hãy lưu ảnh về máy rồi chọn lại.'
+};
+const paths={
+ back:'M20 12H4m7-7-7 7 7 7',plus:'M12 4v16M4 12h16',refresh:'M20 11A8 8 0 1 0 18 17M20 5v6h-6',
+ box:'m3 7 9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5',
+ shop:'M4 11v10h16V11M2 10l3-7h14l3 7c0 4-5 4-5 0 0 4-5 4-5 0 0 4-5 4-5 0 0 4-5 4-5 0ZM9 21v-6h6v6',
+ bid:'M3 21h12M9 7l3-3 7 7-3 3ZM3 13l3-3 7 7-3 3ZM8 12l3-3M14 12l-3 3M14 13l7 7',
+ photo:'M3 5h18v14H3ZM3 16l5-5 5 5 3-3 5 5M16 9h.1',close:'M6 6l12 12M18 6 6 18'
+};
+
+ const icon=key=>`<svg viewBox="0 0 24 24" aria-hidden="true"><path d="${paths[key]}"/></svg>`;
+ const btn=(action,label,cls='',id='',symbol='')=>`<button type="button" data-action="${action}" data-id="${esc(id)}" class="${cls}">${symbol?icon(symbol):''}${esc(label)}</button>`;
+ const pill=(label,cls='')=>`<span class="pill ${cls}">${esc(label)}</span>`;
+ const state=s=>pill(Object.hasOwn(states,s)?states[s]:'Cần kiểm tra',['open','paid','published','sent','kept'].includes(s)?'green':['new','pending','review','expired'].includes(s)?'amber':'');
+ const empty=(symbol,title,body,act='')=>`<div class="empty"><span class="symbol">${icon(symbol)}</span><h3>${esc(title)}</h3><p>${esc(body)}</p>${act}</div>`;
+ const header=(title,desc,actions='')=>`<header><div class="detail"><h1>${esc(title)}</h1><p>${esc(desc)}</p></div><div class="actions">${actions}</div></header>`;
+ const back='<a class="back" href="/dau-gia">'+icon('back')+'Trang đấu giá</a>';
+ const scope='Đăng sản phẩm và phiên đấu giá Supplies, nhận và xử lý phần hàng của kho mình. Khi nhận đơn giao tận nơi đã thanh toán, đối tác được xem tên, địa chỉ và số điện thoại người nhận, kể cả đơn có hàng của nhiều kho.';
+ function publicLink(url){
+  try{
+   const u=new URL(url,'https://scmhobbystore.com');
+   if(u.origin==='https://scmhobbystore.com'&&!u.username&&!u.password&&/^\/[a-z0-9-]+\/?$/.test(u.pathname))return `<a rel="noopener noreferrer" target="_blank" href="${esc(u.origin+u.pathname)}">Xem sản phẩm ↗</a>`
+  }catch{}
+  return ''
+ }
+ function lotLink(n){return Number.isInteger(n)&&n>10000&&n<100000000?`<a href="/dau-gia?page=${n}" rel="noopener noreferrer" target="_blank">Xem phiên ↗</a>`:''}
+ export async function mount(host,ticket){
+  if(window.self!==window.top)throw Error('session');
+  const root=host.attachShadow({mode:'open'}),$=s=>root.querySelector(s);
+  root.innerHTML='<style></style><main tabindex="-1"><p>Đang kiểm tra quyền truy cập…</p></main><dialog aria-labelledby="prompt"></dialog><div role="status" id="notice" hidden></div>';
+  $('style').textContent=css;
+  const main=$('main'),dialog=$('dialog'),notice=$('#notice');
+  let data,tab='orders',page=1,photos=[],pending,dirty=false,ended=false,busy=false,polling=false,rows=[],noticeTimer,pairTimer,refreshTimer,serial=0;
+  let known=null,waiting=0;
+  function tell(message,cls='bad',duration=10000){
+   clearTimeout(noticeTimer);notice.className=cls;notice.textContent=message;notice.hidden=false;
+   noticeTimer=setTimeout(()=>notice.hidden=true,duration)
+  }
+  function paint(html){
+   clearTimeout(pairTimer);main.innerHTML=html;
+   if(host.getBoundingClientRect().top<0)host.scrollIntoView({block:'start'})
+  }
+  function clear(){
+   serial++;data=pending=null;known=null;photos=[];rows=[];dirty=false;ended=true;
+   clearInterval(refreshTimer);clearTimeout(pairTimer);dialog.close();dialog.replaceChildren();
+   notice.textContent='';notice.hidden=true;main.replaceChildren()
+  }
+  function fail(e){
+   if(ended)return;
+   const msg=Object.hasOwn(err,e.message)?err[e.message]:err.service;
+   if(e.message==='session'||e.message==='forbidden'){
+    clear();paint(`<section class="panel stack"><h2>${esc(msg)}</h2><a href="/dau-gia?doi-tac=1">Kiểm tra lại quyền</a></section>`)
+   }else{
+    if(!data)paint(`<div class="panel stack"><p>${esc(msg)}</p>${btn('refresh','Thử lại')}</div>`);
+    else tell(msg)
+   }
+  }
+  async function api(op,args={},write=false){
+   const proof=await ticket(write||op==='orders');
+   if(!proof||ended)throw Error('session');
+   const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),op==='createProduct'?120000:45000);
+   try{
+    const res=await fetch(endpoint,{method:'POST',body:JSON.stringify({...args,op,proof}),credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',headers:{'content-type':'application/json'},signal:stop.signal});
+    const response=await res.json();
+    if(!res.ok||response.error)throw Error(response.error||'service');
+    if(ended)throw Error('session');
+    return response
+   }finally{clearTimeout(timer)}
+  }
+  async function run(fn){
+   if(ended||busy)return;
+   serial++;busy=true;main.inert=true;main.setAttribute('aria-busy','true');notice.hidden=true;
+   try{await fn()}catch(e){fail(e)}
+   finally{busy=false;main.inert=false;main.removeAttribute('aria-busy')}
+  }
+  function ask(title,content,action,danger=false){
+   dialog.innerHTML=`<form method="dialog" class="stack"><h2 id="prompt">${esc(title)}</h2>${content}<div class="actions"><button value="no" type="button" autofocus>Quay lại</button><button class="${danger?'danger':'primary'}" type="submit" value="yes">${esc(action)}</button></div></form>`;
+   dialog.querySelector('[value=no]').onclick=()=>dialog.close('no');dialog.returnValue='no';
+   return new Promise(resolve=>{
+    dialog.onclose=()=>{dialog.replaceChildren();resolve(!ended&&dialog.returnValue==='yes')};dialog.showModal()
+   })
+  }
+  function member(){
+   paint(`<section class="center stack">${back}<div class="panel stack"><div class="title"><span class="symbol">${icon('shop')}</span><div><h2>Liên kết Kho Supplies</h2><p class="muted">Dành cho đối tác được SCM mời</p></div></div><p>Đăng nhập đúng tài khoản dùng để quản lý kho. Tạo mã rồi gửi riêng cho chủ cửa hàng SCM để được cấp quyền.</p><div id="pair" role="status" class="tight"></div>${btn('pair','Tạo mã ghép nối','primary')}<p class="muted">Mã chỉ dùng một lần và hết hạn sau 10 phút. SCM không yêu cầu mật khẩu hay mã OTP.</p><div class="rule">${btn('refresh','Kiểm tra quyền đã cấp','back','','refresh')}</div></div></section>`)
+  }
+  async function pair(){
+   const value=await api('pair',{},true);
+   clearTimeout(pairTimer);
+   $('#pair').innerHTML=`<strong class="code">${esc(value.code)}</strong><p>Hết hạn lúc ${vn(value.expires)} (giờ Việt Nam).</p>`;
+   $('[data-action=pair]').textContent='Tạo mã mới';
+   pairTimer=setTimeout(()=>{if($('#pair'))$('#pair').textContent='Mã đã hết hạn. Bạn có thể tạo mã mới.'},Math.min(600000,Math.max(0,value.expires*1000-Date.now())))
+  }
+  function owner(){
+   const list=data.partners||[],names=new Map(list.map(i=>[String(i.id),i.name]));
+   paint(`<a class="back" href="/dau-gia?quan-tri=1">${icon('back')}Quản lý đấu giá</a>
+    ${header('Đối tác Supplies','Phân quyền theo tài khoản SCM và từng mặt hàng.',btn('refresh','Cập nhật','','','refresh'))}
+    <div class="columns"><div class="stack">
+    <section class="panel stack"><h2>Tài khoản liên kết</h2>${list.length?list.map(i=>`<article class="spread rule"><div class="detail tight"><h3>${esc(i.name)}</h3><div class="row"><small>Tài khoản #${esc(i.id)}</small>${pill(i.active?'Đang hoạt động':'Đã thu hồi',i.active?'green':'')}</div></div>${i.active?btn('revoke','Thu hồi quyền','danger',i.id):''}</article>`).join(''):empty('shop','Chưa có đối tác','Sử dụng mã từ tài khoản của đối tác để bắt đầu.')}</section>
+    <section class="panel stack"><h2>Đơn của đối tác</h2><p>Chỉ giao phần hàng của SCM khi có nhiều kho cùng xử lý đơn.</p>
+    ${(data.assignments||[]).map(a=>`<div class="rule spread"><div class="tight detail"><b>${esc(a.number||a.id)} · ${esc(names.get(String(a.cid))||'Kho Supplies')}</b><small>${vn(a.at)}${a.mixed?' · Đơn nhiều kho':''}</small></div>${state(a.state)}</div>`).join('')||'<small>Chưa có lượt nhận đơn.</small>'}</section></div>
+    <section class="panel stack"><div class="title"><span class="symbol">${icon('plus')}</span><h2>Thêm đối tác</h2></div>
+    <p>Gửi riêng cho đối tác đường dẫn dưới đây. Họ đăng nhập và chọn “Tạo mã ghép nối”.</p>
+    <label>Trang ghép nối<input id="invite" readonly value="https://scmhobbystore.com/dau-gia?doi-tac=1"></label>
+    ${btn('copy','Sao chép đường dẫn')}
+    <form id="inspect" class="stack rule"><label>Mã ghép nối<input name="code" autocomplete="off" maxlength="16" required placeholder="12 ký tự"></label>${btn('inspect','Kiểm tra mã','primary')}</form>
+    <div id="grant"></div><p class="info">${scope} Quyền này không bao gồm hàng SCM đã đăng, cài đặt QR hay quản trị tài khoản.</p></section></div>`);
+   $('#inspect [name=code]').oninput=()=>$('#grant').replaceChildren()
+  }
+  async function inspect(){
+   const form=$('#inspect');
+   if(!form.reportValidity())return;
+   const code=form.elements.code.value.replace(/\s/g,'').toUpperCase();
+   if(!/^[A-F0-9]{12}$/.test(code))throw Error('invalid_code');
+   $('#grant').replaceChildren();
+   const result=await api('inspect',{code},true);
+   if(!result.id)throw Error('invalid_code');
+   const identity=`Tài khoản #${esc(result.id)}${result.label?' · '+esc(result.label):''}`;
+   $('#grant').innerHTML=`<form class="stack rule"><div class="tight"><h3>${identity}</h3><p>Hãy đối chiếu với người bạn muốn cấp quyền.</p></div><label>Tên kho đối tác<input name="name" value="Kho Supplies" required maxlength="60"></label><button class="primary" type="submit">Duyệt tài khoản</button></form>`;
+   $('#grant form').onsubmit=e=>{
+    e.preventDefault();
+    const name=e.target.elements.name.value.trim();
+    run(async()=>{
+     if(!name)throw Error('invalid');
+     if(!await ask('Cấp quyền đối tác?',`<b>${identity}</b><p>${esc(name)}</p><p>${scope}</p>`,'Xác nhận cấp quyền'))return;
+     await api('grant',{code,id:result.id,name,wide:false,confirm:'grant'},true);
+     await reload();tell('Đã cấp quyền đối tác.','good')
+    })
+   }
+  }
+  async function revoke(id){
+   const person=data.partners.find(p=>String(p.id)===id&&p.active);
+   if(!person||!await ask('Thu hồi quyền đối tác?',`<b>${esc(person.name)} · #${esc(id)}</b><p>Tài khoản sẽ mất quyền vào kho và nhận đơn. Hãy bàn giao các đơn đang xử lý cho SCM.</p>`,'Xác nhận thu hồi',true))return;
+   await api('revoke',{id,confirm:'revoke'},true);await reload();tell('Đã thu hồi quyền truy cập.','good')
+  }
+  function orderCard(o){
+   const next={new:'accepted',accepted:'packed',packed:o.delivery==='stack'?'kept':'sent'}[o.state];
+   const labels={accepted:'Nhận đơn',packed:'Đã đóng gói',sent:'Đã gửi hàng',kept:'Đã đưa vào Keep Stack'};
+   const r=o.recipient;
+   const act=o.payment==='paid'&&o.actionable&&next&&['ship','stack'].includes(o.delivery);
+   const receive=o.delivery==='ship'&&o.payment==='paid'&&['accepted','packed'].includes(o.state)&&r;
+   return `<article class="stack panel">
+    <div class="spread"><div class="tight detail"><h2>Đơn ${esc(o.number)}</h2><small>${vn(o.created)} · ${o.delivery==='stack'?'Keep Stack':o.delivery==='ship'?'Giao hàng':'Cần kiểm tra cách nhận hàng'}</small></div><div class="row">${state(o.payment)}${state(o.state)}</div></div>
+    ${o.mixed?'<p class="info">Đơn nhiều kho. Chỉ xử lý các mặt hàng bên dưới. Nếu khách chọn giao hàng, hãy gửi kiện riêng và không thu thêm phí.</p>':''}
+    <table><thead><tr><th>Mặt hàng</th><th>SL</th><th>Đơn giá</th></tr></thead><tbody>${o.lines.map(l=>`<tr><td><b>${esc(l.name)}</b>${l.variant?`<br><small>${esc(l.variant)}</small>`:''}</td><td>${esc(l.quantity)}</td><td>${vnd(l.price)}</td></tr>`).join('')}</tbody></table>
+    ${receive?`<div class="address"><b>${esc(r.name)} · ${esc(r.phone)}</b><p>${esc(r.address)}</p></div>`:''}
+    <div class="spread"><p class="detail muted">${o.payment!=='paid'?'Chưa giao hàng. Chỉ xử lý đơn khi đã xác nhận thanh toán.':o.delivery==='stack'?'Giữ hàng tại kho. Không gửi cho khách.':next==='accepted'&&act?'Nhận đơn để xem thông tin giao hàng.':next&&act?'Gửi hàng của kho mình. Không thu thêm tiền.':'Cập nhật nội bộ của kho.'}</p>
+    ${act?btn('advance',labels[next],'primary',o.id):''}</div></article>`
+  }
+  function orderList(s){
+   rows=s.orders||[];page=s.page||1;
+   $('#pane').innerHTML=`<div class="stack"><div class="spread"><div class="detail"><h2>Đơn của kho</h2><p class="muted">Cập nhật ${vn(Date.now()/1000)} · Trạng thái đóng gói và gửi hàng chỉ dùng trong SCM.</p></div>${btn('refresh','Cập nhật','','','refresh')}</div>
+    ${rows.map(orderCard).join('')||`<div class="panel">${empty('box','Chưa có đơn trên trang này',s.more?'Bạn có thể kiểm tra đơn ở các trang trước.':'Đơn chứa sản phẩm của kho sẽ xuất hiện tại đây.')}</div>`}
+    <div class="pager">${page>1?btn('page','Đơn mới hơn','',page-1):''}<small>Trang ${page}</small>${s.more?btn('page','Xem đơn cũ hơn','',page+1):''}</div></div>`
+  }
+  async function orders(n,background=false){
+   if(background&&(document.hidden||polling||busy||ended||data?.role!=='partner'))return;
+   const req=serial;
+   if(background)polling=true;
+   try{
+    const result=await api('orders',{page:n});
+    if(ended||req!==serial)return;
+    if(n===1){
+     const fresh=result.orders.filter(o=>o.state==='new'&&o.actionable);
+     const added=known&&fresh.some(i=>!known.has(i.id));
+     known=new Set(fresh.map(i=>i.id));
+     const badge=$('#new');
+     waiting=result.newCount||fresh.length;
+     if(badge){badge.textContent=waiting;badge.hidden=!waiting}
+     if(added)tell('Có đơn mới cần xử lý trong mục Đơn hàng.','good')
+    }
+    if(tab==='orders'&&(!background||page===n)){
+     if(background&&$('#pane .pager')&&JSON.stringify(rows)===JSON.stringify(result.orders)&&!!$('[data-action=page][data-id="2"]')===!!result.more){
+      const updated=$('#pane .detail .muted');
+      if(updated)updated.textContent='Cập nhật '+vn(Date.now()/1000)+' · Trạng thái đóng gói và gửi hàng chỉ dùng trong SCM.'
+     }else orderList(result)
+    }
+   }catch(e){
+    if(!ended&&req===serial&&tab==='orders'){
+     rows=[];$('#pane').innerHTML=`<div class="panel tight"><p>Chưa thể cập nhật danh sách đơn.</p>${btn('page','Thử lại','',n)}</div>`
+    }
+    if(!background||['session','forbidden'].includes(e.message))throw e;
+   }finally{if(background)polling=false}
+  }
+  async function advance(id){
+   const o=rows.find(x=>String(x.id)===id);
+   if(!o||!o.actionable||o.payment!=='paid')return;
+   const next={new:'accepted',accepted:'packed',packed:o.delivery==='stack'?'kept':'sent'}[o.state];
+   const verb={accepted:'nhận xử lý',packed:'đóng gói xong',kept:'đưa vào Keep Stack',sent:'gửi hàng'}[next];
+   if(!next||!await ask('Cập nhật đơn '+o.number+'?',`<p>Bạn xác nhận đã ${verb} phần hàng của kho mình. Thao tác này chỉ ghi nhận trong SCM, không tạo vận đơn hoặc thay đổi thanh toán trên Sapo.</p>`,'Xác nhận'))return;
+   await api('orderState',{id:o.id,state:next},true);
+   await orders(page);tell('Đã cập nhật đơn hàng.','good')
+  }
+  function catalogue(){
+   const lot=tab==='lots',list=(lot?data.lots:data.products)||[];
+   const label=lot?'Tạo phiên đấu giá':'Đăng sản phẩm';
+   const add=btn('add',label,'primary','','plus');
+   $('#pane').innerHTML=`<section class="panel stack"><div class="spread"><h2>${lot?'Phiên đấu giá':'Sản phẩm'} (${list.length})</h2>${list.length?add:''}</div>
+    ${list.map(i=>`<article class="spread rule"><div class="tight detail"><h3>${esc(lot?i.title:i.name)}</h3><p>${vnd(i.price??i.opening)}${lot?' · '+esc(i.bids||0)+' lượt đặt · Chốt '+vn(i.end):''}</p></div>
+    <div class="row">${state(lot?i.status:i.stage)}${lot?lotLink(i.shareCode):i.stage==='published'&&i.url?publicLink(i.url):''}</div></article>`).join('')||empty(lot?'bid':'shop',lot?'Chưa có phiên đấu giá':'Chưa có sản phẩm',lot?'Tạo phiên đấu giá cho phụ kiện trong kho của bạn.':'Bắt đầu với ảnh, giá bán và số lượng ở kho của bạn.',add)}</section>`
+  }
+  function dashboard(){
+   photos=[];dirty=false;pending=null;
+   paint(`${back}${header(data.name||'Kho Supplies','Sản phẩm, phiên đấu giá và đơn hàng của bạn.',btn('refresh','Làm mới','','','refresh'))}
+   <nav aria-label="Quản lý kho">${[['orders','Đơn hàng'],['products','Sản phẩm'],['lots','Đấu giá']].map(([k,v])=>`<button type="button" data-action="tab" aria-label="${v}" data-id="${k}" aria-pressed="${k===tab}">${v}${k==='orders'?'<span id="new" aria-live="polite" hidden></span>':''}</button>`).join('')}</nav>
+   <div id="pane"><p>Đang tải đơn hàng…</p></div>`);
+   if(tab!=='orders')catalogue();
+   if(waiting){$('#new').hidden=false;$('#new').textContent=waiting}
+  }
+  async function reload(){
+   data=await api('view');
+   clearInterval(refreshTimer);
+   if(data.role==='owner')owner();
+   else if(data.role==='member')member();
+   else if(data.role==='partner'){
+    dashboard();refreshTimer=setInterval(()=>orders(1,true).catch(fail),60000);
+    if(tab==='orders')await orders(page)
+   }else throw Error('forbidden')
+  }
+  const number=(key,title,min,max,required=true)=>`<label>${title}<input name="${key}" type="number" inputmode="numeric" min="${min}" max="${max}" step="1" ${required?'required':''}></label>`;
+  function variant(){
+   const node=document.createElement('div');node.className='variants';
+   node.innerHTML=`<label>Phân loại<input name="label" placeholder="VD: Trắng trong" maxlength="80"></label>${number('stock','Tồn kho',0,100000)}<button type="button" data-action="remove-variant" aria-label="Bỏ phân loại">${icon('close')}</button>`;
+   $('#variants').append(node);variantTools()
+  }
+  function variantTools(){
+   const list=$('#variants').children;
+   for(const el of list){
+    el.querySelector('button').disabled=list.length===1;
+    el.querySelector('[name=label]').required=list.length>1
+   }
+   $('#add-variant').disabled=list.length>=10
+  }
+  function drawPhotos(){
+   $('#photos').innerHTML=photos.map((s,k)=>`<figure><img src="data:image/jpeg;base64,${esc(s)}" alt="Ảnh ${k+1}"><figcaption>${k?btn('cover','Làm bìa','back',k):'<b>Ảnh bìa</b>'}${btn('remove','Bỏ ảnh','danger',k)}</figcaption></figure>`).join('');
+   $('.drop').hidden=photos.length>=4
+  }
+  async function upload(files){
+   const warnings=[];
+   for(const file of files){
+    if(photos.length>=4){warnings.push(err.photo_count);break}
+    try{
+     const value=await compress(file);
+     if(ended)return;
+     if(photos.includes(value))throw Error('duplicate_photo');
+     photos.push(value);dirty=true;drawPhotos()
+    }catch(e){warnings.push(Object.hasOwn(err,e.message)?err[e.message]:err.photo)}
+   }
+   if(warnings.length)tell(warnings[0])
+  }
+  function compose(){
+   photos=[];dirty=false;pending=null;
+   const lot=tab==='lots';
+   paint(`${btn('back','Quay lại kho','back','','back')}
+   ${header(lot?'Tạo phiên đấu giá':'Đăng sản phẩm','Chỉ đăng phụ kiện thuộc Kho Supplies của bạn.')}
+   <form id="editor" class="stack"><div class="columns"><div class="stack">
+   <div class="panel stack"><h2>Thông tin sản phẩm</h2>
+   <label>Tên sản phẩm<input name="name" maxlength="155" required placeholder="VD: SCM Toploader 35PT (25 cái/gói)"></label>
+   ${lot?'':`<label>Danh mục<select name="category">${Object.entries(kinds).filter(([k])=>!data.categories||data.categories.includes(k)).map(([k,v])=>`<option value="${k}">${v}</option>`).join('')}</select></label>`}
+   <label>Mô tả<textarea name="description" maxlength="2400" rows="5" placeholder="Chất liệu, kích cỡ, quy cách đóng gói và tình trạng sản phẩm"></textarea></label>
+   </div>
+   <div class="panel stack">
+   ${lot?`<h2>Thời gian và giá khởi điểm</h2>${number('opening','Giá khởi điểm (₫)',0,1e10)}
+    ${number('referencePrice','Giá tham khảo (₫, tùy chọn)',1,1e10,false)}
+    <div class="two"><label>Giờ mở<input type="datetime-local" name="start"></label><label>Giờ chốt<input type="datetime-local" name="stop" required></label></div>
+    <small>Dùng giờ Việt Nam. Để trống giờ mở nếu muốn bắt đầu ngay khi xác nhận. SCM tự tính bước giá.</small>`:
+    `<h2>Giá và tồn kho</h2><div class="two">${number('price','Giá bán (₫)',1,1e9)}${number('compare','Giá gốc nếu giảm (₫)',1,1e9,false)}</div>
+    ${number('grams','Khối lượng mỗi sản phẩm (g)',1,50000)}
+    <div class="stack rule" id="variants"></div><button type="button" data-action="add-variant" id="add-variant">${icon('plus')}Thêm phân loại</button>
+    <small>Các phân loại dùng chung giá bán. Nếu chỉ có một loại, bạn có thể bỏ trống tên phân loại.</small>`}
+   </div></div>
+   <div class="stack">
+   <div class="panel stack"><h2>Ảnh sản phẩm</h2><div id="photos"></div>
+   <label class="drop">${icon('photo')}Chọn ảnh sản phẩm<small>Từ 1 đến 4 ảnh JPG, PNG hoặc WebP</small><input type="file" accept="image/*" multiple></label>
+   <small>Ảnh đầu tiên là ảnh bìa. Bạn có thể đổi vị trí trước khi đăng.</small></div>
+   <div class="panel stack">
+   <p class="info">${lot?'Phiên sẽ nhận giá thật. Hãy dành riêng hàng cho phiên này và không tự đặt giá.':'Sản phẩm sẽ được đăng lên website SCM. Khách dùng mã QR hiện có để thanh toán.'}</p>
+   <button type="submit" class="primary">Xem lại trước khi đăng</button><p id="progress" role="status"></p>
+   </div></div></div></form>`);
+   if(!lot)variant();
+   $('#editor').oninput=()=>dirty=true;
+   $('[type=file]').onchange=e=>{
+    const files=[...e.target.files];e.target.value='';
+    if(files.length)run(()=>upload(files))
+   };
+   $('#editor').onsubmit=e=>{e.preventDefault();run(()=>preview(e.target,lot))}
+  }
+  function collect(form,lot){
+   const d=new FormData(form),name=d.get('name').trim(),description=d.get('description').trim();
+   if(!photos.length)throw Error('photo_count');
+   if(!name)throw Error('invalid');
+   if(/https?\s*:|www\.|:\/\/|javascript:|\{[%{]/i.test(name+' '+description)){
+    tell('Vui lòng bỏ liên kết trong tên và phần mô tả sản phẩm.');return
+   }
+   if(lot){
+    const start=utc(d.get('start')),stop=utc(d.get('stop'));
+    if(!stop||stop<=Date.now()/1000||start&&(start<=Date.now()/1000||stop<=start))throw Error('time');
+    const referencePrice=Number(d.get('referencePrice'));
+    return {title:name,description,opening:Number(d.get('opening')),start,stop,category:'supplies',
+      ...(referencePrice?{specs:{referencePrice}}:{}),photos:photos.slice()}
+   }
+   const stock=d.getAll('stock'),variants=d.getAll('label').map((s,k)=>({label:s.trim(),stock:Number(stock[k])}));
+   if(!variants.some(i=>i.stock>0)){tell('Nhập số lượng tồn kho lớn hơn 0 cho ít nhất một phân loại.');return}
+   if(variants.length>1&&(variants.some(i=>!i.label)||new Set(variants.map(i=>i.label.toLowerCase())).size!==variants.length)){
+    tell('Nhập tên khác nhau cho từng phân loại.');return
+   }
+   const price=Number(d.get('price')),compare=Number(d.get('compare'));
+   if(compare&&compare<=price){tell('Giá gốc phải cao hơn giá bán.');return}
+   return {name,description,price,...(compare?{compare}:{}),grams:Number(d.get('grams')),category:d.get('category'),variants,photos:photos.slice()}
+  }
+  async function preview(form,lot){
+   const args=collect(form,lot);
+   if(!args)return;
+   const details=lot?`<p><b>${args.start?'Mở lúc '+vn(args.start):'Mở ngay'}</b> · Chốt lúc ${vn(args.stop)} (giờ Việt Nam).</p>
+    <p>Đây là phiên bán thật. Người thắng có 12 giờ để thanh toán.</p>`:
+    `<p>${esc(kinds[args.category])} · ${args.grams} g${args.compare?' · Giá gốc '+vnd(args.compare):''}</p>
+    <div class="tight">${args.variants.map(i=>`<div class="spread"><span>${esc(i.label||'Tồn kho')}</span><b>${i.stock}</b></div>`).join('')}</div>`;
+   if(!await ask(lot?'Xác nhận phiên đấu giá':'Xác nhận sản phẩm',
+    `<div class="preview"><img src="data:image/jpeg;base64,${esc(photos[0])}" alt="Ảnh bìa"><div><h3>${esc(args.title||args.name)}</h3><p>${photos.length} ảnh</p>
+    <b>${lot?'Khởi điểm ':'Giá bán '}${vnd(lot?args.opening:args.price)}</b>${args.specs?.referencePrice?'<small>Giá tham khảo '+vnd(args.specs.referencePrice)+'</small>':''}</div></div>${details}<p class="lines">${esc(args.description)}</p>`,
+    lot?(args.start?'Lên lịch đấu giá':'Mở phiên ngay'):'Đăng lên website'))return;
+   const op=lot?'createLot':'createProduct',value=JSON.stringify(args);
+   if(!pending||pending.value!==value)pending={key:crypto.randomUUID(),value};
+   $('#progress').textContent='Đang đăng lên SCM. Vui lòng giữ trang mở…';
+   let result;
+   try{
+    result=await api(op,{...args,key:pending.key,confirm:op},true)
+   }catch(e){
+    if(!ended)$('#progress').textContent=['duplicate','invalid','time','photo','photo_count','duplicate_photo'].includes(e.message)?'':'Chưa xác nhận kết quả. Nếu kết nối gián đoạn, hãy giữ nguyên nội dung và thử lại ngay tại đây để tránh đăng trùng.';
+    throw e
+   }
+   pending=null;dirty=false;photos=[];
+   const success=lot||result.published;
+   paint(`<div class="center panel stack"><h2>${success?(lot?'Đã đăng phiên đấu giá':'Đã đăng sản phẩm'):'SCM đang kiểm tra sản phẩm'}</h2>
+   <p>${esc(args.name||args.title)}</p>${lot?lotLink(result.shareCode):result.published&&result.url?publicLink(result.url):''}${btn('refresh','Về danh sách','primary')}</div>`)
+  }
+  main.addEventListener('click',e=>{
+   const b=e.target.closest('[data-action]');
+   if(!b)return;
+   const {action,id}=b.dataset;
+   run(async()=>{
+    switch(action){
+     case 'pair':return pair();
+     case 'inspect':return inspect();
+     case 'revoke':return revoke(id);
+     case 'copy':
+      try{await navigator.clipboard.writeText($('#invite').value);tell('Đã sao chép đường dẫn.','good')}
+      catch{setTimeout(()=>{$('#invite')?.select()},0);tell('Bạn có thể sao chép đường dẫn đã chọn.','good')}
+      break;
+     case 'refresh':return reload();
+     case 'tab':tab=id;page=1;return reload();
+     case 'page':return orders(Number(id));
+     case 'advance':return advance(id);
+     case 'add':compose();break;
+     case 'back':
+      if(dirty&&!await ask('Rời trang đăng sản phẩm?','<p>Ảnh và thông tin chưa đăng sẽ không được lưu.</p>','Rời trang',true))return;
+      await reload();break;
+     case 'add-variant':if($('#variants').children.length<10)variant();dirty=true;break;
+     case 'remove-variant':b.closest('.variants').remove();variantTools();dirty=true;break;
+     case 'remove':photos.splice(+id,1);drawPhotos();dirty=true;break;
+     case 'cover':photos.unshift(...photos.splice(+id,1));drawPhotos();dirty=true;break;
+    }
+   })
+  });
+  main.addEventListener('submit',e=>{if(e.target.id==='inspect'){e.preventDefault();run(inspect)}});
+  window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
+  window.addEventListener('pagehide',clear);
+  window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
+  document.addEventListener('visibilitychange',()=>{
+   if(document.hidden||ended||busy)return;
+   if(data?.role==='partner')orders(1,true).catch(fail);
+   else if(data?.role==='owner')api('view',{},true).catch(fail)
+  });
+  await run(reload)
+}

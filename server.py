@@ -299,7 +299,7 @@ async def health(request):
 
 import scm_identity,scm_portal,scm_ledger,scm_hold,scm_desk,logging
 logging.getLogger("httpx").setLevel(logging.WARNING)
-auction_status=theme_info['auction_release']={'tag':'scm-bid-47','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
+auction_status=theme_info['auction_release']={'tag':'scm-bid-48','state':'starting','money':False,'mode':'member_registration','member_storage':'not_checked'}
 import scm_sms_preflight
 # Free sandbox verification for a newly configured project, never a live OTP.
 if os.getenv('SCM_EOTP_ENABLED')!='1':
@@ -334,6 +334,11 @@ def check_auction_support():
                 auction_status['public_policies']=policy_pages(pages if len(pages)<100 else listing(c,'pages'))
             except Exception:
                 auction_status['public_policies']='unavailable'
+        try:
+            import scm_partner_catalog
+            auction_status['partners']=scm_partner_catalog.preflight(auction_engine.provider)
+        except Exception:
+            auction_status['partners']={'state':'unavailable'}
         try:
             time.sleep(3)
             from scm_qr import sample

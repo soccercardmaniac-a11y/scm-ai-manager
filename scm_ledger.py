@@ -103,9 +103,11 @@ class Ledger:
                 if cmd.strip():tx.do(cmd)
             if self.desk:
                 from scm_desk import DB_SCHEMA
+                import scm_partner,scm_partner_catalog,scm_partner_orders
                 for cmd in DB_SCHEMA:tx.do(cmd)
                 for schema in (scm_auctions.SCHEMA,scm_winpay.SCHEMA,scm_phone.SCHEMA,scm_signup.SCHEMA,scm_contact.SCHEMA,
-                               scm_categories.SCHEMA,scm_nonpayment.SCHEMA):
+                               scm_categories.SCHEMA,scm_nonpayment.SCHEMA,scm_partner.SCHEMA,
+                               scm_partner_catalog.SCHEMA,scm_partner_orders.SCHEMA):
                     for cmd in schema.split(';'):
                         if cmd.strip():tx.do(cmd)
     @contextmanager
@@ -506,6 +508,8 @@ class Ledger:
                         out['lots'].append(lot)
                 decorate(tx,out)
                 if out.get('saleMode'):
+                    import scm_partner
+                    scm_partner.decorate(tx,out,cid)
                     for lot in out['lots']:
                         if lot.get('practice'):
                             lot['description']='Phiên cũ đã ngừng nhận giá. SCM sẽ hoàn đủ tiền cọc khi chốt. Bạn có thể yêu cầu rút trong phần Số dư cũ.'
@@ -692,7 +696,10 @@ class Engine:
             from threading import Thread
             from scm_qr_trial import worker
             Thread(target=self.copies,daemon=True).start()
-            if self.db.bid_mode:Thread(target=scm_winpay.worker,args=(self,),daemon=True).start()
+            if self.db.bid_mode:
+                from scm_partner import dispatch_worker
+                Thread(target=scm_winpay.worker,args=(self,),daemon=True).start()
+                Thread(target=dispatch_worker,args=(self,),daemon=True).start()
             Thread(target=worker,args=(self,),daemon=True).start()
         last_audit=0
         last_read=0

@@ -1,0 +1,194 @@
+"""SCM Supplies. A Sapo customer proof identifies a person, never a privilege."""
+import hashlib
+import json
+import re
+import secrets
+import time
+
+import scm_contact
+import scm_desk
+import scm_nonpayment
+import scm_partner_catalog as catalog
+import scm_partner_orders as orders
+from scm_identity import require, verify, throttle, is_manager
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS scma_partner(
+ cid TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT 'Kho Supplies',
+ active INTEGER NOT NULL CHECK(active IN (0,1)), since BIGINT NOT NULL DEFAULT 0);
+CREATE TABLE IF NOT EXISTS scma_partner_lot(
+ lot TEXT PRIMARY KEY REFERENCES scma_item(id), cid TEXT NOT NULL REFERENCES scma_partner(cid));
+CREATE INDEX IF NOT EXISTS scma_partner_by_cid ON scma_partner_lot(cid);
+CREATE TABLE IF NOT EXISTS scma_partner_pair(
+ cid TEXT PRIMARY KEY, digest TEXT NOT NULL UNIQUE, expires BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS scma_partner_audit(
+ owner TEXT NOT NULL, cid TEXT NOT NULL, action TEXT NOT NULL, at BIGINT NOT NULL);
+"""
+
+
+def active(tx,cid):
+    return tx.one("SELECT name FROM scma_partner WHERE cid=? AND active=1",cid)
+
+
+def require_partner(tx,cid):
+    row=active(tx,cid)
+    require(row and not scm_nonpayment.blocked(tx,cid),'forbidden',403)
+    return row
+
+
+def decorate(tx,out,cid):
+    if cid and active(tx,cid) and not out.get('auctionBanned'):
+        out['partner']=True
+    assignments={a['lot']:a['cid'] for a in tx.rows("SELECT lot,cid FROM scma_partner_lot")}
+    for item in out['lots']:
+        if item['id'] in assignments:
+            item['partnerSupply']=True
+            if cid==assignments[item['id']]:item['ownListing']=True
+
+
+def _lots(tx,cid,now,lot=None):
+    rows=tx.rows(f"""SELECT i.id,i.title,i.start,i.stop,i.phase,i.opening,s.price,{scm_desk.SHARE_FIELDS}
+               FROM scma_partner_lot p JOIN scma_item i ON i.id=p.lot
+               LEFT JOIN scma_sale s ON s.lot=p.lot LEFT JOIN scma_share h ON h.lot=p.lot
+               WHERE p.cid=? """+("AND p.lot=? " if lot else "")+"ORDER BY i.updated DESC",
+               cid,*([lot] if lot else []))
+    result=[]
+    for r in rows:
+        status=r['sale_status'] or r['phase']
+        if status=='open' and r['start']>now:status='upcoming'
+        result.append(dict(id=r['id'],title=r['title'],status=status,start=r['start'],end=r['stop'],
+                           opening=r['opening'],price=r['price'] if r['sale_bids'] else r['opening'],
+                           bids=r['sale_bids'] or 0,shareCode=scm_desk._share_code(r,now,True)))
+    return result
+
+
+def _digest(code):
+    require(type(code) is str and re.fullmatch('[a-fA-F0-9]{12}',code),'invalid_code')
+    return hashlib.sha256(code.upper().encode()).hexdigest()
+
+
+def _pair(tx,cid,t):
+    require(not active(tx,cid) and not scm_nonpayment.blocked(tx,cid),'forbidden',403)
+    code=secrets.token_hex(6).upper()
+    tx.do('DELETE FROM scma_partner_pair WHERE cid=? OR expires<=?',cid,t)
+    tx.do('INSERT INTO scma_partner_pair VALUES(?,?,?)',cid,_digest(code),t+600)
+    return dict(code=code,expires=t+600)
+
+
+def _target(tx,data,t):
+    row=tx.one('SELECT cid FROM scma_partner_pair WHERE digest=? AND expires>?',_digest(data.get('code')),t)
+    require(row and not scm_nonpayment.blocked(tx,row['cid']),'invalid_code')
+    return row['cid']
+
+
+def _permission(tx,cid,op,data,t):
+    who=data.get('id')
+    require(type(who) is str and re.fullmatch('[1-9][0-9]{0,18}',who) and who!=cid,'invalid')
+    require(data.get('confirm')==op,'confirm')
+    if op=='grant':
+        require(data.get('wide',False) is False and who==_target(tx,data,t),'invalid_code')
+        require(not tx.one('SELECT 1 FROM scma_partner WHERE active=1'),'partner_exists')
+        name=scm_desk.string(data.get('name'),60)
+        tx.do("""INSERT INTO scma_partner(cid,name,active,since) VALUES(?,?,1,?)
+              ON CONFLICT(cid) DO UPDATE SET active=1,since=excluded.since,name=excluded.name""",who,name,t)
+    else:
+        require(tx.do('UPDATE scma_partner SET active=0 WHERE cid=? AND active=1',who).rowcount==1,'changed')
+    tx.do('DELETE FROM scma_partner_pair WHERE cid=?',who)
+    tx.do('INSERT INTO scma_partner_audit VALUES(?,?,?,?)',cid,who,op,t)
+    return dict(saved=True)
+
+
+def _create_lot(engine,cid,data):
+    db=engine.db
+    key=data.get('key')
+    require(type(key) is str and re.fullmatch('[a-f0-9-]{32,64}',key),'invalid')
+    fields={'title','description','opening','start','stop','photos','category','specs'}
+    specs=data.get('specs',{})
+    require(type(specs) is dict and specs.keys()<={'referencePrice'},'invalid')
+    require(data.get('category')=='supplies' and set(data)<=fields|{'key','proof','op','confirm'},'invalid')
+    payload={k:v for k,v in data.items() if k in fields}
+    for field in ('title','description'):
+        s=payload.get(field,'')
+        require(type(s) is str and not re.search(r'https?\s*:|www\.|://|javascript:|\{[%{]',s,re.I),'invalid')
+    digest=hashlib.sha256(json.dumps(payload,sort_keys=True).encode()).hexdigest()
+    with db.tx() as tx:
+        require_partner(tx,cid)
+        t=db.now()
+        old=tx.one('SELECT * FROM scma_staff_log WHERE opid=?',key)
+        if old:
+            require(old['action']=='partnerSupplies' and old['cid']==cid and old['digest']==digest,'duplicate')
+            lot=old['subject']
+        else:
+            # Explicit start means a scheduled sale. Do not silently open a missed schedule.
+            start=payload.get('start')
+            require(start is None or (type(start) is int and start>t),'time')
+            require(type(payload.get('stop')) is int and payload['stop']>(start or t),'time')
+            require(payload.get('photos'),'photo_count')
+            lot=scm_desk.save(db,tx,payload,t)
+            action='publishNow' if start is None else 'publishSale'
+            scm_desk.write(engine,tx,dict(id=lot,rev=1,confirm=action),t,action,None,cid)
+            tx.do('INSERT INTO scma_partner_lot(lot,cid) VALUES(?,?)',lot,cid)
+            tx.do('INSERT INTO scma_staff_log VALUES(?,?,?,?,?,?)',key,cid,digest,t,'partnerSupplies',lot)
+        return dict(id=lot,shareCode=_lots(tx,cid,t,lot)[0]['shareCode'])
+
+
+def handle(secret,engine,info,data):
+    require(type(data) is dict and type(data.get('op')) is str,'invalid',400)
+    require(type(data.get('proof')) is dict,'session',401)
+    cid=verify(data['proof'],secret,time.time(),info)
+    owner=is_manager(secret,cid)
+    require(engine.ready() and getattr(engine.db,'bid_mode',False),'storage',503)
+    throttle('supplies:'+cid,100)
+    db=engine.db
+    op=data['op']
+    with db.tx() as tx:
+        t=db.now()
+        if op=='view':
+            if owner:
+                people=tx.rows("SELECT cid AS id,name,active FROM scma_partner ORDER BY active DESC,since DESC")
+                return dict(role='owner',partners=[dict(p,active=bool(p['active']),wide=False) for p in people],
+                            assignments=orders.owner_summary(tx))
+            if not active(tx,cid):return dict(role='member')
+            p=require_partner(tx,cid)
+            known=info.get('partners',{})
+            options=known['available'] if known.get('state') in ('verified','partial') else catalog.CATEGORIES
+            return dict(role='partner',name=p['name'],wide=False,categories=options,
+                        products=catalog.list_products(tx,cid),lots=_lots(tx,cid,t))
+        if op=='pair':
+            require(not owner,'forbidden',403)
+            throttle('supplies-pair:'+cid,6)
+            return _pair(tx,cid,t)
+        if op in ('inspect','grant','revoke'):
+            require(owner,'forbidden',403)
+            if op!='inspect':return _permission(tx,cid,op,data,t)
+            who=_target(tx,data,t)
+        else:
+            require(not owner,'forbidden',403)
+            require_partner(tx,cid)
+    if op=='inspect':
+        try:label=scm_contact.profile(engine,who)[0].get('masked','')
+        except Exception:label=''
+        return dict(id=who,label=label)
+    if op=='orders':
+        throttle('supplies-orders:'+cid,18)
+        return orders.inbox(engine,cid,data.get('page',1))
+    require(scm_desk.ready(engine) and engine.provider is not None,'offline')
+    if op=='orderState':return orders.change(engine,cid,data)
+    require(op in ('createLot','createProduct') and data.get('confirm')==op,'forbidden',403)
+    throttle('supplies-create:'+cid,12)
+    if op=='createLot':return _create_lot(engine,cid,data)
+    return catalog.create(engine,cid,data)
+
+
+def dispatch_worker(engine):
+    """Index assigned items even with the portal closed. Never request recipient details."""
+    while engine.ready():
+        try:
+            with engine.db.tx() as tx:
+                partners=tx.rows('SELECT cid FROM scma_partner WHERE active=1')
+            for partner in partners:
+                orders.inbox(engine,partner['cid'],recipients=False)
+            engine.info['partner_dispatch']='ready' if partners else 'idle'
+        except Exception:
+            engine.info['partner_dispatch']='retry'
+        time.sleep(120)

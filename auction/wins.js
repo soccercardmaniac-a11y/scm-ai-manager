@@ -96,6 +96,7 @@ function card(i){
  row.append(info,status);
  info.append(text('h3',i.title),text('strong',vnd(amount(i)),'sw-price'));
  const state=i.checkoutStatus;
+ if(i.partnerSupply)info.append(text('p','Kho Supplies · Giao riêng nếu mua cùng hàng kho SCM.'));
  if(i.orderId)info.append(text('p','Mã đơn Sapo · '+i.orderId));
  if(state==='review'||state==='pending'){
   status.append(text('strong',state==='review'?'SCM đang đối soát':'Chờ Sapo xác nhận','sw-check'));
@@ -196,7 +197,7 @@ async function readCart(ticket,signal){
  const retailLines=lines.filter(l=>String(l.variant_id)!==ticket.variant);
  if(retailLines.every(l=>l.line_price!=null||l.price!=null)&&
     retailLines.reduce((sum,l)=>sum+(l.line_price!=null?money(l.line_price):money(l.price)*money(l.quantity)),0)!==subtotal)fail('changed');
- return {found,count:count-Number(found),subtotal,snapshot:JSON.stringify([retail.sort(),subtotal,cart.note??'',cart.attributes])}
+ return {found,count:count-Number(found),subtotal,retailLines,snapshot:JSON.stringify([retail.sort(),subtotal,cart.note??'',cart.attributes])}
 }
 async function checkout(i,signal){
  const proof=await proofForAccount(signal);
@@ -208,7 +209,8 @@ async function checkout(i,signal){
   if(clock()>=ticket.expires)fail('expired')
  }
  const before=await readCart(ticket,signal);active();
- if(before.count&&!window.confirm('Thanh toán chung với '+before.count+' sản phẩm trong giỏ ('+vnd(before.subtotal)+') và món thắng '+vnd(ticket.amount)+'?\nTổng tiền hàng '+vnd(before.subtotal+ticket.amount)+', chưa gồm phí giao hàng. Không dùng mã giảm giá.')){
+ const mixed=before.retailLines.some(l=>/^SCM-SP-/.test(l.sku)!==!!i.partnerSupply);
+ if(before.count&&!window.confirm('Thanh toán chung với '+before.count+' sản phẩm trong giỏ ('+vnd(before.subtotal)+') và món thắng '+vnd(ticket.amount)+'?\nTổng tiền hàng '+vnd(before.subtotal+ticket.amount)+', chưa gồm phí giao hàng. Không dùng mã giảm giá.'+(mixed?'\nHai kho giao 2 kiện riêng. Thanh toán một lần, phí giao hàng không đổi. Keep Stack miễn phí.':''))){
   note.textContent='Đã dừng. Giỏ hàng của bạn vẫn giữ nguyên.';return
  }
  const check=async required=>{

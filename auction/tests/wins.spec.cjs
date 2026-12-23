@@ -113,6 +113,16 @@ test('retail requires explicit opt-in and displays combined amount',async t=>{
  assert.deepEqual(f.cart,cartOf(retail,line));
  assert.deepEqual([f.adds,f.navigated],[1,1])
 });
+test('two-warehouse notice on combined payment only for cross-warehouse lines',async t=>{
+ const supplies={...retail,sku:'SCM-SP-12345678'};
+ for(const [partnerSupply,item,mixed] of [[true,retail,true],[false,supplies,true],[true,supplies,false],[false,retail,false]]){
+  const f=await mount(t,{cart:cartOf(item),lots:[{...win,partnerSupply}]});
+  assert.equal((await f.status()).includes('Kho Supplies'),partnerSupply);
+  await f.pay();await f.error();
+  assert.equal(/2 kiện riêng.*một lần.*phí giao hàng không đổi.*Keep Stack miễn phí/.test(f.confirm[0]),mixed);
+  assert.deepEqual([f.adds,f.navigated],[0,0])
+ }
+});
 test('existing winning line is reused without adding a duplicate',async t=>{
  const f=await mount(t,{cart:cartOf(line)});
  await f.pay();await f.page.waitForURL(shop+'/checkout');

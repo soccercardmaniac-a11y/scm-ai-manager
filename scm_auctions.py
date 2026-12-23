@@ -260,6 +260,7 @@ def place(tx, cid, request, t, *, require_terms=False):
                     WHERE s.lot=? AND i.phase='listed' AND s.status='open' AND s.start<=? AND s.stop>?""",
                  key, t, t)
     require(lot, 'closed')
+    require(not tx.one('SELECT 1 FROM scma_partner_lot WHERE lot=? AND cid=?',key,cid),'owner_bid',403)
     scm_nonpayment.check_source(tx,key)
     mine = _own(tx, lot, cid)
     require(version == lot['bids'] and price >= _floor(lot, cid, mine)

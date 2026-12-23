@@ -28,6 +28,8 @@ async function shop(t,{logged=true,manager=false,lots=[{...lot}],wallet=null,pho
   if(url.pathname==='/dau-gia')return route.fulfill({contentType:'text/html',body:request.resourceType()!=='document'&&url.searchParams.has('page')?proof(url.searchParams.get('page'),session.account):'<!doctype html><meta charset="UTF-8"><body style="margin:0">'+html});
   if(url.pathname==='/img')return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="210" height="210"></svg>'});
   if(url.pathname==='/scm/auction/desk.js'&&url.search==='?v=10')return route.fulfill({contentType:'application/javascript',headers,body:'export function mount(h,t){if(typeof t==="function")h.textContent="desk mount ok"}'});
+  if(url.pathname==='/scm/auction/english.js')return route.fulfill({contentType:'application/javascript',headers,body:fs.readFileSync(__dirname+'/../english.js','utf8')});
+  if(url.pathname==='/scm/auction/partner.js')return route.fulfill({contentType:'application/javascript',headers,body:'export async function mount(h,t){if((await t()).challenge)h.textContent="partner loaded"}'});
   if(url.pathname==='/scm/auction/v1'){
    const req=request.postDataJSON();calls.push(req);
    if(req.op==='challenge')return route.fulfill({headers,json:{challenge:'a'.repeat(48),pages:[100000001,600000001]}});
@@ -39,7 +41,7 @@ async function shop(t,{logged=true,manager=false,lots=[{...lot}],wallet=null,pho
  t.after(async()=>{await page.close();assert.deepEqual(errors,[])});
  if(clock)await page.clock.install();
  await page.goto('https://shop.test'+path);
- if(!path.includes('quan-tri'))await page.waitForSelector('#sl-lots .sl-lot,#sl-lots .sl-empty h2');
+ if(!path.includes('quan-tri')&&!path.includes('doi-tac'))await page.waitForSelector('#sl-lots .sl-lot,#sl-lots .sl-empty h2');
  return {page,calls,state,session,click:label=>page.getByRole('button',{name:label,exact:true}).click()}
 }
 test('bundle fits template and avoids legacy simulator, funding, storage and sensitive customer fields',()=>{
@@ -412,4 +414,33 @@ test('a shared page computes position from the viewing account only',async t=>{
   const {page}=await shop(t,{lots:[data],path,...options});
   assert.equal(await page.locator('.sl-ahead,.sl-behind').count(),0)
  }
+});
+
+test('Vietnamese and English keep the current listing, update visible positions and leave the seller copy intact',async t=>{
+ const item={...lot,title:'Đang mở',description:'Giá tham khảo',leading:true,myMax:73000,shareCode:10006,specs:{boxes:1,cards:6,packs:10,referencePrice:1450000}};
+ const {page,calls}=await shop(t,{lots:[item],path:'/dau-gia?page=10006',width:320});
+ const choose=async lang=>{await page.locator('#sl-lang').selectOption(lang);await page.waitForURL(s=>s.searchParams.get('page')==='10006'&&(s.searchParams.get('lang')||'vi')===lang)};
+ await page.getByText('1.450.000₫',{exact:true}).waitFor();
+ await choose('en');
+ const check=async text=>{await page.locator('.sl-flags').getByText(text,{exact:true}).waitFor();assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))};
+ await check('Winning');
+ await page.reload();await check('Winning');
+ await page.getByText('Reference price',{exact:true}).waitFor();
+ assert.equal(await page.locator('.sl-details h2').innerText(),'Đang mở');
+ assert.equal(await page.locator('.sl-description > p').last().innerText(),'Giá tham khảo');
+ item.leading=false;item.price=74000;
+ await page.locator('#sl-refresh').click();await check('You’ve been outbid');
+ Object.assign(item,{end:now-1,status:'won',winner:false});
+ await page.locator('#sl-refresh').click();await check('You didn’t win');
+ Object.assign(item,{winner:true,paid:true,status:'paid'});
+ await page.locator('#sl-refresh').click();await check('You won');
+ await choose('vi');await check('Bạn đã thắng');
+ assert.ok(calls.every(x=>['challenge','view'].includes(x.op)));
+});
+test('partner portal uses a customer proof without granting access to the owner desk',async t=>{
+ const {page,calls}=await shop(t,{path:'/dau-gia?doi-tac=1'});
+ await page.getByText('partner loaded').waitFor();
+ assert.deepEqual(calls.map(x=>x.op),['challenge']);
+ const guest=await shop(t,{logged:false,path:'/dau-gia?doi-tac=1'});
+ assert.match(await guest.page.getByRole('link',{name:'Đăng nhập SCM'}).getAttribute('href'),/doi-tac%3D1/)
 });

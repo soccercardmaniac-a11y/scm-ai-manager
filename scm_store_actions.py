@@ -68,11 +68,15 @@ def cart_block():
     root=Path(__file__).parent/'auction'
     css,js=((root/name).read_text(encoding='utf-8') for name in ('wins.css','wins.js'))
     require(not any(s in css+js for s in ('{{','{%','</script','</style','localStorage','sessionStorage','document.cookie')),'unsafe')
-    return ('{% if customer %}<section id="scm-wins" data-account="{{ customer.id }}"><h2>Giỏ thắng đấu giá</h2><div id="sw-list" aria-live="polite">Đang kiểm tra phiên thắng…</div>'
+    return ('{% for l in cart.items %}{% assign sp = l.sku | default: l.variant.sku | slice: 0,7 %}{% if sp == "SCM-SP-" %}'
+            '<p role="note" style="padding:12px;background:#eef6ff;color:#14365a"><b>Kho Supplies</b> · Đơn từ hai kho sẽ giao thành 2 kiện riêng. Bạn chỉ thanh toán một lần, phí giao hàng không đổi. Keep Stack miễn phí.</p>'
+            '{% break %}{% endif %}{% endfor %}'
+            '{% if customer %}<section id="scm-wins" data-account="{{ customer.id }}"><h2>Giỏ thắng đấu giá</h2><div id="sw-list" aria-live="polite">Đang kiểm tra phiên thắng…</div>'
             +'<style>'+css+'</style><script>'+js+'</script></section>{% endif %}\n')
 
 
-OLD_CART_BLOCKS=((16266,'59732c2d5359924734d3723689a8c1e3e03ae8773dc8092cab3ea28e2839b9d6'),)
+OLD_CART_BLOCKS=((16266,'59732c2d5359924734d3723689a8c1e3e03ae8773dc8092cab3ea28e2839b9d6'),
+                 (16465,'d5ea0a6f056aea6cf541e1a169248163396e108797f06ce5ec3681e49e074ee9'))
 
 def original(key,text):
     if key==CART and text.rstrip('\r\n').endswith(REMOVE):

@@ -216,11 +216,16 @@ test('optional public box and pack quantities round-trip on a narrow screen',asy
  await button('Lưu nháp').click();
  assert.deepEqual(writes,[]);
  await field('packs').fill('3');
+ await field('referencePrice').fill('0');
+ await button('Lưu nháp').click();
+ assert.deepEqual(writes,[]);
+ await field('referencePrice').fill('1450000');
  await field('notes').fill('  <b>Ảnh minh họa</b>  ');
  await field('category').selectOption('pack');
  await button('Lưu nháp').click();
  await button('Chỉnh sửa').waitFor();
- assert.deepEqual(writes[0].specs,{cards:4,packs:3,notes:'<b>Ảnh minh họa</b>'});
+ await page.getByText('Giá tham khảo',{exact:true}).waitFor();
+ assert.deepEqual(writes[0].specs,{cards:4,packs:3,referencePrice:1450000,notes:'<b>Ảnh minh họa</b>'});
  assert.equal(await page.locator('.specs .lines').innerText(),'<b>Ảnh minh họa</b>');
  assert.equal(await page.locator('.specs .lines b').count(),0);
 });
