@@ -9,6 +9,7 @@ const when=t=>new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Min
 
 const msg={
  phone_required:'Hãy xác minh số điện thoại trước khi đặt giá.',
+ sms_unavailable:'Chưa kết nối được dịch vụ xác minh SMS. Hãy thử lại sau.',
  phone_invalid:'Nhập số di động Việt Nam bắt đầu bằng 0 hoặc +84.',
  phone_expired:'Yêu cầu đã hết hạn. Hãy gửi yêu cầu xác minh mới.',
  phone_attempts:'Bạn đã nhập sai quá nhiều lần. Hãy yêu cầu mã mới.',
@@ -71,7 +72,7 @@ async function freshTicket(){
 }
 async function ask(op='view',data={},renew=false){
  const payload={...data,op,proof:await ticket(renew)};
- const control=new AbortController();const timer=setTimeout(()=>control.abort(),27000);
+ const control=new AbortController();const timer=setTimeout(()=>control.abort(),op==='phoneRequest'?50000:27000);
  try{
   const result=await fetch(api,{method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error',headers:{'content-type':'application/json'},body:JSON.stringify(payload),signal:control.signal});
   const next=await result.json();
@@ -321,7 +322,7 @@ function openPhone(edit=false){
   show('Nhập mã xác minh',p((sms?'Nhập mã trong SMS gửi tới ':'Nhập mã SCM gửi qua SMS hoặc cuộc gọi tới ')+mask+'. Mã có hiệu lực 5 phút kể từ lúc cấp.'),
    countdown('Mã hết hạn sau',q.expires),form,change(),refresh())
  }else{
-  const explanation=sms?'SCM gửi mã xác minh gồm 6 chữ số qua SMS.':'Sau khi nhận yêu cầu, nhân viên SCM sẽ gửi mã gồm 6 chữ số qua SMS hoặc gọi điện cho bạn. Yêu cầu có hiệu lực trong 24 giờ.';
+  const explanation=sms?'SCM chuyển số điện thoại cho eOTP để gửi mã xác minh gồm 6 chữ số qua SMS.':'Sau khi nhận yêu cầu, nhân viên SCM sẽ gửi mã gồm 6 chữ số qua SMS hoặc gọi điện cho bạn. Yêu cầu có hiệu lực trong 24 giờ.';
   show('Xác minh số điện thoại',p(explanation),form);
   if(edit&&q&&q.expires>clock())body.append(secondary('Quay lại yêu cầu trước',()=>openPhone()))
  }

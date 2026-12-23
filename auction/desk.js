@@ -429,14 +429,20 @@ export async function mount(host,ticket){
 
  const lotLink=i=>btn('detail',i.title,'link',i.id);
  function phoneList(){
+  if(data.smsActive){
+   const active=data.signupState==='active';
+   $('#pane').innerHTML='<section class="panel pad"><h2>OTP tự động qua SMS</h2><p>'+(active?'Xác minh trước khi đăng ký trên website.':'Đang chờ xác nhận biểu mẫu đăng ký Sapo.')+'</p><p>Tài khoản cũ chưa xác minh phải nhập mã trước khi trả giá. Giới hạn gửi trong 24 giờ là '+esc(data.smsLimit)+' yêu cầu.</p></section>';
+   return
+  }
+  const setup='<section class="panel pad"><h2>Đăng ký tài khoản · Chờ kết nối eOTP</h2><p>SMS tự động chưa bật. Cần dự án eOTP đã duyệt, khóa kết nối và hạn mức gửi trên máy chủ.</p><p><a class="link" href="https://eotp.com.vn/app/register" rel="noreferrer" target="_blank">Đăng ký eOTP ↗</a></p></section>';
   const rows=data.phones||[],waiting=rows.filter(r=>r.stage==='queued').length;
-  $('#pane').innerHTML=`<section class="panel"><div class="pad"><h2>Xác thực số điện thoại · ${waiting} chờ cấp mã</h2>
+  $('#pane').innerHTML=setup+`<section class="panel"><div class="pad"><h2>Xác thực số điện thoại · ${waiting} chờ cấp mã</h2>
    <p class="muted">Khách cần xác thực một lần trước khi trả giá. Chỉ cấp mã khi bạn có thể gọi hoặc nhắn SMS ngay đến số khách đã nhập. Mã có hiệu lực 5 phút và chỉ hiện một lần.</p></div>
    ${rows.length?rows.map(r=>`<div class="bar between pad phone-row"><div><b>Khách #${esc(r.cid)} · ${esc(r.masked)}</b><p class="muted">${r.stage==='sent'?'Đã cấp mã · Hết hạn '+date(r.expires):'Yêu cầu lúc '+date(r.created)}</p></div>${r.stage==='sent'?'<span class="badge pending">Chờ khách nhập mã</span>':btn('phoneIssue','Cấp mã','primary',r.id,'lock')}</div>`).join(''):'<p class="pad">Chưa có yêu cầu xác thực. Danh sách tự cập nhật khi bạn mở mục này.</p>'}</section>`
  }
  let checkingPhones=false;
  setInterval(async()=>{
-  const visible=()=>!expired&&!document.hidden&&!busy&&!current&&tab==='phones'&&!!$('#pane')&&!!data?.phones;
+  const visible=()=>!expired&&!data?.smsActive&&!document.hidden&&!busy&&!current&&tab==='phones'&&!!$('#pane')&&!!data?.phones;
   if(checkingPhones||!visible())return;
   checkingPhones=true;
   try{

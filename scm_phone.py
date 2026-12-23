@@ -7,6 +7,7 @@ to a member endpoint, log it, or store it in plaintext in the ledger.
 import hmac
 import re
 import secrets
+import scm_sms
 
 from scm_identity import Stop, require
 
@@ -46,8 +47,11 @@ def clean(tx,now):
 
 def status(tx,cid,now):
     saved=tx.one('SELECT phone FROM scma_phone WHERE cid=?',cid)
-    p=tx.one('SELECT * FROM scma_phone_request WHERE cid=? AND expires>?',cid,now)
-    return dict(required=True,mode='manual',verified=bool(saved),masked=masked(saved['phone']) if saved else '',
+    if scm_sms.ready():
+        p=tx.one('SELECT id,phone,expires,remote AS issued FROM scma_otp WHERE subject=? AND expires>?',cid,now)
+    else:
+        p=tx.one('SELECT * FROM scma_phone_request WHERE cid=? AND expires>?',cid,now)
+    return dict(required=True,mode='sms' if scm_sms.ready() else 'manual',verified=bool(saved),masked=masked(saved['phone']) if saved else '',
                 pending=dict(id=p['id'],masked=masked(p['phone']),expires=p['expires'],
                              stage='sent' if p['issued'] else 'queued') if p and not saved else None)
 
@@ -106,11 +110,13 @@ def member(db,secret,cid,data):
     return result
 
 def queue(tx,t):
+    if scm_sms.ready():return []
     return [dict(id=p['id'],cid=p['cid'],masked=masked(p['phone']),created=p['created'],
                  expires=p['expires'],stage='sent' if p['issued'] else 'queued')
             for p in tx.rows('SELECT * FROM scma_phone_request WHERE expires>? ORDER BY issued IS NOT NULL,created LIMIT 200',t)]
 
 def issue(db,secret,owner,data):
+    require(not scm_sms.ready(),'offline')
     token=data.get('id')
     require(type(token) is str and re.fullmatch('[0-9a-f]{32}',token) and data.get('confirm')=='phoneIssue','invalid')
     with db.tx() as tx:

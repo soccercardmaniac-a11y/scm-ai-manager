@@ -1,0 +1,17 @@
+#scm-signup{display:block;clear:both;margin:8px 0 6px;padding:14px 15px;background:#f2f7ff;border:1px solid #d0dff5;border-radius:12px;color:#112b4b;font:400 14px/1.48 var(--font,Arial,sans-serif);text-align:left;overflow-wrap:anywhere}
+#scm-signup *{box-sizing:border-box}
+#scm-signup [hidden],#scm-signup .su-status:empty{display:none!important}
+#scm-signup strong,#scm-signup label{display:block;margin:0;padding:0;color:inherit;font-weight:700;font-size:15px;line-height:1.4;text-transform:none}
+#scm-signup p{font:inherit;line-height:1.48;margin:6px 0 0;color:#3e5572;text-align:left}
+#scm-signup button{display:block;width:100%;border-radius:8px;padding:9px 12px;min-height:44px;height:auto;margin:10px 0 0;background:white;color:#0759ba;border:1px solid #0759ba;font-family:inherit;font-size:14px;line-height:1.35;font-weight:700;text-transform:none;white-space:normal;cursor:pointer}
+#scm-signup .su-check{background:#0759ba;color:white;margin:0}
+#scm-signup button:disabled{cursor:default;background:#e6edf6;color:#4d617b;border-color:#d7e1ef}
+#scm-signup label{margin-top:14px;font-size:14px}
+#scm-signup .su-row{display:flex;gap:8px;flex-wrap:wrap;align-items:center;margin-top:6px}
+#scm-signup .su-row>*{flex:1 1 119px;min-width:0}
+#scm-signup input{display:block;margin:0;width:100%;height:46px;font:700 19px/1.25 Arial,sans-serif;letter-spacing:.16em;padding:8px 4px;text-align:center;border:1px solid #aebfd4;border-radius:8px;color:#102742;background:white}
+#scm-signup .su-clock{display:block;margin-top:6px;color:#455e7e;font-size:13px;font-variant-numeric:tabular-nums}
+#scm-signup .su-error{color:#a42a21}
+#scm-signup.su-done{background:#edfaf4;color:#066143;border-color:#b8e3cf}
+#scm-signup :is(input,button):focus-visible{outline:3px solid #639ffa;outline-offset:2px}
+#login [data-scm-submit]:disabled{opacity:.55;cursor:not-allowed}

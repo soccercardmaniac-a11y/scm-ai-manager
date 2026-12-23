@@ -145,6 +145,10 @@ def install(mcp,key,secret,info,engine):
     def handle(data):
         action=data.get('op')
         if action=='challenge':return challenge(time.time())
+        if action in ('signupRequest','signupConfirm'):
+            from scm_signup import action as signup
+            require(engine and engine.ready() and getattr(engine.db,'bid_mode',False),'sms_unavailable',503)
+            return signup(engine.db,secret,data)
         require(type(action) is str and action in ('phoneRequest','phoneConfirm','offer','winCheckout','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
@@ -157,9 +161,14 @@ def install(mcp,key,secret,info,engine):
         require(not manager or action not in ('bid','offer','winCheckout'),'owner_bid',403)
         if engine and engine.ready():
             if getattr(engine.db,'bid_mode',False):
+                from scm_signup import action as auto_phone, claim
+                import scm_sms
+                if action=='view' and not manager and scm_sms.ready():
+                    claim(engine,secret,cid)
                 if action in ('phoneRequest','phoneConfirm'):
                     from scm_phone import member
                     require(not manager,'owner_bid',403)
+                    if scm_sms.ready():return auto_phone(engine.db,secret,data,cid)
                     return member(engine.db,secret,cid,data)
                 require(action in ('view','withdraw','revoke','offer','winCheckout'),'offline')
             if action=='directQR' and data.get('preview') is True:
@@ -206,6 +215,9 @@ def install(mcp,key,secret,info,engine):
             try:data=json.loads(chunks)
             except (UnicodeError,ValueError,RecursionError):raise Stop('invalid',400)
             require(type(data) is dict,'invalid',400)
+            if data.get('op') in ('signupRequest','signupConfirm'):
+                throttle(data['op']+':'+str(request.client.host if request.client else 'unknown'),
+                         12 if data.get('op')=='signupRequest' else 40)
             return JSONResponse(await run_in_threadpool(handle,data),headers=headers)
         except Stop as exc:
             if exc.reason in ('member_store','registration','account','session'):info['last_check']=exc.reason

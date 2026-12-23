@@ -8,7 +8,26 @@
 4. Để chốt sớm, mở chi tiết phiên đang đấu và chọn **Kết thúc ngay**. Kiểm tra giá và số lượt trước khi xác nhận. Nếu có lượt trả giá mới trong lúc xác nhận, hãy kiểm tra lại thông tin được cập nhật. Phiên có người trả giá sẽ chốt theo giá công khai, đưa hàng vào giỏ người thắng và tính 12 giờ từ thời điểm chốt thực tế. Phiên chưa có ai trả giá sẽ kết thúc với trạng thái không có người thắng. Cả hai trường hợp đều không thể mở lại.
 5. **Hủy phiên** sẽ dừng đấu và không công nhận người thắng. Chỉ dùng khi muốn hủy kết quả.
 
-## Xác thực số điện thoại trước khi trả giá
+## OTP tự động khi đăng ký
+
+Tạo [dự án eOTP](https://eotp.com.vn/app/register) cho website `scmhobbystore.com`. Chọn tích hợp API, SMS, 6 chữ số và 300 giây. Cần dự án đã duyệt, tắt chế độ thử và đủ số dư trước khi dùng. Xem [hướng dẫn eOTP](https://eotp.com.vn/docs/).
+
+Trong [Environment của máy chủ SCM](https://dashboard.render.com/web/srv-dchkec2jnfac73b6uoqg/env), thêm các biến dưới đây. Chỉ nhập khóa vào trang Render của cửa hàng. Giữ nguyên các biến Sapo và cấu hình ổ lưu trữ.
+
+| Biến Render | Giá trị |
+| --- | --- |
+| `SCM_EOTP_API_KEY` | API key của dự án |
+| `SCM_EOTP_SECRET_KEY` | Secret key của dự án |
+| `SCM_EOTP_DAILY_LIMIT` | Số yêu cầu gửi tối đa trong 24 giờ liên tục, ví dụ `10` để bắt đầu |
+| `SCM_EOTP_ENABLED` | Chỉ nhập `1` khi cửa hàng đã sẵn sàng cho phép gửi SMS tính phí |
+
+Lưu và triển khai. Kiểm tra trạng thái tại [Xác thực SĐT](https://scmhobbystore.com/dau-gia?quan-tri=1&muc=xac-minh). Mỗi yêu cầu gửi được tính vào hạn mức của SCM, kể cả khi chưa thấy phản hồi. Mỗi số và mỗi tài khoản có thời gian chờ 60 giây và tối đa 6 lần yêu cầu trong 24 giờ. Tin nhắn do eOTP tính phí theo chính sách của dự án.
+
+Khi đã kích hoạt, [biểu mẫu đăng ký](https://scmhobbystore.com/account/register) yêu cầu mã OTP trước khi gửi thông tin tài khoản cho Sapo. Mật khẩu chỉ gửi đến Sapo. Nếu đổi email hoặc số điện thoại, khách phải xác minh lại. Khách có 15 phút để đăng ký sau khi xác minh. Khi khách đăng nhập vào mục đấu giá, SCM đối chiếu email, số điện thoại và thời gian tạo tài khoản với Sapo. Nếu quá 30 ngày mới vào mục đấu giá, hồ sơ thiếu dữ liệu hoặc tài khoản được tạo qua kênh khác, khách cần xác minh lại trước khi trả giá.
+
+Quy tắc chặn đăng ký áp dụng cho biểu mẫu của giao diện Sapo này. SCM không thay đổi cơ chế tạo tài khoản nội bộ của Sapo. Máy chủ đấu giá luôn kiểm tra số đã xác thực khi nhận giá, kể cả với tài khoản tạo từ nơi khác.
+
+## Xác thực trước khi trả giá trong thời gian chờ kết nối eOTP
 
 1. Khách đăng nhập bằng tài khoản Sapo rồi mở [Xác minh số điện thoại](https://scmhobbystore.com/dau-gia?xac-minh=1). Khách nhập số di động Việt Nam của mình, bắt đầu bằng 0 hoặc +84. Yêu cầu chờ cấp mã có hiệu lực 24 giờ.
 2. Chủ cửa hàng mở [Xác thực SĐT](https://scmhobbystore.com/dau-gia?quan-tri=1&muc=xac-minh). Danh sách cập nhật mỗi 20 giây khi mở mục này. Chọn **Cấp mã** khi có thể gọi hoặc nhắn SMS ngay. Mã chỉ hiển thị một lần. Cửa hàng tự liên hệ đúng số hiện cùng mã. Không cung cấp mã qua email, tin nhắn mạng xã hội hay cuộc gọi đến.

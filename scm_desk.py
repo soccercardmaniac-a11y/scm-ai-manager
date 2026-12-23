@@ -22,6 +22,7 @@ import scm_exercise
 import scm_checkout
 import scm_auctions
 import scm_phone
+import scm_sms
 
 ROOT = Path(__file__).resolve().parent
 SERVICE = 'https://scm-ai-manager.onrender.com/scm/auction'
@@ -313,6 +314,7 @@ def overview(engine):
             review=tx.rows("SELECT lot,cid,oid,amount,code,kind,created FROM scma_intent WHERE status='review' ORDER BY created DESC"))
         if sale_mode:
             out.update(maximum=scm_auctions.LIMIT,paymentHours=scm_auctions.PAYMENT_HOURS,phones=scm_phone.queue(tx,t),
+                       smsActive=scm_sms.ready(),smsLimit=scm_sms.daily_limit(),signupState=engine.info.get("store_signup"),
                        bands=(*scm_auctions.BANDS,(scm_auctions.LIMIT+1,scm_auctions.increment(scm_auctions.LIMIT))))
         else:
             out.update(privateQR=tx.one('SELECT status,expires FROM scma_intent WHERE lot=?',PRIVATE),
