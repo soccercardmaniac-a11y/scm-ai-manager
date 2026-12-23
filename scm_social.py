@@ -52,7 +52,27 @@ START = """{% if template contains 'scmauction' or page.alias == 'dau-gia' %}
 END = '{% endif %}{% comment %}SCM-END-SHARE-45{% endcomment %}'
 
 
+# Only the winner checkout flow needs this temporary Sapo variant. Do not emit
+# its retail detail, product JSON, price or social metadata in the web layout.
+PRIVATE_ID = 'SCM-PRIVATE-CHECKOUT-57'
+PRIVATE_HEAD = """{% comment %}SCM-PRIVATE-CHECKOUT-57{% endcomment %}{% assign scm_private_checkout = false %}{% if template contains 'product' %}{% if product.url contains 'scm-win-' or product.tags contains 'scm-win-v1' or product.type == 'Thanh toán đấu giá' %}{% assign scm_private_checkout = true %}{% endif %}{% endif %}{% if scm_private_checkout %}
+<!doctype html><html lang="vi"><head><meta charset="utf-8"><title>SCM Hobby Store</title>
+<meta name="robots" content="noindex,nofollow,noarchive"><meta name="viewport" content="width=device-width,initial-scale=1">
+<style>body{margin:0;background:#f2f5fa;font:16px/1.5 Arial,sans-serif;color:#0b2039}
+main{max-width:460px;margin:12vh auto;padding:26px}a{color:#0659dc}h1{font-size:26px}
+main a:first-of-type{display:inline-block;margin:6px 14px 12px 0;background:#0659dc;color:#fff;border-radius:9px;text-decoration:none;padding:12px 16px}</style></head>
+<body><main><strong>SCM HOBBY STORE</strong><h1>Giỏ thắng đấu giá</h1><p>Đăng nhập bằng tài khoản đã thắng để xem và thanh toán trong giỏ của bạn.</p>
+<a href="/cart">Mở giỏ hàng</a> <a href="/dau-gia">Xem đấu giá</a></main></body></html>
+{% else %}"""
+PRIVATE_END = "{% endif %}{% comment %}SCM-END-PRIVATE-CHECKOUT{% endcomment %}"
+
+
 def original(source):
+    if PRIVATE_ID in source:
+        wrapped = source.replace('\r\n','\n').lstrip('\ufeff').rstrip('\n')
+        require(wrapped.startswith(PRIVATE_HEAD) and wrapped.endswith(PRIVATE_END)
+                and wrapped.count(PRIVATE_ID)==1, 'unexpected_checkout_layout')
+        source=wrapped[len(PRIVATE_HEAD):-len(PRIVATE_END)]
     if FLAG not in source:
         return source
     normal = source.replace('\r\n', '\n')
@@ -60,7 +80,7 @@ def original(source):
     return normal.replace(START, '').replace(END, '')
 
 
-def transform(source):
+def transform(source, private=True):
     canonical = list(re.finditer(r'''<link\s+rel=["']canonical["']\s+href=["']{{\s*canonical_url\s*}}["']\s*/?>''', source))
     social = list(re.finditer(r'''{%\s*include\s+['"]fb-open-graph-tags['"]\s*%}''', source))
     require(FLAG not in source and len(canonical)==len(social)==1, 'share_markers')
@@ -69,6 +89,8 @@ def transform(source):
     require(0 < a < b <= source.index('</head>') and '<title>' in source[a:b]
             and not re.search('<(?:script|style|base)\\b',source[a:b],re.I), 'head_structure')
     result = source[:a] + START + source[a:b] + END + source[b:]
+    if private:
+        result=PRIVATE_HEAD+result+PRIVATE_END
     require(digest(original(result)) == digest(source), 'reversibility')
     return result
 
@@ -143,7 +165,7 @@ def publish(client, api, asset, info, engine, layout_known):
         number=example(engine.db)
         write=digest(updated)!=digest(base)
         if write:
-            require(FLAG not in base and read()==base,'edit')
+            require((FLAG not in base or digest(base)==digest(transform(before,private=False))) and read()==base,'edit')
         try:
             if write:put(updated)
             for attempt in range(4):

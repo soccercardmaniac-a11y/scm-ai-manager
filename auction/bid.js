@@ -244,7 +244,7 @@ function tick(){
 function clearPersonal(){
  state=null;proof=null;last=0;misses=0;message('');renderKey='';readSequence++;
  phoneScreen='';phoneSignature='';phoneBlocked=false;
- for(const id of ['manager','badge','legacy','wins','phone'])pick(id).hidden=true;
+ for(const id of ['manager','partners','badge','legacy','wins','phone'])pick(id).hidden=true;
  for(const id of ['badge','legacy','wins','lots','alerts','body','phone'])pick(id).replaceChildren();
  modal.close()
 }
@@ -754,11 +754,13 @@ function render(){
  const key=JSON.stringify([stale(),all,state.manager,state.partner,state.partnerKind,state.live,state.auctionBanned,state.wallet,phoneKey(),filter,grid,order.value,kind.value,q,low,high,all.map(i=>[active(i),!!payable(i),i.start>clock(),i.end>clock()])]);
  if(key===renderKey)return;
  renderKey=key;
- const staff=pick('manager');
- staff.hidden=!(state.manager||state.partner);
+ const staff=pick('manager'),partners=pick('partners');
+ staff.hidden=!(logged&&state.verified&&(state.manager||state.partner));
+ partners.hidden=staff.hidden||!state.manager;
+ if(!partners.hidden)partners.textContent=en?'Manage partners':'Quản lý đối tác';
  if(!staff.hidden){
-  staff.href=state.partner?partnerPath:deskPath;
-  staff.textContent=state.partner?(state.partnerKind==='single'?'Kho thẻ lẻ':'Kho Supplies'):'Quản lý phiên'
+  staff.href=state.manager?deskPath:partnerPath;
+  staff.textContent=state.manager?'Quản lý phiên':state.partnerKind==='single'?'Kho thẻ lẻ':'Kho Supplies'
  }
  if(!direct){renderWins(all);legacy()}
  phonePanel();

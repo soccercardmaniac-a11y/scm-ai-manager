@@ -161,9 +161,23 @@ test('opening a shared link as its winner never surfaces private order, wallet o
 });
 test('manager cannot bid and can open signed in administration',async t=>{
  const {page}=await shop(t,{manager:true,width:1280});assert.equal(await page.isVisible('#sl-manager'),true);
+ assert.equal(await page.getByRole('link',{name:'Quản lý đối tác',exact:true}).getAttribute('href'),'/dau-gia?doi-tac=1');
  assert.equal(await page.locator('.sl-lot .sl-btn').count(),0);
  const desk=await shop(t,{manager:true,path:'/dau-gia?quan-tri=1'});await desk.page.getByText('desk mount ok').waitFor();
  assert.equal(desk.calls.find(r=>r.op==='view').desk,true)
+});
+test('owner navigation is scoped to the signed-in manager and never replaces auction management',async t=>{
+ const {page,session}=await shop(t,{manager:true,path:'/dau-gia?lang=en',width:320});
+ await page.getByRole('link',{name:'Manage auctions'}).waitFor();
+ const control=page.getByRole('link',{name:'Manage partners'});
+ await control.waitFor();
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ session.account=12;await page.locator('#sl-refresh').click();
+ await control.waitFor({state:'hidden'});
+ for(const logged of [true,false]){
+  const other=await shop(t,{logged});
+  assert.equal(await other.page.locator('#sl-partners').isVisible(),false)
+ }
 });
 test('previous funds are accessible for withdrawal and revocation only',async t=>{
  const {page,click,calls}=await shop(t,{wallet:{free:20000,held:0,wait:0,pending:[],history:[]},change:(req,s)=>{
@@ -520,6 +534,7 @@ test('only the correct partner sees the singles warehouse shortcut and their own
  await page.locator('#sl-refresh').click();
  await page.getByText('Kho thẻ lẻ',{exact:true}).waitFor();
  assert.equal(await page.locator('#sl-manager').getAttribute('href'),'/dau-gia?doi-tac=1');
+ assert.equal(await page.locator('#sl-partners').isVisible(),false);
  assert.match(await page.locator('#sl-lots').innerText(),/Phiên của bạn · Thẻ lẻ/);
  assert.equal(await page.getByRole('button',{name:'Đấu giá',exact:true}).count(),0);
  await page.locator('#sl-lang').selectOption('en');

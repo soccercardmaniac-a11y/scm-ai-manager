@@ -199,6 +199,30 @@ class Auctions(unittest.TestCase):
         self.assertEqual(self.card()['status'], 'empty')
         self.assertNotIn('winner', self.card(A))
 
+    def test_public_boundary_and_later_winner_receipt_without_old_photos(self):
+        self.publish()
+        self.submit(A, offer(9900,0))
+        self.publish(lot='SCM-EMPTY')
+        self.t=self.stop+sales.PAYMENT_SECONDS-1
+        self.assertEqual(len(self.view()),2)
+        self.t+=1
+        self.assertEqual(self.card()['id'],'SCM-EMPTY')
+        self.assertEqual(self.card(B)['id'],'SCM-EMPTY')
+        self.assertEqual(len(self.view(A)),2)
+        self.t=self.stop+sales.DAY-1
+        self.assertEqual(self.card()['status'],'empty')
+        self.t+=1
+        self.assertFalse(self.view())
+        self.t+=90*sales.DAY
+        with self.db.tx() as tx:
+            tx.do("UPDATE scma_item SET photos='[]'")
+            tx.do("UPDATE scma_sale SET status='paid' WHERE lot=?",KEY)
+            self.assertEqual(sales.admin(tx,self.t)[KEY]['status'],'paid')
+            self.assertEqual(len(sales.history(tx,KEY)),1)
+        self.assertFalse(self.view(B))
+        paid=self.card(A)
+        self.assertEqual((paid['image'],paid['paid'],paid['winner'],paid['due']),(None,True,True,5001))
+
     def test_winner_only_full_price_due_then_expiry_without_reassignment(self):
         self.publish()
         self.submit(A, offer(5001, 0))

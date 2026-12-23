@@ -74,8 +74,12 @@ def require_partner(tx,cid):
 def decorate(tx,out,cid):
     p=active(tx,cid) if cid and not out.get('auctionBanned') else None
     if p:out.update(partner=True,partnerKind=p['kind'])
-    assignments={a['lot']:a for a in tx.rows("""SELECT p.lot,p.cid,s.cid AS singles
-                 FROM scma_partner_lot p LEFT JOIN scma_partner_single s ON p.cid=s.cid""")}
+    assignments={}
+    for marks,ids in scm_desk.visible_batches(i['id'] for i in out['lots']):
+        rows=tx.rows("""SELECT p.lot,p.cid,s.cid AS singles
+                 FROM scma_partner_lot p LEFT JOIN scma_partner_single s ON p.cid=s.cid
+                 WHERE p.lot IN ("""+marks+")",*ids)
+        assignments.update((a['lot'],a) for a in rows)
     scores={}
     for item in out['lots']:
         assignment=assignments.get(item['id'])

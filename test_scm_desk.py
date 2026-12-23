@@ -117,6 +117,25 @@ class Desk(unittest.TestCase):
             self.assertEqual(client.get(url).status_code,404)
             self.assertFalse(self.db.snapshot()['lots'])
 
+    def test_public_metadata_covers_all_visible_batches_and_only_current_previews(self):
+        import scm_desk
+        items=[{'id':'SCM-%012X'%k} for k in range(410)]
+        with self.db.tx() as tx:
+            for i in items:
+                tx.do("INSERT INTO scma_item VALUES(?,?,?, '[]',?,?,?,?, 'listed',1,?)",
+                      i['id'],'title',i['id'],T,T+600,1000,1000,T)
+            for name,phase,stop in [('preview','preview',T+1),('expired','preview',T),
+                                    ('draft','draft',T+1),('old','listed',T-120000)]:
+                tx.do("INSERT INTO scma_item VALUES(?,?,?,?,?,?,?,?,?,1,?)",
+                      name,name,name,'not-json' if name=='old' else '["cover"]',T-200000,stop,1000,1000,phase,T)
+            dto=dict(lots=items,now=T)
+            scm_desk.decorate(tx,dto)
+            self.assertEqual([i['description'] for i in items[:-1]],[i['id'] for i in items[:-1]])
+            self.assertEqual((len(items),items[-1]['id']),(411,'preview'))
+            only=dict(lots=[],now=T)
+            scm_desk.decorate(tx,only)
+            self.assertEqual([i['id'] for i in only['lots']],['preview'])
+
     def test_phone_exif_and_thumbnail(self):
         def segment(code,body):
             return bytes([255,code])+(len(body)+2).to_bytes(2,'big')+body

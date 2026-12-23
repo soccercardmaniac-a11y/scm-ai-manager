@@ -700,6 +700,8 @@ class Engine:
             Thread(target=self.copies,daemon=True).start()
             if self.db.bid_mode:
                 from scm_partner import dispatch_worker
+                from scm_housekeeping import worker as clean_media
+                Thread(target=clean_media,args=(self,),daemon=True).start()
                 Thread(target=scm_winpay.worker,args=(self,),daemon=True).start()
                 Thread(target=dispatch_worker,args=(self,),daemon=True).start()
             Thread(target=worker,args=(self,),daemon=True).start()

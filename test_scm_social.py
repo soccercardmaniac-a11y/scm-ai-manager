@@ -24,6 +24,19 @@ class Social(TestCase):
         self.assertRaises(Stop,s.transform,HEAD+HEAD)
         self.assertRaises(Stop,s.transform,HEAD.replace('<title>','<script>bad</script><title>'))
 
+    def test_private_checkout_guard_and_existing_auction_layout(self):
+        old=s.transform(HEAD,private=False)
+        self.assertEqual(s.original(old),HEAD)
+        new=s.transform(s.original(old))
+        self.assertEqual(new,s.PRIVATE_HEAD+old+s.PRIVATE_END)
+        self.assertIn("template contains 'product'",s.PRIVATE_HEAD)
+        self.assertIn("product.url contains 'scm-win-'",s.PRIVATE_HEAD)
+        self.assertIn('noindex,nofollow',s.PRIVATE_HEAD)
+        self.assertNotIn('{{',s.PRIVATE_HEAD)
+        self.assertIn('href="/cart"',s.PRIVATE_HEAD)
+        self.assertRaises(Stop,s.original,new.replace('scm-win-v1','oops'))
+        self.assertEqual(s.original(new),HEAD)
+
     def test_fail_closed_on_duplicate_logo(self):
         src=s.START[s.START.index('<link rel='):]
         src=src.replace('{{ scm_share_title }}','Phiên đấu giá #10007 | SCM Hobby Store')

@@ -71,7 +71,7 @@ async function compress(file){
   const w=image.naturalWidth,h=image.naturalHeight;
   if(Math.min(w,h)<32)throw Error('photo_dimensions');
   canvas=document.createElement('canvas');
-  for(const [edge,q] of [[1600,.88],[1440,.81],[1280,.75],[1024,.72],[800,.65]]){
+  for(const [edge,q] of [[1600,.84],[1440,.80],[1280,.78],[1120,.76],[1024,.72],[900,.69],[800,.66]]){
    const k=Math.min(1,edge/Math.max(w,h));
    canvas.width=Math.round(w*k);canvas.height=Math.round(h*k);
    if(Math.min(canvas.width,canvas.height)<32)throw Error('photo_dimensions');
@@ -82,7 +82,7 @@ async function compress(file){
    const encoded=canvas.toDataURL('image/jpeg',q);
    if(!encoded.startsWith(jpeg))continue;
    const result=encoded.slice(jpeg.length);
-   if(result&&result.length*3/4<=560*1024)return result
+   if(result&&result.length*3/4<=(edge<=800?220:124)*1024)return result
   }
   throw Error('photo_bytes')
  }finally{
@@ -182,17 +182,29 @@ export async function mount(host,ticket){
   if(data.withdrawals.length)links.push(['withdraw','Rút tiền cũ',n]);
   return '<nav aria-label="Mục quản lý">'+links.map(([key,t,n])=>`<button type="button" data-act="tab" data-id="${key}" aria-pressed="${key===tab}">${t}${n?' <span>'+n+'</span>':''}</button>`).join('')+'</nav>'
  }
+ function storageInfo(){
+  const h=data.housekeeping;
+  if(!h||!h.totalMiB||tab!=='lots')return '';
+  const free=Number(h.freeMiB),used=Math.round(100*(1-free/h.totalMiB));
+  const warning=h.state!=='ready'?'Cần kiểm tra tác vụ dọn ảnh.':h.level==='critical'?'Sắp đầy. Tạm hạn chế tải ảnh để bảo vệ dữ liệu phiên và đơn hàng.':h.level==='warning'?'Dung lượng còn thấp. Hệ thống đã tăng tần suất dọn ảnh.':'';
+  const when=h.lastRun?'Lần gần nhất '+date(h.lastRun)+' · Đã dọn '+Number(h.removedFiles)+' ảnh.':'';
+  return `<details class="capacity" ${warning?'open':''}><summary>Ổ lưu trữ · Còn ${free} / ${Number(h.totalMiB)} MiB <progress max="100" value="${used}" aria-label="Dung lượng đã dùng"></progress></summary>
+   ${warning?'<b>'+warning+'</b>':''}
+   <p>${when} ${h.nextRun?'Lần tiếp theo '+date(h.nextRun)+'.':''}</p>
+   <p>Ảnh phiên cũ đủ điều kiện được dọn tự động. Đơn hàng, lịch sử trả giá và dữ liệu đối soát được giữ lại.</p>
+  </details>`
+ }
  function list(){
   current=null;photos=[];dirty=false;
   if(tab==='phones'&&data.phoneMode==='contact')tab='lots';
   const notice=data.live&&data.saleMode?'':`<div class="info">${icon('lock')}<div><b>Tạm ngừng mở phiên mới.</b> Bạn vẫn có thể lưu nháp và đăng giới thiệu.</div></div>`;
-  page(head('Quản lý đấu giá','<a class="button" href="/dau-gia?doi-tac=1">Quản lý đối tác</a>'+btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+'<div id="pane"></div>');
+  page(head('Quản lý đấu giá','<a class="button" href="/dau-gia?doi-tac=1">Quản lý đối tác</a>'+btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+storageInfo()+'<div id="pane"></div>');
   if(tab==='phones'&&data.phones)return phoneList();
   if(tab==='older')return previousPayments();
   if(tab==='dues')return paymentList();
   if(tab==='kept')return keptList();
   if(tab==='withdraw'&&data.withdrawals.length)return withdrawals();
-  $('#pane').innerHTML=`<section class="panel">${data.items.length?`<div class="tools"><label class="search">${icon('search')}<input type="search" aria-label="Tìm phiên" placeholder="Tìm theo tên sản phẩm hoặc mã phiên" value="${esc(search)}" id="search"></label><select id="status" aria-label="Trạng thái phiên">${['','draft','preview','upcoming','open','won','paid','empty','cancelled','expired','archived'].map(s=>`<option value="${s}" ${s===filter?'selected':''}>${s?states[s]:'Tất cả trạng thái'}</option>`).join('')}</select></div>`:''}<div id="results"></div></section>`;
+  $('#pane').innerHTML=`<section class="panel">${data.items.length?`<div class="tools"><label class="search">${icon('search')}<input type="search" aria-label="Tìm phiên" placeholder="Tìm theo tên sản phẩm hoặc mã phiên" value="${esc(search)}" id="search"></label><select id="status" aria-label="Trạng thái phiên">${['','all','draft','preview','upcoming','open','won','paid','empty','cancelled','expired','archived'].map(s=>`<option value="${s}" ${s===filter?'selected':''}>${s==='all'?'Tất cả trạng thái':s?states[s]:'Phiên cần theo dõi'}</option>`).join('')}</select></div>`:''}<div id="results"></div></section>`;
   if($('#search')){
    $('#search').oninput=e=>{search=e.target.value;rows()};
    $('#status').onchange=e=>{filter=e.target.value;rows()}
@@ -203,17 +215,40 @@ export async function mount(host,ticket){
   const result=await api('photo',{id:item.id,photo:key});
   return jpeg+result.image
  }
- function rows(){
+ function rows(start=0){
   const norm=v=>String(v).toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'').replaceAll('đ','d');
-  const results=data.items.filter(i=>(filter?i.status===filter:i.phase!=='archived')&&norm(i.title+' '+i.id).includes(norm(search.trim())));
+  const query=norm(search.trim());
+  const review=i=>i.checkoutStatus==='review'||i.waitReconciliation||i.canConfirmUnpaid||i.canRelist||i.relistConflict;
+  const pending=i=>i.status==='won'&&!i.paid||review(i);
+  const track=i=>i.phase!=='archived'&&(pending(i)||['draft','preview','open','upcoming'].includes(i.status)||
+    i.status!=='cancelled'&&i.photos.length&&i.stop>data.now-86400);
+  const priority=i=>i.status==='open'?0:i.status==='upcoming'?1:pending(i)?2:i.phase==='draft'||i.phase==='preview'?3:4;
+  const matches=data.items.filter(i=>{
+   if(filter&&filter!=='all'&&i.status!==filter)return false;
+   if(query)return norm(i.title+' '+i.id).includes(query);
+   return filter||track(i)
+  });
+  if(!filter&&!query)matches.sort((a,b)=>priority(a)-priority(b)||(priority(a)===0?a.stop-b.stop:priority(a)===1?a.start-b.start:0));
+  const perPage=100,results=matches.slice(start,start+perPage);
   const here=++seq;
   if(!results.length){
+   if(data.items.length&&!filter&&!query){
+    $('#results').innerHTML=noItems('Không có phiên cần theo dõi','Tìm theo tên, mã phiên hoặc xem lại lịch sử.','<button type="button" id="history">Xem tất cả phiên</button>');
+    $('#history').onclick=()=>{filter='all';list()};return
+   }
    $('#results').innerHTML=filter||search?noItems('Không có phiên phù hợp','',btn('reset','Bỏ bộ lọc')):noItems('Tạo phiên đấu giá đầu tiên','Thêm ảnh, giá khởi điểm và thời gian đấu. SCM tự tính bước giá.',btn('add','Thêm sản phẩm đấu giá','primary','','add'));
    return
   }
   $('#results').innerHTML=results.map((i,k)=>`<button type="button" class="row" data-act="detail" data-id="${esc(i.id)}"><span class="thumb" id="thumb${k}">${icon('card')}</span><span class="name"><b>${esc(i.title)}</b><small>${esc(i.id)}</small></span>${badge(i.practice&&i.status==='open'?'oldtest':i.pilot?(i.status==='open'?'testing':i.status==='empty'?'finished':i.status):i.status)}<span><small>${i.pilot?'Cọc mỗi người':i.bids?'Giá công khai':'Khởi điểm'}</small><b>${cash(i.pilot?i.deposit:i.price)}</b></span><span><small>${i.status==='upcoming'?'Giờ mở':'Giờ chốt'}</small>${i.status==='upcoming'?date(i.start):closing(i)}</span>${icon('next')}</button>`).join('');
+  if(matches.length>perPage){
+   const end=start+results.length;
+   $('#results').insertAdjacentHTML('beforeend',`<div class="pad bar between"><button type="button" id="prev" ${start?'':'disabled'}>Trang trước</button><span>${start+1}–${end} / ${matches.length}</span><button type="button" id="next" ${end<matches.length?'':'disabled'}>Trang sau</button></div>`);
+   const move=offset=>{rows(offset);$('#search').scrollIntoView({block:'center'})};
+   $('#prev').onclick=()=>move(start-perPage);
+   $('#next').onclick=()=>move(start+perPage)
+  }
   (async()=>{
-   for(const [k,item] of results.slice(0,24).entries()){
+   for(const [k,item] of results.slice(0,12).entries()){
     if(here!==seq||expired)return;
     if(!item.photos.length)continue;
     try{

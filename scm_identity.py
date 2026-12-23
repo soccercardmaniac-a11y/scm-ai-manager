@@ -149,15 +149,18 @@ def install(mcp,key,secret,info,engine):
             from scm_signup import action as signup
             require(engine and engine.ready() and getattr(engine.db,'bid_mode',False),'sms_unavailable',503)
             return signup(engine.db,secret,data)
-        require(type(action) is str and action in ('emailSave','phoneSave','phoneRequest','phoneConfirm','offer','winCheckout','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
+        require(type(action) is str and action in ('role','emailSave','phoneSave','phoneRequest','phoneConfirm','offer','winCheckout','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
             return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))
         cid=verify(data.get('proof'),secret,time.time(),info)
         throttle('member:'+cid,50)
-        if action not in ('view','open'):throttle('change:'+cid,15)
+        if action not in ('role','view','open'):throttle('change:'+cid,15)
         info['signed_member_verified']=True
         manager=is_manager(secret,cid)
+        # Account navigation needs no bids, store contacts, or writes. Management
+        # requests continue to verify identity and permissions independently.
+        if action=='role':return dict(verified=True,manager=manager)
         require(not manager or action not in ('emailSave','phoneSave','bid','offer','winCheckout'),'owner_bid',403)
         if engine and engine.ready():
             email=None

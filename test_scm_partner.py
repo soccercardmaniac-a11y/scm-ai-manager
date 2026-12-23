@@ -61,6 +61,17 @@ class Portal(unittest.TestCase):
         self.assertEqual(self.call(OWNER,'stack',id='scm')['rows'],[])
         self.assertEqual(self.call(self.cid,'myStack')['rows'],[])
 
+    def test_public_ownership_across_multiple_visible_batches(self):
+        self.grant()
+        lot=self.call(self.cid,'createLot',**self.lot())['id']
+        dto=dict(lots=[dict(id='SCM-%012X'%k) for k in range(409)]+[dict(id=lot)])
+        with self.db.tx() as tx:
+            portal.decorate(tx,dto,self.cid)
+            self.assertTrue(dto['lots'][-1]['partnerSupply'])
+            self.assertTrue(dto['lots'][-1]['ownListing'])
+            self.assertFalse(any('partnerSupply' in i for i in dto['lots'][:-1]))
+            portal.decorate(tx,dict(lots=[]),None)
+
     def test_owner_only_and_one_time(self):
         self.assertEqual(self.call(self.cid,'view'),{'role':'member'})
         self.assertEqual(self.call(OWNER,'view')['partners'],[])

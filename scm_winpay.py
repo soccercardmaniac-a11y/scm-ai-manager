@@ -63,7 +63,7 @@ def _lock(lot):
 
 
 def _payload(q):
-    return dict(name='SCM · Thanh toán phiên '+q['lot']+' (chỉ người thắng)',
+    return dict(name='SCM · Giỏ thắng đấu giá',
                 alias=q['sku'].lower(),published_on=None,product_type='Thanh toán đấu giá',
                 vendor='SCM Hobby Store',tags=TAG,
                 content='<p>Chỉ thanh toán từ giỏ thắng đấu giá của tài khoản đã thắng phiên. '

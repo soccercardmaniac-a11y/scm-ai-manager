@@ -1,4 +1,5 @@
 import hashlib,hmac,time,unittest
+from unittest.mock import patch
 import scm_identity as au
 from scm_portal import template
 from types import SimpleNamespace as Obj
@@ -69,4 +70,22 @@ class TestMember(unittest.TestCase):
             self.assertEqual(c.post(url,json={'op':'open','proof':'1234'}).status_code,401)
             self.assertEqual(c.post(url,json={'op':'confirmQR','proof':self.proof}).status_code,400)
             self.assertEqual(c.post(url,json={'op':'bid','proof':self.proof}).status_code,503)
+
+    def test_role_lookup_is_authenticated_and_never_loads_auction_data(self):
+        from mcp.server.fastmcp import FastMCP
+        from starlette.testclient import TestClient
+        srv=FastMCP('test',host='0.0.0.0',stateless_http=True,json_response=True)
+        au.install(srv,'test',self.secret,{},Obj(ready=lambda:self.fail("no ledger access")))
+        with TestClient(srv.streamable_http_app()) as c:
+            url='/scm/auction/v1'
+            params=dict(op='role',proof=self.proof,manager=True)
+            self.assertEqual(c.post(url,json=params).status_code,403)
+            c.headers.update({'origin':au.HOST})
+            self.assertEqual(c.post(url,json={'op':'role'}).status_code,401)
+            self.assertEqual(c.post(url,json=dict(params,proof='fake')).status_code,401)
+            for cid in ('123456','987654'):
+                with patch.dict(au.os.environ,SCM_AUCTION_OWNER_REF=au.account_ref(self.secret,cid)):
+                    response=c.post(url,json=params)
+                    self.assertIn('no-store',response.headers['cache-control'])
+                    self.assertEqual(response.json(),dict(verified=True,manager=cid=='123456'))
 if __name__=='__main__':unittest.main()

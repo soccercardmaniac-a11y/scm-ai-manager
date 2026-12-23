@@ -9,7 +9,7 @@ const id='SCM-123ABC456EDF', now=Date.parse('2026-12-23T11:46:00+07:00')/1000;
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined})});
 after(async()=>{if(browser)await browser.close()});
-async function detail(t,props={},live=true){
+async function detail(t,props={},live=true,items=null){
  const page=await browser.newPage({viewport:{width:375,height:840}});
  const item={id,rev:5,title:'daka barca',description:'test',phase:'draft',status:'draft',opening:1000,
    participants:0,bids:0,step:1000,price:1000,photos:['a'.repeat(64)],proxy:true,start:now-60,stop:now+86340,...props};
@@ -24,7 +24,7 @@ async function detail(t,props={},live=true){
   if(u.host==='shop.test'&&u.pathname==='/desk.js')return r.fulfill({contentType:'application/javascript',body:desk});
   if(u.pathname!=='/scm/auction/desk'){errors.push(u.pathname);return r.abort()}
   const d=req.postDataJSON(),ok=json=>r.fulfill({headers,json});
-  if(d.op==='overview')return ok({live,phoneMode:item.phoneMode,phones:item.phones,saleMode:true,minimum:1,maximum:1e10,items:[item],review:[],withdrawals:[],now});
+  if(d.op==='overview')return ok({live,housekeeping:item.housekeeping,phoneMode:item.phoneMode,phones:item.phones,saleMode:true,minimum:1,maximum:1e10,items:items||[item],review:[],withdrawals:[],now});
   if(d.op==='detail')return ok({item,history:[],bids:[],holds:[],orders:[],now});
   if(d.op==='photo')return ok({image:'/9j/2Q=='});
   writes.push(d);
@@ -50,8 +50,9 @@ async function detail(t,props={},live=true){
   return ok({id,saved:true})
  });
  t.after(async()=>{await page.close();assert.deepEqual(errors,[])});
- await page.goto('https://shop.test/dau-gia?quan-tri=1&phien='+id);
- await page.getByText('daka barca',{exact:true}).waitFor();
+ await page.goto('https://shop.test/dau-gia?quan-tri=1'+(items?'':'&phien='+id));
+ if(items)await page.locator(items.length?'#search':'#pane').waitFor();
+ else await page.getByText('daka barca',{exact:true}).waitFor();
  const button=name=>page.getByRole('button',{name,exact:true});
  return {page,item,writes,button}
 }
@@ -232,4 +233,59 @@ test('optional public box and pack quantities round-trip on a narrow screen',asy
 test('owner can open a published listing at its own public link',async t=>{
  const {page}=await detail(t,{...running,shareCode:10555});
  assert.equal(await page.getByRole('link',{name:'Xem trang khách'}).getAttribute('href'),'/dau-gia?page=10555')
+});
+
+test('owner list: prioritize live, upcoming and actionable results, still search or filter all history',async t=>{
+ const saved=(k,status,props={})=>({id:'SCM-'+k,title:'Thẻ '+k,status,phase:'listed',sale:true,
+  price:1000,step:1000,bids:0,participants:0,stop:now-86401,photos:[],...props});
+ const items=[
+  saved('A','archived',{phase:'archived'}),saved('B','empty',{photos:['older']}),
+  saved('C','paid',{paid:true,collectedAt:now-50}),saved('D','expired',{canRelist:true}),
+  saved('E','expired',{waitReconciliation:true}),saved('F','paid',{checkoutStatus:'review'}),
+  saved('G','draft',{phase:'draft'}),saved('H','won',{paid:false}),
+  saved('I','upcoming',{start:now+50,stop:now+150}),saved('J','open',{start:now-60,stop:now+30}),
+  saved('K','open',{start:now-60,stop:now+20}),saved('L','empty',{stop:now-86399,photos:['recent']})
+ ];
+ const {page,button,writes}=await detail(t,{},true,items);
+ const ids=()=>page.locator('#results .row').evaluateAll(nodes=>nodes.map(n=>n.dataset.id.slice(4)));
+ await page.locator('#results .row').first().waitFor();
+ assert.deepEqual(await ids(),['K','J','I','D','E','F','H','G','L']);
+ await page.locator('#search').fill('the c');
+ assert.deepEqual(await ids(),['C']);
+ await page.locator('#search').fill('SCM-A');
+ assert.deepEqual(await ids(),['A']);
+ await page.locator('#search').fill('');
+ await page.locator('#status').selectOption('all');
+ assert.equal((await ids()).length,items.length);
+ await page.locator('#status').selectOption('empty');
+ assert.deepEqual(await ids(),['B','L']);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ assert.deepEqual(writes,[])
+});
+test('owner can browse and search old lots without loading every row at once',async t=>{
+ const items=Array.from({length:215},(_,k)=>({id:'SCM-'+k,title:'Thẻ '+k,status:'paid',phase:'listed',sale:true,
+  price:1000,step:1000,bids:1,participants:1,stop:now-500000,photos:[],paid:true}));
+ const {page,button,writes}=await detail(t,{},true,items);
+ await button('Xem tất cả phiên').click();
+ const rows=page.locator('#results .row');
+ assert.equal(await rows.count(),100);
+ await button('Trang sau').click();await button('Trang sau').click();
+ assert.equal(await rows.count(),15);
+ assert.equal(await rows.last().getAttribute('data-id'),'SCM-214');
+ await button('Trang trước').click();
+ assert.equal(await rows.first().getAttribute('data-id'),'SCM-100');
+ await page.locator('#search').fill('SCM-214');
+ assert.equal(await rows.count(),1);
+ assert.equal(await button('Trang sau').count(),0);
+ assert.deepEqual(writes,[])
+});
+
+test('owner capacity warning expands automatically without changing a sale',async t=>{
+ const housekeeping={state:'ready',level:'warning',totalMiB:1024,freeMiB:214,lastRun:now-5,nextRun:now+21600,removedFiles:3};
+ const {page,writes}=await detail(t,{housekeeping},true,[]);
+ const panel=page.locator('details.capacity[open]');
+ assert.match(await panel.innerText(),/214 \/ 1024 MiB/);
+ assert.match(await panel.innerText(),/Đã dọn 3 ảnh/);
+ assert.match(await panel.innerText(),/tăng tần suất/);
+ assert.equal(writes.length,0);
 });

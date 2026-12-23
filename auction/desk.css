@@ -161,3 +161,9 @@ label.attest input{flex:none;width:19px;height:19px;accent-color:var(--blue);mar
 .specs #specs-summary:not(:empty){display:block;color:var(--teal);margin-bottom:12px;font-weight:700}
 .specs .stats{border:0;padding:0;margin-top:9px}
 .specs .lines{margin-top:8px}
+
+.capacity{color:#50627b;font-size:13px;margin:0 0 16px}
+.capacity summary{font-weight:650;cursor:pointer;line-height:24px}
+.capacity progress{width:86px;height:8px;accent-color:#157364;margin-left:8px;vertical-align:middle}
+.capacity b{color:#9b3619}
+.capacity p{margin:5px 0}

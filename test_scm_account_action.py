@@ -31,23 +31,33 @@ class AccountAction(TestCase):
     def test_previous_account_checkout_and_logout_survive_phone_update(self):
         previous=BASE.replace('</ul>',shop.WINS+shop.LOGOUT+'</ul>')+shop.ACCOUNT_STYLE+shop.WINS_STYLE
         new=shop.sale_updated(shop.ACCOUNT,previous)
-        self.assertEqual(new.replace(shop.PHONE,''),previous)
+        self.assertEqual(new.replace(shop.PHONE,''),previous+shop.PARTNER_CONTROL)
         self.assertEqual(new.count('href="/dau-gia?xac-minh=1"'),1)
         self.assertEqual(shop.sale_updated(shop.ACCOUNT,new),new)
 
     def test_contact_link_upgrades_phone_only_label(self):
         previous=BASE.replace('</ul>',shop.OLD_PHONE+shop.WINS+shop.LOGOUT+'</ul>')+shop.ACCOUNT_STYLE+shop.WINS_STYLE
         new=shop.sale_updated(shop.ACCOUNT,previous)
-        self.assertEqual(new,previous.replace(shop.OLD_PHONE,shop.PHONE))
+        self.assertEqual(new,previous.replace(shop.OLD_PHONE,shop.PHONE)+shop.PARTNER_CONTROL)
         self.assertEqual(new.count('Email và số điện thoại đấu giá'),1)
         self.assertEqual(shop.sale_updated(shop.ACCOUNT,new),new)
 
     def test_add_personal_stack_to_existing_contact_row_once(self):
         old=BASE.replace('</ul>',shop.OLD_CONTACT+shop.WINS+shop.LOGOUT+'</ul>')+shop.ACCOUNT_STYLE+shop.WINS_STYLE
         updated=shop.sale_updated(shop.ACCOUNT,old)
-        self.assertEqual(updated.replace(shop.STACK,''),old)
+        self.assertEqual(updated.replace(shop.STACK,''),old+shop.PARTNER_CONTROL)
         self.assertEqual(updated.count('doi-tac=1&amp;kho=1'),1)
         self.assertEqual(shop.sale_updated(shop.ACCOUNT,updated),updated)
+
+    def test_owner_navigation_preserves_live_menu_and_refuses_unknown_edits(self):
+        current=BASE.replace('</ul>',shop.PHONE+shop.WINS+shop.LOGOUT+'</ul>')+shop.ACCOUNT_STYLE+shop.WINS_STYLE
+        updated=shop.sale_updated(shop.ACCOUNT,current.replace('\n','\r\n'))
+        self.assertEqual(updated,current+shop.PARTNER_CONTROL)
+        self.assertEqual(updated.count('Quản lý đối tác'),1)
+        self.assertNotIn('SCM_AUCTION_OWNER_REF',updated)
+        self.assertEqual(shop.original(shop.ACCOUNT,updated),BASE)
+        self.assertEqual(shop.sale_updated(shop.ACCOUNT,updated),updated)
+        self.assertRaises(shop.Stop,shop.sale_updated,shop.ACCOUNT,updated.replace("op:'role'","op:'view'"))
 
     def publish(self,deadline=1200,*,edit=False,save=True):
         def api(c,method,path):

@@ -68,6 +68,59 @@ STACK="""{% if customer %}<li class="scm-phone-row"><a href="/dau-gia?doi-tac=1&
                     """
 PHONE=OLD_CONTACT+STACK
 
+# Only the account that passes SCM's signed manager check gets a menu item.
+# Use the existing /dau-gia proofs. No owner ID, API secret, or caller-selected
+# entitlement is embedded in the theme.
+PARTNER_CONTROL=r"""
+{% if customer %}<script>
+(()=>{
+ 'use strict';
+ const anchor=document.querySelector('.scm-wins-row');
+ const account='{{ customer.id }}';
+ if(!anchor||!/^[1-9]\d{0,18}$/.test(account))return;
+ let controller,row;
+ function clear(){
+  controller?.abort();
+  row?.remove();
+ }
+ async function show(){
+  clear();
+  const {signal}=controller=new AbortController();
+  const timer=setTimeout(()=>{if(!signal.aborted)controller.abort()},20000);
+  const flags={signal,cache:'no-store',redirect:'error',referrerPolicy:'no-referrer'};
+  async function post(body){
+   const r=await fetch('https://scm-ai-manager.onrender.com/scm/auction/v1',{
+    ...flags,credentials:'omit',method:'POST',headers:{'content-type':'application/json'},body:JSON.stringify(body)
+   });
+   if(!r.ok)throw Error();
+   return r.json()
+  }
+  try{
+   const {challenge,pages}=await post({op:'challenge'});
+   if(!/^[a-f0-9]{48}$/.test(challenge)||!Array.isArray(pages)||pages.length!==2||pages[0]===pages[1]||
+      !pages.every(n=>Number.isInteger(n)&&n>=100000000&&n<900000000))return;
+   const responses=await Promise.all(pages.map(async n=>{
+    const r=await fetch('/dau-gia?page='+n,{...flags,credentials:'same-origin'});
+    if(!r.ok)throw Error();
+    const proof=(await r.text()).match(/<template id="sl-proof">([0-9]+\.[0-9]+\.[a-f0-9]{64})<\/template>/i)?.[1];
+    if(!proof||!proof.startsWith(account+'.'+n+'.'))throw Error();
+    return proof
+   }));
+   const role=await post({op:'role',proof:{challenge,responses}});
+   if(signal.aborted||role.verified!==true||role.manager!==true)return;
+   row=document.createElement('li');row.className='scm-wins-row';
+   const a=document.createElement('a');
+   a.className='scm-wins';a.href='/dau-gia?doi-tac=1';
+   a.textContent=new URLSearchParams(location.search).get('lang')==='en'?'Manage partners':'Quản lý đối tác';
+   row.append(a);anchor.after(row)
+  }catch{}finally{clearTimeout(timer)}
+ }
+ window.addEventListener('pagehide',clear);
+ window.addEventListener('pageshow',e=>{if(e.persisted)show()});
+ show()
+})();
+</script>{% endif %}"""
+
 
 def cart_block():
     root=Path(__file__).parent/'auction'
@@ -97,6 +150,9 @@ def original(key,text):
         return body
     if key==ACCOUNT:
         current=text.replace('\r\n','\n').rstrip('\r\n')
+        if current.endswith(PARTNER_CONTROL):
+            current=current[:-len(PARTNER_CONTROL)]
+            require(current.endswith(ACCOUNT_STYLE+WINS_STYLE) and current.count(PHONE+WINS+LOGOUT+'</ul>')==1,'conflict')
         for row,style in ((PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(OLD_CONTACT+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(OLD_PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(TOPUP+LOGOUT,ACCOUNT_STYLE+TOPUP_STYLE),(LOGOUT,ACCOUNT_STYLE)):
             if current.endswith(style) and current.count(row+'</ul>')==1:
                 return current[:-len(style)].replace(row+'</ul>','</ul>',1)
@@ -116,7 +172,7 @@ def sale_updated(key,text):
     if key==CART:
         return cart_block()+base+REMOVE
     require(base.count('</ul>')==1 and '/account/logout' not in base and 'scm-wins' not in base,'anchor')
-    return base.replace('</ul>',PHONE+WINS+LOGOUT+'</ul>')+ACCOUNT_STYLE+WINS_STYLE
+    return base.replace('</ul>',PHONE+WINS+LOGOUT+'</ul>')+ACCOUNT_STYLE+WINS_STYLE+PARTNER_CONTROL
 
 
 def run(c,api,asset,info):

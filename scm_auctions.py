@@ -297,10 +297,15 @@ def public(tx, cid, t):
     """Sale cards and the authenticated winner's cart. No customer identifiers."""
     from scm_desk import photo_url
     advance(tx, t)
-    rows = tx.rows("""SELECT s.*,i.title,i.photos,i.opening AS advertised FROM scma_sale s JOIN scma_item i ON i.id=s.lot
-                    WHERE i.phase='listed' AND s.status<>'cancelled'
-                      AND (s.status='open' OR COALESCE(s.deadline,s.stop+?)>? OR s.leader=?)
-                    ORDER BY s.start DESC, s.lot""", DAY, t, cid)
+    # SQLite: drive the join from the indexed active/recent sales and the
+    # authenticated buyer's own results, not every historical listed item.
+    rows = tx.rows("""SELECT s.*,i.title,i.photos,i.opening AS advertised
+                    FROM scma_sale s CROSS JOIN scma_item i
+                    WHERE i.id=s.lot AND i.phase='listed' AND s.status<>'cancelled'
+                      AND (s.status='open' OR (s.status='empty' AND s.stop>?)
+                           OR (s.status IN ('won','paid','expired') AND s.deadline>?)
+                           OR s.leader=?)
+                    ORDER BY s.start DESC, s.lot""", t-DAY, t, cid)
     result = []
     for row in rows:
         key = row['lot']
@@ -308,7 +313,8 @@ def public(tx, cid, t):
         status = _status(row, t)
         winner = owns_result(row, cid)
         recent = tx.rows('SELECT cid,price,at FROM scma_sale_bid WHERE lot=? ORDER BY n DESC LIMIT 8', key)
-        item = dict(id=key, title=row['title'], image=photo_url(key, json.loads(row['photos'])[0]),
+        photos = json.loads(row['photos'])
+        item = dict(id=key, title=row['title'], image=photo_url(key, photos[0]) if photos else None,
                     start=row['start'], end=row['stop'], price=row['price'] if row['bids'] else row['advertised'],
                     opening=row['advertised'],
                     step=increment(row['price']), bids=row['bids'], deposit=0, sale=True, proxy=True,

@@ -131,14 +131,27 @@ def public_cover(db,code):
     return path.read_bytes()
 
 
+def visible_batches(ids):
+    """Bound the parameter count even for buyers with many historical wins."""
+    keys=list(ids)
+    for n in range(0,len(keys),400):
+        batch=keys[n:n+400]
+        yield ','.join('?' for _ in batch),batch
+
+
 def decorate(tx, out):
     """Only public metadata. A preview never participates in bidding or payments."""
     visible = {item['id']:item for item in out['lots']}
-    rows=tx.rows(f"""SELECT i.*,c.category,r.source,p.specs,{SHARE_FIELDS} FROM scma_item i LEFT JOIN scma_category c ON c.lot=i.id
+    base=f"""SELECT i.*,c.category,r.source,p.specs,{SHARE_FIELDS} FROM scma_item i LEFT JOIN scma_category c ON c.lot=i.id
                     LEFT JOIN scma_specs p ON p.lot=i.id
                     LEFT JOIN scma_share h ON h.lot=i.id LEFT JOIN scma_sale s ON s.lot=i.id
-                    LEFT JOIN scma_relist r ON r.child=i.id
-                    WHERE i.phase IN ('listed','preview') ORDER BY i.updated DESC""")
+                    LEFT JOIN scma_relist r ON r.child=i.id """
+    # Only previews append to the result. Listed items are already ordered by
+    # the public query. Fetch just their metadata, never the entire archive.
+    rows=tx.rows(base+"""WHERE i.phase='preview' AND (i.stop=0 OR i.stop IS NULL OR i.stop>?)
+                      ORDER BY i.updated DESC""",out['now'])
+    for marks,ids in visible_batches(visible):
+        rows.extend(r for r in tx.rows(base+'WHERE i.id IN ('+marks+')',*ids) if r['phase']=='listed')
     for row in rows:
         lot=row['id']
         keys=json.loads(row['photos'])
@@ -231,10 +244,13 @@ def folder(db):
 
 def store_photo(db,raw,*,temporary_root=None):
     root=folder(db) if temporary_root is None else temporary_root
-    require(shutil.disk_usage(root).free>max(64*1024**2,Path(db.path).stat().st_size*3)+len(raw),'disk')
     key=hashlib.sha256(raw).hexdigest()
     dest=root/(key+'.jpg')
+    require(not dest.is_symlink(),'disk')
     if not dest.exists():
+        # Keep the live DB, its journal, and a verified backup/restore pair writable.
+        reserve=max(128*1024**2,Path(db.path).stat().st_size*3+48*1024**2)
+        require(shutil.disk_usage(root).free>reserve+len(raw),'disk')
         with tempfile.NamedTemporaryFile(dir=root,delete=False) as f:
             f.write(raw)
             f.flush()
@@ -439,7 +455,7 @@ def overview(engine):
             withdrawals=tx.rows("SELECT id,cid,amount,at,status,payout FROM scma_withdrawal ORDER BY CASE WHEN status IN ('pending','approved') THEN 0 ELSE 1 END,at DESC"),
             review=tx.rows("SELECT lot,cid,oid,amount,code,kind,created FROM scma_intent WHERE status='review' ORDER BY created DESC"))
         if sale_mode:
-            out.update(maximum=scm_auctions.LIMIT,paymentHours=scm_auctions.PAYMENT_HOURS,phoneMode=scm_phone.mode(),
+            out.update(housekeeping=engine.info.get('housekeeping'),maximum=scm_auctions.LIMIT,paymentHours=scm_auctions.PAYMENT_HOURS,phoneMode=scm_phone.mode(),
                        phones=[] if scm_phone.mode()=='contact' else scm_phone.queue(tx,t),
                        smsActive=scm_sms.ready(),smsLimit=scm_sms.daily_limit(),signupState=engine.info.get("store_signup"),
                        bands=(*scm_auctions.BANDS,(scm_auctions.LIMIT+1,scm_auctions.increment(scm_auctions.LIMIT))))
