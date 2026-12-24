@@ -130,7 +130,9 @@ class StorefrontTest(TestCase):
 
     def test_notice_only_updates_exact_previous_header(self):
         header=self.new[app.HEAD]
-        previous=header[header.index('{% assign sc_pre'):]
+        with patch.object(app,'mobile_account',side_effect=lambda h:h):
+            original=app.templates()[1][app.HEAD]
+        previous=original[original.index('{% assign sc_pre'):]
         self.assertEqual(app.digest(previous),app.NOTICE_FROM[app.HEAD])
         self.assertEqual(header.count('Săn thẻ đấu giá từ 1.000đ'),1)
         self.assertIn('Free Keep Stack',header)
@@ -154,6 +156,36 @@ class StorefrontTest(TestCase):
             self.fail=app.HEAD
             self.assertEqual(self.deploy()['rollback'],[app.HEAD])
             self.assertEqual(self.live,before)
+
+    def test_phone_account_reuses_the_existing_sapo_link_and_updates_only_the_header(self):
+        with patch.object(app,'mobile_account',side_effect=lambda h:h):
+            previous=app.templates()[1][app.HEAD]
+        self.assertEqual(app.digest(previous),app.MOBILE_ACCOUNT_FROM[app.HEAD])
+        header=self.new[app.HEAD]
+        self.assertEqual(header.count('class="s-acct"'),1)
+        self.assertIn('href="{% if customer %}/account{% else %}/account/login{% endif %}"',header)
+        self.assertIn('aria-labelledby="sc-account-label"',header)
+        self.assertEqual(header.count('id="sc-account-label" data-sc-en="Account">Tài khoản</span>'),1)
+        self.assertLess(header.index('class="scm-au-mini"'),header.index('class="s-acct"'))
+        self.assertLess(header.index('class="s-acct"'),header.index('class="s-bag"'))
+        self.assertIn('Ship một lần khi cần',header)
+        self.assertIn('class="s-find" action="/search"',header)
+        self.assertIn('class="s-bag" href="/cart"',header)
+        self.cfg.pop('retire')
+        self.cfg.update(scope='mobile-account77',previous=app.MOBILE_ACCOUNT_FROM)
+        self.live={app.HEAD:previous+'shop edit'}
+        self.assertEqual(self.deploy()['reason'],'theme_conflict')
+        self.assertEqual(self.writes,[])
+        self.live={app.HEAD:previous}
+        self.fail=app.HEAD
+        self.assertEqual(self.deploy()['rollback'],[app.HEAD])
+        self.assertEqual(self.live,{app.HEAD:previous})
+        self.writes.clear()
+        with patch.object(app,'PID',None):
+            self.assertEqual(self.deploy(),dict(state='verified',verified=1,updated=1))
+            self.assertEqual(self.live,{app.HEAD:header})
+            self.assertEqual(self.deploy()['updated'],0)
+            self.assertEqual(len(self.writes),1)
 
     def test_banner_only_changes_home_and_header_and_preserves_supplies(self):
         page=self.new[app.INDEX]

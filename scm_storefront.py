@@ -36,6 +36,7 @@ BANNER_FROM = {
     HEAD: '86182b35ab6dfc36b0165cd519a161e616f4b385d137c4c2fec39a42a0eb4500',
 }
 COLLECTION_FROM = {CAT: 'b69b053f49eafe0e6fb0fa22aa1c6d2256d1bbc9915e873919381bc921792885'}
+MOBILE_ACCOUNT_FROM = {HEAD: '46ab83c6dcf55cbd76ef9d8c76e74f28793bd2503e1df26d6e469942e80a5207'}
 RETAIL = "{% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}"
 
 PRE = """{% assign sc_pre = false %}{% for sc_p in collections['pre-order'].products limit:50 %}{% unless sc_p.id == 100249666 %}{% assign sc_pre = true %}{% endunless %}{% endfor %}"""
@@ -69,6 +70,18 @@ def pre_order(value):
     return PRE + re.sub(pattern, lambda m: '{% if sc_pre %}' + m[0] + '{% endif %}', value)
 
 
+def mobile_account(header):
+    # Reuse the actual Sapo account anchor and its customer-specific destination.
+    # The existing language helper updates the visible label and accessible name.
+    header = once(header, 'aria-label="Tài khoản"', 'aria-labelledby="sc-account-label"')
+    end = '</svg></a>\n<a class="s-bag"'
+    label = '<span id="sc-account-label" data-sc-en="Account">Tài khoản</span>'
+    header = once(header, end, end.replace('</svg>', '</svg>'+label))
+    style = (ROOT/'storefront'/'mobile-account.css').read_text(encoding='utf8')
+    check(not any(s in style for s in ('{{','{%','</style')), 'liquid_delimiter')
+    return once(header, '<header class="s-bar s-ui">', '<style>'+style+'</style>\n<header class="s-bar s-ui">')
+
+
 def templates():
     def source(name):
         return (ROOT/'storefront'/name).read_text(encoding='utf8')
@@ -89,7 +102,7 @@ def templates():
     header += '\n<style>@media(min-width:801px) and (max-width:1010px){.s-links a[data-sc-route]{display:flex}.s-row .s-find{width:130px}.s-links{gap:10px}}</style>\n'
     header += '<script>'+source('nav.js')+'</script>\n'
     check('Football Cards' not in header and 'FOOTBALL CARDS' not in header and header.count(SINGLES)==2,'nav')
-    header = source('announcement.bwt') + header
+    header = mobile_account(source('announcement.bwt') + header)
     home = once(source('home.bwt'),'<!--SCM_GRADING-->',bases[INDEX][bases[INDEX].index('<aside class="s-service">'):bases[INDEX].rindex('</main>')])
     style, script = source('shelf.css'), source('shelf.js')
     check(not any(t in style+script for t in ('{{','{%','</script','</style')),'liquid_delimiter')
@@ -138,7 +151,7 @@ def apply(client,api,asset,read_daka,report):
     bases, targets = templates()
     scope = request.get('scope')
     prior_hashes = {'cardshow59':CARD_SHOW_FROM,'notice67':NOTICE_FROM,'banner73':BANNER_FROM,
-                    'covers74':COLLECTION_FROM}.get(scope)
+                    'covers74':COLLECTION_FROM,'mobile-account77':MOBILE_ACCOUNT_FROM}.get(scope)
     check(request['targets']=={k:digest(v) for k,v in targets.items()}, 'artifact')
     check((prior_hashes and request.get('previous')==prior_hashes and 'retire' not in request)
           or ('scope' not in request and request.get('retire')==PID), 'artifact')
@@ -172,7 +185,7 @@ def apply(client,api,asset,read_daka,report):
     if not prior_hashes:
         p=product()
     prior={}
-    selected=prior_hashes if scope in ('notice67','banner73','covers74') else targets
+    selected=prior_hashes if scope in ('notice67','banner73','covers74','mobile-account77') else targets
     for k in selected:
         v=targets[k]
         report['asset']=k

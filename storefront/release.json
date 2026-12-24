@@ -1,8 +1,8 @@
 {
-  "scope": "covers74",
-  "expires": 1798096408,
+  "scope": "mobile-account77",
+  "expires": 1798105169,
   "previous": {
-    "templates/collection.bwt": "b69b053f49eafe0e6fb0fa22aa1c6d2256d1bbc9915e873919381bc921792885"
+    "snippets/scm26-head.bwt": "46ab83c6dcf55cbd76ef9d8c76e74f28793bd2503e1df26d6e469942e80a5207"
   },
   "targets": {
     "snippets/scm26-tile.bwt": "aefb580d57260c79829bc163d3ebfe0ab70ddb8ee2d6621c11c39a595469dfb6",
@@ -10,7 +10,7 @@
     "templates/index.bwt": "e095071dcdc6fa92f83b3527bdf9a93997e55e3e46af185237729834c92a4bbb",
     "templates/list_collections.bwt": "91160cf239600e4371b06a3702a93a6a44f6225871538a87f3d013e357e7a5a9",
     "snippets/scm26-foot.bwt": "cca0bf3182f13c0305371dad48e1e40e71fce5360cce82b546a5d62f7c295199",
-    "snippets/scm26-head.bwt": "46ab83c6dcf55cbd76ef9d8c76e74f28793bd2503e1df26d6e469942e80a5207",
+    "snippets/scm26-head.bwt": "953f03566d4927b1d84f1ac727597c85bfc1dd503a9d3f47785e67d6ce8f0836",
     "templates/search.bwt": "a59289fcb473e537489c2ebc55e3de1cc6dd79702ed2e3e2b04b992145c5d475"
   }
 }
