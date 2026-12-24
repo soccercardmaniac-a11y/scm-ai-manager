@@ -90,15 +90,11 @@ async function ask(op='view',data={},renew=false){
   return next
  }finally{clearTimeout(timer)}
 }
-function history(){
- const rows=state.wallet.history||[];
- const list=rows.map(r=>pair(r.name+(r.lot?' · '+r.lot:'')+' · '+when(r.at),r.amount?(r.amount>0?'+':'')+vnd(r.amount):r.held<0?vnd(-r.held)+' từ cọc':r.pending<0?vnd(-r.pending):'Đã ghi nhận'));
- for(const w of state.wallet.pending||[])list.unshift(button('Hủy yêu cầu rút '+vnd(w.amount),()=>submit('revoke',{reference:w.id}),'sl-link'));
- show('Lịch sử số dư cũ',...(list.length?list:[p('Bạn chưa có giao dịch nào.')]))
-}
-function withdraw(){
- const input=make('input');input.type='number';input.inputMode='numeric';input.required=true;input.min=1;input.max=state.wallet.free;input.value=Math.min(20000,state.wallet.free);input.setAttribute('aria-label','Số tiền rút');
- show('Yêu cầu rút tiền',pair('Khả dụng',vnd(state.wallet.free)),p('Số tiền muốn rút (đồng)'),input,p('Khoản này sẽ được giữ lại đến khi SCM đối soát. SCM sẽ liên hệ trực tiếp để xác nhận thông tin nhận tiền.'),button('Gửi yêu cầu rút',()=>{if(input.reportValidity())submit('withdraw',{amount:Number(input.value)})}))
+async function dialog(name,item){
+ try{
+  const m=await import(base+'dialogs.js?v=1');
+  if(state&&!busy&&!modal.open)m.open(name,item,{make,button,p,pair,show,submit,labelOf,vnd,when,steps,state,sharePath})
+ }catch{message(msg.service)}
 }
 const labelOf=i=>i.practice?i.title.replace(/^\[Thử (?:2 phút|đến hết ngày)\] /,''):(i.title||'Sản phẩm đấu giá');
 let selectedPhoto=0;
@@ -132,10 +128,6 @@ function galleryFor(item,path){
   gallery.append(thumbs)
  }
  return gallery
-}
-function recent(item){
- const rows=(item.recentBids||[]).map(b=>pair((b.mine?'Bạn':'Người tham gia')+' · '+when(b.at),vnd(b.price)));
- show('Lịch sử trả giá',p(labelOf(item)),...(rows.length?rows:[p('Chưa có lượt trả giá nào.')]),p('Giá công khai sau mỗi lượt gần đây. Mức tối đa của mỗi người được giữ kín.'))
 }
 async function management(partner=false){
  const seller=partner&&params.has('uy-tin');
@@ -178,16 +170,7 @@ const steps=[
  [10000000,100000],[20000000,200000],[50000000,500000],[100000000,1000000],[Infinity,2000000]
 ];
 const stepFor=price=>steps.find(([limit])=>price<limit)[1];
-function priceGuide(){
- const table=make('table'),head=table.createTHead().insertRow();
- head.append(make('th','Giá hiện tại'),make('th','Bước giá'));
- const rows=table.createTBody();
- steps.forEach(([limit,amount],i)=>{
-  const label=(i?'Từ '+vnd(steps[i-1][0]):'')+(limit===Infinity?'':(i?' đến dưới ':'Dưới ')+vnd(limit));
-  const row=rows.insertRow();row.append(make('td',label),make('td',vnd(amount)))
- });
- show('Bảng bước giá',p('Lượt đầu tối thiểu bằng giá khởi điểm. Với phiên khởi điểm 0₫, lượt đầu từ 1.000₫. Các lượt cạnh tranh tiếp theo cần đạt giá hiện tại cộng một bước.'),table,p('Bạn có thể nhập mức tối đa cao hơn bất kỳ, tính theo đồng. Nếu đang dẫn đầu, bạn có thể nâng mức tối đa mà giá công khai vẫn giữ nguyên.'))
-}
+const priceGuide=()=>dialog('priceGuide');
 function link(text,href,cls='sl-btn'){const a=make('a',text,cls);a.href=href;return a}
 const en=params.get('lang')==='en',home='/dau-gia'+(en?'?lang=en':'');
 let tr=x=>x;
@@ -224,7 +207,7 @@ function timer(t){
 function countdown(text,t){
  const el=make('div',text+' ','sl-count');el.append(timer(t));return el
 }
-let filter='all',renderKey='',readSequence=0,lastReload=0,editing=null,misses=0;
+let nextClose=Infinity,filter='all',renderKey='',readSequence=0,lastReload=0,editing=null,misses=0;
 const stale=()=>misses>1;
 function tick(){
  let expired=false;
@@ -240,11 +223,13 @@ function tick(){
   for(const b of body.querySelectorAll('button'))b.disabled=true;
   pick('error').textContent='Đã hết giờ đặt giá.'
  }
- if(expired&&state){render();syncPhone();if(!busy&&!reading)reload()}
+ if(state&&(expired||clock()>=nextClose)){render();syncPhone();if(!busy&&!reading)reload()}
 }
 function clearPersonal(){
+ batch?.reset();batchToggle.hidden=true;
  state=null;proof=null;last=0;misses=0;message('');renderKey='';readSequence++;
  phoneScreen='';phoneSignature='';phoneBlocked=false;
+ for(const b of pick('filters').children)delete b.dataset.n;
  for(const id of ['manager','partners','badge','legacy','wins','phone'])pick(id).hidden=true;
  for(const id of ['badge','legacy','wins','lots','alerts','body','phone'])pick(id).replaceChildren();
  modal.close()
@@ -459,8 +444,8 @@ function legacy(){
  wallet.append(make('h2','Số dư cũ'),p('Số tiền còn lại từ các phiên trước. Các phiên mới không dùng số dư này.'),pair('Có thể rút',vnd(w.free)));
  if(w.held)wallet.append(pair('Đang giữ',vnd(w.held)));
  if(w.wait)wallet.append(pair('Chờ rút',vnd(w.wait)));
- wallet.append(button('Lịch sử và yêu cầu rút',history,'sl-link'));
- if(w.free&&!w.wait&&!w.pending?.length)wallet.append(button('Yêu cầu rút tiền',withdraw,'sl-btn sl-alt'))
+ wallet.append(button('Lịch sử và yêu cầu rút',()=>dialog('history'),'sl-link'));
+ if(w.free&&!w.wait&&!w.pending?.length)wallet.append(button('Yêu cầu rút tiền',()=>dialog('withdraw'),'sl-btn sl-alt'))
 }
 function paymentHours(i){
  const seconds=i.deadline-i.end;
@@ -591,27 +576,7 @@ function resetSearch(){
  low=high=null;kind.value=query.value='';order.value='default';refreshList()
 }
 function shareButton(i){
- const url='https://scmhobbystore.com'+sharePath(i.shareCode);
- const title=labelOf(i)+' | SCM Hobby Store';
- const b=button('Chia sẻ',()=>{
-  const field=make('input'),result=p('');
-  field.readOnly=true;field.value=url;field.setAttribute('aria-label','Liên kết phiên đấu giá');
-  field.onclick=()=>field.select();
-  result.setAttribute('role','status');
-  const copy=button('Sao chép liên kết',async()=>{
-   try{
-    await navigator.clipboard.writeText(url);
-    result.textContent='Đã sao chép liên kết.'
-   }catch{
-    field.focus();field.select();result.textContent='Hãy sao chép đường dẫn đã chọn.'
-   }
-  });
-  show('Chia sẻ phiên đấu giá',make('h3',labelOf(i)),field,copy,result);
-  if(navigator.share)copy.after(button('Chia sẻ qua ứng dụng',async()=>{
-   try{await navigator.share({title,text:labelOf(i),url})}
-   catch(e){if(e.name!=='AbortError')result.textContent='Bạn có thể sao chép liên kết ở trên.'}
-  },'sl-btn sl-alt'))
- },'sl-share');
+ const b=button('Chia sẻ',()=>dialog('share',i),'sl-share');
  b.title=tr('Chia sẻ');
  b.insertAdjacentHTML('afterbegin','<svg aria-hidden="true" width="16" height="16" viewBox="0 0 24 24" stroke="currentColor" stroke-width="2" fill="none"><circle cx="6" cy="12" r="3"/><circle cx="18" cy="5" r="3"/><circle cx="18" cy="19" r="3"/><path d="M8.6 10.5l6.8-4m-6.8 7 6.8 4"/></svg>');
  return b
@@ -665,7 +630,7 @@ function lot(i){
   title.title=labelOf(i);title.append(link(labelOf(i),path,'sl-open'));
   article.classList.add('sl-clickable');
   article.onclick=e=>{
-   if(e.target.closest('button,a,input')||window.getSelection()?.toString())return;
+   if(e.target.closest('button,a,input,label')||window.getSelection()?.toString())return;
    location.assign(path)
   }
  }else title.textContent=labelOf(i);
@@ -683,7 +648,7 @@ function lot(i){
  if(direct){
   const stats=make('div',undefined,'sl-stats');
   if(i.category&&kindsOf(i)!=='other')stats.append(make('span',kinds[i.category]));
-  if(i.bids)stats.append(button(i.bids+' lượt đặt',()=>recent(i),'sl-link'));
+  if(i.bids)stats.append(button(i.bids+' lượt đặt',()=>dialog('recent',i),'sl-link'));
   else stats.append(make('span','Chưa có lượt đặt'));
   if(i.participants)stats.append(make('span',i.participants+' người'));
   if(validCode(i.shareCode))stats.append(shareButton(i));
@@ -695,7 +660,26 @@ function lot(i){
  if(direct&&(i.description||i.specs||i.partnerSupply||i.partnerSingle))info.append(productInfo(i));
  article.append(info);return article
 }
-const filters=[['all','Tất cả'],['open','Đang mở'],['mine','Của tôi'],['wins','Đã thắng']];
+const filters=[['all','Tất cả'],['open','Đang mở'],['mine','Của tôi'],['winning',en?'Winning':'Đang thắng'],['outbid',en?'Outbid':'Đang thua'],['wins','Đã thắng']];
+const positionOf=i=>logged&&state.verified&&!state.manager&&!stale()&&active(i)?i.leading?'winning':i.myMax>0?'outbid':'':'';
+let batch;
+const batchToggle=button(en?'Bulk bid':'Đấu giá hàng loạt',async()=>{
+ if(!state||busy)return;
+ if(state.manager)return show(batchToggle.textContent,p(en?'Bidders can choose up to 20 live auctions. Store owners cannot bid.':'Khách được chọn tối đa 20 phiên đang mở. Tài khoản quản trị chỉ xem, không thể đặt giá.'));
+ if(needsProfile())return openPhone();
+ batchToggle.disabled=true;
+ try{
+  const mod=await import(base+'batch.js?v=1');
+  if(!state||modal.open||busy)return;
+  batch??=mod.mount({root,lots,modal,body,pick,make,p,pair,button,show,labelOf,vnd,when,allowed,cap,en,ask,paint,problem,positionOf,paymentHours,choose,link,validCode,sharePath,
+   toggle:batchToggle,get:()=>state,redraw:()=>{renderKey='';render()},lock:v=>{busy=v;if(v)readSequence++;root.querySelector('[data-sl="close"]').disabled=v}});
+  batch.toggle()
+ }catch{message(msg.service)}
+ finally{batchToggle.disabled=false}
+},'sl-tab');
+batchToggle.id='sl-batch-toggle';batchToggle.hidden=true;
+line.insertBefore(batchToggle,query);
+if(!direct)pick('steps').before(p(en?'Bulk bid sets one maximum per auction. Check the total before confirming.':'Dùng Đấu giá hàng loạt để đặt cùng một mức tối đa cho nhiều phiên. Kiểm tra tổng tiền trước khi xác nhận.'));
 for(const [id,title] of filters){
  const b=button(title,()=>choose(id),'sl-tab');
  b.dataset.filter=id;b.setAttribute('aria-pressed',String(id===filter));pick('filters').append(b)
@@ -713,10 +697,10 @@ function choose(id,scroll=false){
 }
 function blank(filtered){
  const el=make('div',undefined,'sl-panel sl-empty');
- const mine=['mine','wins'].includes(filter);
+ const pos=['winning','outbid'].includes(filter),mine=pos||['mine','wins'].includes(filter);
  if(mine&&!logged){el.append(make('h2','Đăng nhập để xem phiên của bạn'),p('Theo dõi mức giá tối đa, kết quả và thời hạn thanh toán.'),login('Đăng nhập SCM'));return el}
  if(filtered){el.append(make('h2','Không có phiên phù hợp'),button('Xem mọi mức giá và loại sản phẩm',resetSearch,'sl-link'));return el}
- el.append(make('h2',filter==='mine'?'Bạn chưa tham gia phiên nào':filter==='wins'?'Bạn chưa thắng phiên nào':'Hiện chưa có phiên đang mở'),
+ el.append(make('h2',pos?(stale()?'Đang cập nhật':filter==='winning'?(en?'You’re not leading any live auctions':'Bạn chưa dẫn đầu phiên nào'):(en?'No live auctions where you’ve been outbid':'Bạn chưa bị vượt giá ở phiên đang mở nào')):filter==='mine'?'Bạn chưa tham gia phiên nào':filter==='wins'?'Bạn chưa thắng phiên nào':'Hiện chưa có phiên đang mở'),
   p(mine?'Bạn có thể xem các phiên đang nhận giá và chọn món mình thích.':'Khi SCM mở phiên mới, sản phẩm sẽ tự hiện ở đây. Bạn có thể xem trước cách đặt giá tự động.'));
  if(filter!=='all')el.append(button('Xem tất cả phiên',()=>choose('all'),'sl-link'));
  else if(state.manager)el.append(link('Đăng sản phẩm đấu giá',deskPath));
@@ -739,7 +723,15 @@ function catalogue(all,q){
    default:return rank(a)-rank(b)||(rank(a)===1?a.end-b.end:b.end-a.end)
   }
  };
- const list=all.filter(i=>match(i)&&(filter==='all'||(filter==='open'?active(i):filter==='mine'?watch(i):owned(i)))).sort(sort);
+ const matches=all.filter(match);
+ nextClose=all.reduce((end,i)=>active(i)?Math.min(end,i.end):end,Infinity);
+ for(const id of ['winning','outbid']){
+  const b=pick('filters').querySelector('[data-filter="'+id+'"]');
+  if(logged&&state.verified&&!state.manager&&!stale())b.dataset.n=matches.filter(i=>positionOf(i)===id).length;
+  else delete b.dataset.n
+ }
+ batchToggle.hidden=!logged||!state.verified||state.auctionBanned||!state.live;
+ const list=matches.filter(i=>filter==='all'||(filter==='open'?active(i):filter==='mine'?watch(i):filter==='wins'?owned(i):filter===positionOf(i))).sort(sort);
  const range=low===null?'Đến '+vnd(high):high===null?'Từ '+vnd(low):vnd(low)+' – '+vnd(high);
  priceButton.setAttribute('aria-pressed',String(price));
  const label=list.length+' phiên'+(price?' · '+range:'');
@@ -776,6 +768,7 @@ function render(){
   nodes.push(empty)
  }else if(!nodes.length||(!direct&&clear.hidden&&filter==='all'&&list.every(i=>i.practice)))nodes.unshift(blank(!clear.hidden));
  lots.replaceChildren(...nodes);
+ batch?.sync(list);
  if(row){
   const current=nodes.find(n=>n.dataset.lot===row);
   Array.from(current?.querySelectorAll('button,a')||[]).find(b=>tr(b.textContent)===previous.textContent)?.focus({preventScroll:true})

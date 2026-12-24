@@ -632,9 +632,9 @@ class Engine:
         if getattr(self.db,'bid_mode',False):
             # Keep withdrawals and settlement for historical balances. Even a
             # cached storefront must never be able to start a new deposit.
-            require(op in ('view','withdraw','revoke','offer','winCheckout','winBatch','winReceipt'),'offline')
+            require(op in ('view','withdraw','revoke','offer','offerBatch','winCheckout','winBatch','winReceipt'),'offline')
             if op=='view':return self.db.snapshot(cid)
-            if op in ('offer','winCheckout','winBatch','winReceipt'):
+            if op in ('offer','offerBatch','winCheckout','winBatch','winReceipt'):
                 from scm_desk import ready
                 require(ready(self),'offline',503)
                 if op=='winCheckout':return scm_winpay.prepare(self,cid,data)
@@ -647,8 +647,12 @@ class Engine:
                     scm_phone.required(tx,cid,sapo_mask)
                     t=self.db.now()
                     self.db.advance(tx,t)
-                    scm_auctions.place(tx,cid,data,t,require_terms=True)
+                    if op=='offerBatch':
+                        offers=scm_auctions.place_batch(tx,cid,data,self.db.now)
+                    else:
+                        scm_auctions.place(tx,cid,data,t,require_terms=True)
                 result=dict(self.db.snapshot(cid),email=contact)
+                if op=='offerBatch':result['offerResults']=offers
                 scm_contact.with_sapo_phone(result['phone'],sapo_mask)
                 return result
         if op=='directQR':

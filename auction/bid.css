@@ -218,3 +218,12 @@
  #scm-live .sl-result{margin:0;flex:1}
  #scm-live .sl-result input{height:44px;flex:1 0 158px;max-width:365px}
 }
+#sl-filters [data-n]:after{content:attr(data-n);font-size:12px;margin-left:5px;color:#075ac5}
+#scm-live #sl-batch-toggle{background:white;border:1px solid #a5c1ec;color:#064ea9;min-height:38px}
+#scm-live #sl-batch-toggle[aria-pressed=true]{background:#dceaff}
+@media(max-width:750px){
+ #scm-live .sl-result:has(#sl-batch-toggle:not([hidden])) input{width:100%}
+ #sl-filters{display:grid;grid-template-columns:repeat(3,auto);flex:1}
+ #scm-live #sl-filters button{padding:4px 1px;font-size:clamp(11px,3vw,14px)}
+ #sl-refresh span{display:none}
+}

@@ -5,17 +5,19 @@ Only the sale's public price can enter the winner's private cart. No payment,
 withdrawal or inventory change is triggered by a bid, settlement or expiry.
 """
 from contextlib import closing
+import hashlib
 import json
 import re
 import sqlite3
 
-from scm_identity import require
+from scm_identity import Stop, require
 
 
 DAY = 86400
 PAYMENT_HOURS = 12
 PAYMENT_SECONDS = PAYMENT_HOURS * 3600
 LIMIT = 10_000_000_000
+BATCH_LIMIT = 20
 # Exclusive upper boundaries in VND. These are local price bands, not FX rates.
 BANDS = (
     (20_000, 1_000),
@@ -65,6 +67,10 @@ CREATE TABLE IF NOT EXISTS scma_sale_offer(
 );
 CREATE INDEX IF NOT EXISTS scma_sale_rank ON scma_sale_offer(lot,ceiling DESC,seq);
 CREATE INDEX IF NOT EXISTS scma_sale_member ON scma_sale_offer(lot,cid,ceiling DESC);
+CREATE TABLE IF NOT EXISTS scma_sale_batch(
+    cid TEXT NOT NULL, opid TEXT NOT NULL, digest TEXT NOT NULL,
+    errors TEXT NOT NULL, at BIGINT NOT NULL, PRIMARY KEY(cid,opid)
+);
 CREATE TABLE IF NOT EXISTS scma_sale_bid(
     lot TEXT NOT NULL REFERENCES scma_sale(lot),
     n BIGINT NOT NULL,
@@ -237,17 +243,29 @@ def _floor(lot, cid, mine):
     return lot['price'] + increment(lot['price'])
 
 
-def place(tx, cid, request, t, *, require_terms=False):
-    """Commit one authenticated maximum, or replay the same accepted operation."""
+def _offer_key(cid, request):
     require(type(cid) is str and re.fullmatch('[1-9][0-9]{0,18}', cid), 'session', 401)
     require(isinstance(request, dict), 'invalid')
-    key, opid = request.get('lot'), request.get('key')
-    price, version = request.get('price'), request.get('version')
-    require(type(key) is str and re.fullmatch('[A-Za-z0-9_-]{3,48}', key), 'invalid')
+    opid = request.get('key')
     require(type(opid) is str and re.fullmatch(
         r'[a-fA-F0-9]{8}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{4}-[a-fA-F0-9]{12}', opid), 'invalid')
-    opid = opid.lower()
-    require(type(version) is int and type(price) is int and 0 < price <= LIMIT, 'price')
+    require(type(request.get('price')) is int and 0 < request['price'] <= LIMIT, 'price')
+    return opid.lower()
+
+
+def _lot_version(item):
+    key, version = item.get('lot'), item.get('version')
+    require(type(key) is str and re.fullmatch('[A-Za-z0-9_-]{3,48}', key), 'invalid')
+    require(type(version) is int and 0 <= version < 2**63, 'price')
+    return key, version
+
+
+def place(tx, cid, request, t, *, require_terms=False):
+    """Commit one authenticated maximum, or replay the same accepted operation."""
+    opid = _offer_key(cid, request)
+    key, version = _lot_version(request)
+    price = request['price']
+    require(not tx.one('SELECT 1 FROM scma_sale_batch WHERE cid=? AND opid=?', cid, opid), 'duplicate')
     old = tx.one('SELECT lot,ceiling,version FROM scma_sale_offer WHERE cid=? AND opid=?', cid, opid)
     if old:
         require((old['lot'], old['ceiling'], old['version']) == (key, price, version), 'duplicate')
@@ -256,6 +274,66 @@ def place(tx, cid, request, t, *, require_terms=False):
     require(not scm_nonpayment.blocked(tx,cid), 'auction_banned', 403)
     if require_terms:
         require(request.get('terms')==scm_nonpayment.TERMS,'terms',409)
+    _apply_offer(tx, cid, request, t)
+
+
+def place_batch(tx, cid, request, now):
+    """One serialized command. Remember failures as well as accepted bids.
+
+    Replays only re-read the outcome flags. The authenticated snapshot supplies
+    current positions, never another bidder's ceiling or private identifiers.
+    """
+    import scm_nonpayment
+    opid = _offer_key(cid, request)
+    require(request.get('op') == 'offerBatch' and
+            request.keys() <= {'op','proof','key','terms','price','items'}, 'invalid')
+    require(request.get('terms') == scm_nonpayment.TERMS, 'terms')
+    items = request.get('items')
+    require(type(items) is list and 1 <= len(items) <= BATCH_LIMIT, 'invalid')
+    seen = set()
+    for item in items:
+        require(type(item) is dict and item.keys() == {'lot','version'}, 'invalid')
+        key, _ = _lot_version(item)
+        require(key not in seen, 'invalid')
+        seen.add(key)
+    # Bind the entire selection in display order, independently of expiring
+    # Sapo proofs. Do not persist the contact information or request body.
+    spec = [request['price'], request['terms'], items]
+    digest = hashlib.sha256(json.dumps(spec,sort_keys=True).encode()).hexdigest()
+    old = tx.one('SELECT digest,errors FROM scma_sale_batch WHERE cid=? AND opid=?', cid, opid)
+    if old:
+        require(old['digest'] == digest, 'duplicate')
+        errors = json.loads(old['errors'])
+        require(len(errors) == len(items), 'service', 503)
+    else:
+        require(not tx.one('SELECT 1 FROM scma_sale_offer WHERE cid=? AND opid=?', cid, opid), 'duplicate')
+        require(not scm_nonpayment.blocked(tx,cid), 'auction_banned', 403)
+        errors = []
+        for index, item in enumerate(items):
+            # Internal IDs cannot collide with a client's single-offer UUID.
+            entry = dict(item, price=request['price'], terms=request['terms'], key=f'batch:{opid}:{index}')
+            tx.do('SAVEPOINT batch_item')
+            try:
+                _apply_offer(tx, cid, entry, now())
+            except Stop as exc:
+                if exc.reason not in ('closed','price','owner_bid','review'):
+                    raise
+                tx.do('ROLLBACK TO batch_item')
+                errors.append(exc.reason)
+            else:
+                errors.append(None)
+            tx.do('RELEASE batch_item')
+        tx.do('INSERT INTO scma_sale_batch(cid,opid,digest,errors,at) VALUES(?,?,?,?,?)',
+              cid, opid, digest, json.dumps(errors), now())
+    return [dict(lot=item['lot'],accepted=False,error=reason) if reason else
+            dict(lot=item['lot'],accepted=True) for item,reason in zip(items,errors)]
+
+
+def _apply_offer(tx, cid, request, t):
+    """Common per-lot decision, proxy ranking and responsibility record."""
+    import scm_nonpayment
+    key, opid = request['lot'], request['key'].lower()
+    price, version = request['price'], request['version']
     lot = tx.one("""SELECT s.* FROM scma_sale s JOIN scma_item i ON s.lot=i.id
                     WHERE s.lot=? AND i.phase='listed' AND s.status='open' AND s.start<=? AND s.stop>?""",
                  key, t, t)

@@ -27,6 +27,7 @@ async function shop(t,width=375){
   if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
   if(url.pathname==='/dau-gia')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><body style="margin:0">'+pageHtml});
   if(url.pathname==='/img')return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="120" height="200"><rect x="12" y="14" width="96" height="172" fill="#163254"/></svg>'});
+  if(url.pathname==='/scm/auction/dialogs.js')return route.fulfill({contentType:'application/javascript',headers,body:fs.readFileSync(path.join(__dirname,'../dialogs.js'),'utf8')});
   if(url.pathname==='/scm/auction/v1'&&req.postDataJSON().op==='view')return route.fulfill({headers,json:{now,live:true,lots}});
   errors.push(url.pathname);return route.abort()
  });

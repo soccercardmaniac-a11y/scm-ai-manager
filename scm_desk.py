@@ -764,6 +764,17 @@ def install(mcp,secret,engine,info):
                     (ROOT/'auction'/'partner.js').read_text(encoding='utf-8').replace('__PARTNER_CSS__',
                     json.dumps((ROOT/'auction'/'partner.css').read_text(encoding='utf-8'),ensure_ascii=False)))
 
+    batch_bundle=(ROOT/'auction'/'batch.js').read_text(encoding='utf-8').replace(
+        '__BATCH_CSS__',json.dumps((ROOT/'auction'/'batch.css').read_text(encoding='utf-8'),ensure_ascii=False))
+
+    @mcp.custom_route('/scm/auction/batch.js',methods=['GET'])
+    async def batch_script(request):
+        return Response(batch_bundle,headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
+
+    @mcp.custom_route('/scm/auction/dialogs.js',methods=['GET'])
+    async def optional_dialogs(request):
+        return Response((ROOT/'auction'/'dialogs.js').read_bytes(),headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
+
     @mcp.custom_route('/scm/auction/english.js',methods=['GET'])
     async def english_script(request):
         return Response((ROOT/'auction'/'english.js').read_bytes(),headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')

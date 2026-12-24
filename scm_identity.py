@@ -149,19 +149,20 @@ def install(mcp,key,secret,info,engine):
             from scm_signup import action as signup
             require(engine and engine.ready() and getattr(engine.db,'bid_mode',False),'sms_unavailable',503)
             return signup(engine.db,secret,data)
-        require(type(action) is str and action in ('role','emailSave','phoneSave','phoneRequest','phoneConfirm','offer','winCheckout','winBatch','winReceipt','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
+        require(type(action) is str and action in ('role','emailSave','phoneSave','phoneRequest','phoneConfirm','offer','offerBatch','winCheckout','winBatch','winReceipt','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
             return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))
         cid=verify(data.get('proof'),secret,time.time(),info)
         throttle('member:'+cid,50)
         if action not in ('role','view','open'):throttle('change:'+cid,15)
+        if action=='offerBatch':throttle('offerBatch:'+cid,5)
         info['signed_member_verified']=True
         manager=is_manager(secret,cid)
         # Account navigation needs no bids, store contacts, or writes. Management
         # requests continue to verify identity and permissions independently.
         if action=='role':return dict(verified=True,manager=manager)
-        require(not manager or action not in ('emailSave','phoneSave','bid','offer','winCheckout','winBatch','winReceipt'),'owner_bid',403)
+        require(not manager or action not in ('emailSave','phoneSave','bid','offer','offerBatch','winCheckout','winBatch','winReceipt'),'owner_bid',403)
         if engine and engine.ready():
             email=None
             if action in ('emailSave','phoneSave'):
@@ -180,7 +181,7 @@ def install(mcp,key,secret,info,engine):
                     require(mode()!='contact','changed')
                     if mode()=='sms':return auto_phone(engine.db,secret,data,cid)
                     return member(engine.db,secret,cid,data)
-                require(action in ('view','withdraw','revoke','offer','winCheckout','winBatch','winReceipt'),'offline')
+                require(action in ('view','withdraw','revoke','offer','offerBatch','winCheckout','winBatch','winReceipt'),'offline')
                 if not manager and action in ('view','withdraw','revoke'):
                     from scm_contact import profile, with_sapo_phone
                     email,sapo_mask=profile(engine,cid)
@@ -229,14 +230,17 @@ def install(mcp,key,secret,info,engine):
         try:
             require(request.headers.get('content-type','').split(';')[0].strip().lower()=='application/json','invalid',415)
             size=request.headers.get('content-length','0')
-            require(size.isdecimal() and int(size)<=2048,'invalid',413)
+            # 20 long lot IDs with versions and signed Sapo proof can exceed
+            # the normal 2 KiB. Only grant the larger limit to this operation.
+            require(size.isdecimal() and int(size)<=4096,'invalid',413)
             chunks=bytearray()
             async for chunk in request.stream():
-                require(len(chunks)+len(chunk)<=2048,'invalid',413)
+                require(len(chunks)+len(chunk)<=4096,'invalid',413)
                 chunks.extend(chunk)
             try:data=json.loads(chunks)
             except (UnicodeError,ValueError,RecursionError):raise Stop('invalid',400)
             require(type(data) is dict,'invalid',400)
+            require(data.get('op')=='offerBatch' or max(int(size),len(chunks))<=2048,'invalid',413)
             if data.get('op') in ('signupRequest','signupConfirm'):
                 throttle(data['op']+':'+str(request.client.host if request.client else 'unknown'),
                          12 if data.get('op')=='signupRequest' else 40)

@@ -29,6 +29,11 @@ async function shop(t,{logged=true,manager=false,lots=[{...lot}],wallet=null,pho
   if(url.pathname==='/img')return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="210" height="210"></svg>'});
   if(url.pathname==='/scm/auction/desk.js'&&url.search==='?v=11')return route.fulfill({contentType:'application/javascript',headers,body:'export function mount(h,t){if(typeof t==="function")h.textContent="desk mount ok"}'});
   if(url.pathname==='/scm/auction/english.js')return route.fulfill({contentType:'application/javascript',headers,body:fs.readFileSync(__dirname+'/../english.js','utf8')});
+  if(url.pathname==='/scm/auction/dialogs.js'&&url.search==='?v=1')return route.fulfill({contentType:'application/javascript',headers,body:fs.readFileSync(__dirname+'/../dialogs.js','utf8')});
+  if(url.pathname==='/scm/auction/batch.js'&&url.search==='?v=1'){
+   const body=fs.readFileSync(__dirname+'/../batch.js','utf8').replace('__BATCH_CSS__',()=>JSON.stringify(fs.readFileSync(__dirname+'/../batch.css','utf8')));
+   return route.fulfill({contentType:'application/javascript',headers,body})
+  }
   if(url.pathname==='/scm/auction/partner.js')return route.fulfill({contentType:'application/javascript',headers,body:'export async function mount(h,t){if((await t()).challenge)h.textContent="partner loaded"}'});
   if(url.pathname==='/scm/auction/v1'){
    const req=request.postDataJSON();calls.push(req);
@@ -61,7 +66,8 @@ test('guest and practice are read only, gallery and complete price guide fit mob
  assert.match(await page.locator('[data-lot="test"]').innerText(),/Phiên thử • Không bán/);
  assert.equal(await page.locator('sample').count(),0);
  await page.locator('.sl-photo').first().click();await click('Sau ›');await click('Đóng');
- await page.locator('#sl-steps').click();assert.equal(await page.locator('tbody tr').count(),10);
+ await page.locator('#sl-steps').click();await page.locator('#sl-body table').waitFor();
+ assert.equal(await page.locator('tbody tr').count(),10);
  assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
 });
 test('signed-in customer without wallet submits private maximum only after explicit confirmation',async t=>{
@@ -151,6 +157,7 @@ test('opening a shared link as its winner never surfaces private order, wallet o
  assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/thanh toán|Keep Stack|giữ món|83\.129|SCM999|Một món riêng khác/i);
  assert.match(await page.locator('.sl-stats').textContent(),/3 lượt đặt2 người/);
  await click('3 lượt đặt');
+ await page.locator('#sl-modal').waitFor();
  assert.match(await page.locator('#sl-modal').innerText(),/Lịch sử trả giá[\s\S]*20\.000₫/);
  assert.doesNotMatch(await page.locator('#sl-modal').innerText(),/83\.129|SCM999|55\.555|Keep Stack/);
  await click('Đóng');
@@ -217,6 +224,7 @@ test('safe multiline description and zero-start help remain legible on phones',a
  assert.match(await page.locator('.sl-rules').innerText(),/email và số điện thoại/);
  assert.doesNotMatch(await page.locator('.sl-rules').innerText(),/xác minh số điện thoại/);
  await page.locator('#sl-steps').click();
+ await page.locator('#sl-body table').waitFor();
  assert.match(await page.locator('#sl-body').innerText(),/0₫, lượt đầu từ 1.000₫/);
  assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
 });
@@ -406,7 +414,7 @@ test('server-side phone gate invalidates stale bidding UI without resubmitting',
  const {page,click,calls}=await shop(t,{change:(_,s)=>{s.phone=unverified;return {error:'phone_required'}}});
  await click('Đấu giá');await click('Xem lại giá');await click('Xác nhận đặt giá');
  await page.locator('#sl-number').waitFor();await click('Đóng');
- await page.getByRole('button',{name:'Đấu giá'}).waitFor();
+ await page.getByRole('button',{name:'Đấu giá',exact:true}).waitFor();
  assert.equal(calls.filter(r=>r.op==='offer').length,1)
 });
 test('server timer expiry disables old code and permits an explicit new request',async t=>{
@@ -476,6 +484,7 @@ test('a shared page computes position from the viewing account only',async t=>{
  assert.equal(await own.page.locator('.sl-ahead').textContent(),'Bạn đang thắng');
  assert.equal(await own.page.locator('.sl-cap strong').textContent(),'78.245₫');
  await own.click('Chia sẻ');
+ await own.page.locator('#sl-modal').waitFor();
  assert.doesNotMatch(await own.page.locator('#sl-modal').innerText(),/78245|78\.245/);
  assert.equal(await own.page.getByLabel('Liên kết phiên đấu giá').inputValue(),'https://scmhobbystore.com/dau-gia?page=10006');
  for(const options of [{logged:false},{manager:true},{lots:[{...lot,shareCode:10006,leading:false,myMax:null}]}]){
@@ -614,4 +623,230 @@ test('the guide and confirmation explain automatic private cart, deadline and fr
   assert.match(consent,locked);assert.match(consent,/12 (hours|giờ)/);assert.match(consent,/Keep Stack/);
   assert.deepEqual(calls.map(c=>c.op),['challenge','view'])
  }
+});
+
+const submitted=calls=>calls.filter(r=>['offer','offerBatch'].includes(r.op));
+const pickLot=(page,id)=>page.locator('[data-lot="'+id+'"] input.sl-batch-pick');
+const filterTab=(page,id)=>page.locator('#sl-filters [data-filter="'+id+'"]');
+const visibleLots=page=>page.locator('.sl-lot').evaluateAll(els=>els.map(el=>el.dataset.lot).sort());
+const mobileFits=page=>page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth&&
+ [...document.querySelectorAll('dialog[open]')].every(el=>el.scrollWidth<=el.clientWidth+1));
+async function batchReview(page,amount){
+ const input=page.locator('#sl-batch-max');
+ await input.fill(amount);await input.press('Enter');
+}
+test('winning and outbid tabs follow open bids across refresh, search, layout and closing',async t=>{
+ const winning={...lot,leading:true,myMax:92000,next:92001};
+ const outbid={...lot,id:'pack',title:'Merlin Pack',leading:false,myMax:19100};
+ const {page,calls,click}=await shop(t,{width:360,lots:[
+  winning,outbid,{...lot,id:'none',leading:false,myMax:null},
+  {...winning,id:'closed',winner:true,status:'paid',paid:true,end:now-90},
+  {...outbid,id:'past',status:'won',winner:false,end:now-90},
+  {...winning,id:'timeout',end:now-2},{...outbid,id:'delay',paused:true},
+  {...winning,id:'soon',status:'upcoming',start:now+60},{...outbid,id:'sample',practice:true}
+ ]});
+ const ahead=filterTab(page,'winning'),behind=filterTab(page,'outbid');
+ assert.match(await ahead.innerText(),/Đang thắng/);assert.match(await behind.innerText(),/Đang thua/);
+ assert.equal(await ahead.getAttribute('data-n'),'1');assert.equal(await behind.getAttribute('data-n'),'1');
+ await ahead.click();assert.deepEqual(await visibleLots(page),['box']);
+ await click('Danh sách');assert.equal(await ahead.getAttribute('aria-pressed'),'true');
+ await behind.click();assert.deepEqual(await visibleLots(page),['pack']);
+ Object.assign(winning,{leading:false,price:96000,next:101000,bids:4});
+ await page.locator('#sl-refresh').click();
+ await page.locator('[data-lot="box"] .sl-behind').waitFor();
+ assert.deepEqual(await visibleLots(page),['box','pack']);
+ assert.equal(await ahead.getAttribute('data-n'),'0');assert.equal(await behind.getAttribute('data-n'),'2');
+ const query=page.getByRole('searchbox');
+ await query.fill('Merlin');assert.deepEqual(await visibleLots(page),['pack']);
+ await query.clear();await ahead.click();assert.deepEqual(await visibleLots(page),[]);
+ await behind.click();Object.assign(outbid,{end:now-1,status:'won'});
+ await page.locator('#sl-refresh').click();
+ await page.locator('[data-lot="pack"]').waitFor({state:'detached'});
+ assert.deepEqual(await visibleLots(page),['box']);
+ assert.ok(await mobileFits(page));assert.equal(submitted(calls).length,0)
+});
+
+test('batch selection survives filters and refresh, then a single confirmation returns per-lot positions and rejections',async t=>{
+ const first={...lot,shareCode:10021},second={...lot,id:'pack',shareCode:10022,title:'Merlin Pack',bids:6,leading:false,myMax:17500};
+ const third={...lot,id:'card',shareCode:10023,title:'Topps <sample> Single',bids:1};
+ const {page,calls,click}=await shop(t,{width:360,lots:[first,second,third,{...lot,id:'untouched'}],change:(req,s)=>{
+  Object.assign(first,{bids:5,leading:true,myMax:req.price,price:32000,next:req.price+1});
+  Object.assign(second,{bids:7,leading:false,myMax:req.price,price:65000,next:70000});
+  Object.assign(third,{bids:2,price:71000,next:76000});
+  return {...s,offerResults:req.items.map(({lot:id})=>id==='card'?{lot:id,accepted:false,error:'price'}:{lot:id,accepted:true})}
+ }});
+ await page.locator('#sl-batch-toggle').click();
+ await pickLot(page,'box').check();
+ await filterTab(page,'outbid').click();await pickLot(page,'pack').check();
+ await click('Tất cả');await click('Danh sách');await pickLot(page,'card').check();
+ Object.assign(first,{bids:4,price:26000,next:31000});
+ await page.locator('#sl-refresh').click();
+ await page.locator('[data-lot="box"] .sl-price').getByText('26.000₫').waitFor();
+ assert.deepEqual(await page.locator('input.sl-batch-pick:checked').evaluateAll(els=>els.map(el=>el.closest('[data-lot]').dataset.lot).sort()),['box','card','pack']);
+ assert.equal(new URL(page.url()).searchParams.has('page'),false);
+ assert.ok(await mobileFits(page));
+ await page.locator('#sl-batch-open').click();
+ for(const invalid of ['0','1e7','60.00','10000000001']){
+  await batchReview(page,invalid);
+  assert.equal(await page.locator('#sl-batch-confirm:enabled').count(),0)
+ }
+ await batchReview(page,'60.000');
+ const confirm=page.locator('#sl-batch-confirm');await confirm.waitFor();
+ const review=await page.locator('#sl-body').innerText();
+ for(const item of [first,second,third])assert.ok(review.includes(item.title));
+ assert.match(review,/180\.000/);assert.match(review,/60\.000/);assert.match(review,/12 giờ/);
+ assert.ok(await mobileFits(page));assert.equal(submitted(calls).length,0);
+ // Two clicks in the same task must never issue two requests.
+ await confirm.evaluate(el=>{el.click();el.click()});
+ const table=page.locator('#sl-batch-results');await table.waitFor();
+ assert.equal(submitted(calls).length,1);
+ const [req]=submitted(calls);
+ assert.equal(req.op,'offerBatch');assert.equal(req.price,60000);assert.equal(req.terms,'responsibility-v1');
+ assert.match(req.key,/^[0-9a-f-]{36}$/);assert.equal(req.proof.responses.length,2);
+ assert.deepEqual(req.items.slice().sort((a,b)=>a.lot.localeCompare(b.lot)),[{lot:'box',version:4},{lot:'card',version:1},{lot:'pack',version:6}]);
+ const result=id=>table.locator('tr[data-result-lot="'+id+'"]');
+ assert.equal(await table.locator('tr[data-result-lot]').count(),3);
+ assert.match(await result('box').innerText(),/Đang thắng/);assert.match(await result('pack').innerText(),/Đang thua/);
+ assert.match(await result('card').innerText(),/giá|bỏ qua|chưa đặt/i);
+ assert.doesNotMatch(await result('card').innerText(),/Đang thắng|Đang thua/);
+ assert.equal(await table.locator('sample').count(),0);
+ assert.ok(await mobileFits(page));
+ await page.locator('[data-sl="close"]').click();
+ await filterTab(page,'winning').click();assert.deepEqual(await visibleLots(page),['box']);
+ await filterTab(page,'outbid').click();assert.deepEqual(await visibleLots(page),['pack']);
+ assert.equal(submitted(calls).length,1)
+});
+
+test('batch bids never include own listings, closed, read-only, preview, practice or paused items',async t=>{
+ const {page,calls}=await shop(t,{lots:[
+  {...lot}, {...lot,id:'own',ownListing:true,partnerSingle:true}, {...lot,id:'paused',paused:true},
+  {...lot,id:'soon',start:now+20,status:'upcoming'}, {...lot,id:'closed',status:'won',end:now-1},
+  {...lot,id:'practice',practice:true}, {...lot,id:'preview',sale:false}, {...lot,id:'readonly',readOnly:true}
+ ]});
+ await page.locator('#sl-batch-toggle').click();
+ await pickLot(page,'box').waitFor();
+ assert.equal(await page.locator('input.sl-batch-pick:enabled').count(),1);
+ await pickLot(page,'box').check();await page.locator('#sl-batch-open').click();
+ await batchReview(page,'40100');await page.locator('#sl-batch-confirm').waitFor();
+ await page.locator('[data-sl="close"]').click();await page.locator('#sl-refresh').click();
+ assert.equal(submitted(calls).length,0)
+});
+
+test('English batch review and results on mobile keep seller titles, distinct positions and the total maximum',async t=>{
+ const a={...lot,leading:true,myMax:42000,next:42001,title:'Đang mở'},b={...lot,id:'two',title:'Merlin',leading:false,myMax:15000};
+ const {page,calls}=await shop(t,{lots:[a,b],width:360,path:'/dau-gia?lang=en&hien-thi=danh-sach',change:(req,s)=>{
+  Object.assign(a,{myMax:req.price,next:req.price+1});
+  Object.assign(b,{myMax:req.price,price:105000,next:110000,bids:4});
+  return {...s,offerResults:req.items.map(row=>({lot:row.lot,accepted:true}))}
+ }});
+ await filterTab(page,'winning').filter({hasText:/winning/i}).waitFor();
+ assert.match(await filterTab(page,'outbid').innerText(),/outbid/i);
+ await page.locator('#sl-batch-toggle').click();
+ for(const id of ['box','two'])await pickLot(page,id).check();
+ await page.locator('#sl-batch-open').click();await batchReview(page,'100000');
+ await page.locator('#sl-batch-confirm').waitFor();
+ assert.match(await page.locator('#sl-body').innerText(),/200\.000/);
+ assert.match(await page.locator('#sl-body').innerText(),/12 hours/);
+ assert.ok(await mobileFits(page));
+ await page.locator('#sl-batch-confirm').click();
+ const results=page.locator('#sl-batch-results');
+ await results.waitFor();
+ assert.match(await results.locator('tr[data-result-lot="box"]').innerText(),/winning/i);
+ assert.match(await results.locator('tr[data-result-lot="box"]').innerText(),/Đang mở/);
+ assert.match(await results.locator('tr[data-result-lot="two"]').innerText(),/outbid/i);
+ assert.doesNotMatch(await results.innerText(),/Đang thắng|Đang thua/);
+ Object.assign(a,{leading:false,price:110000,next:115000,bids:4});
+ await page.getByRole('button',{name:'Refresh results',exact:true}).click();
+ await results.locator('tr[data-result-lot="box"]').filter({hasText:/outbid/i}).waitFor();
+ assert.match(await results.locator('tr[data-result-lot="box"]').innerText(),/110\.000/);
+ assert.ok(await mobileFits(page));assert.equal(submitted(calls).length,1)
+});
+
+test('sign-in and seller permissions apply before revealing any personal filters or enabling bulk orders',async t=>{
+ const guest=await shop(t,{logged:false,lots:[{...lot,leading:true,myMax:111111}]});
+ for(const tab of ['winning','outbid']){
+  await filterTab(guest.page,tab).click();
+  await guest.page.locator('#sl-lots a[href*="/account/login"]').waitFor();
+  assert.deepEqual(await visibleLots(guest.page),[]);
+  assert.equal(await guest.page.locator('input.sl-batch-pick:enabled').count(),0)
+ }
+ assert.equal(submitted(guest.calls).length,0);
+ const manager=await shop(t,{manager:true});
+ if(await manager.page.locator('#sl-batch-toggle').isVisible())await manager.page.locator('#sl-batch-toggle').click();
+ assert.equal(await manager.page.locator('input.sl-batch-pick:enabled,#sl-batch-max,#sl-batch-confirm').count(),0);
+ assert.equal(submitted(manager.calls).length,0)
+});
+
+test('bulk selection and any ready-to-send instructions are cleared after session changes',async t=>{
+ const {page,calls,session}=await shop(t,{lots:[{...lot},{...lot,id:'two'}]});
+ await page.locator('#sl-batch-toggle').click();await pickLot(page,'box').check();
+ session.account=42;
+ await page.locator('#sl-refresh').click();
+ await page.getByText(/Phiên đăng nhập đã hết/).first().waitFor();
+ assert.equal(await page.locator('input.sl-batch-pick:checked,#sl-batch-open:enabled:visible,#sl-batch-max,#sl-batch-confirm').count(),0);
+ assert.equal(await page.locator('#sl-filters [data-n]').count(),0);
+ assert.equal(submitted(calls).length,0)
+});
+
+test('a batch caps at twenty unique auctions and can be abandoned without committing a bid',async t=>{
+ const lots=Array.from({length:21},(_,n)=>({...lot,id:'item'+n,title:'SCM '+n}));
+ const {page,calls}=await shop(t,{width:1280,lots});
+ await page.locator('#sl-batch-toggle').click();
+ await pickLot(page,'item0').waitFor();
+ for(const item of lots)await pickLot(page,item.id).evaluate(el=>el.click());
+ assert.equal(await page.locator('input.sl-batch-pick:checked').count(),20);
+ await page.locator('#sl-batch-open').click();await batchReview(page,'100000');
+ await page.locator('#sl-batch-confirm').waitFor();
+ assert.match(await page.locator('#sl-body').innerText(),/2\.000\.000/);
+ await page.locator('dialog').press('Escape');await page.locator('#sl-modal').waitFor({state:'hidden'});
+ assert.equal(submitted(calls).length,0)
+});
+
+test('a shared maximum never lowers a previous limit or submits a below-minimum bid',async t=>{
+ const a={...lot,title:'Topps'},old={...lot,id:'old',title:'Merlin',leading:true,myMax:100000,next:100001};
+ const high={...lot,id:'high',title:'DAKA',price:72000,next:77000};
+ const {page,calls}=await shop(t,{lots:[a,old,high],width:320,change:(req,s)=>{
+  Object.assign(a,{leading:true,myMax:req.price,price:25000,next:req.price+1,bids:4});
+  return {...s,offerResults:[{lot:a.id,accepted:true}]}
+ }});
+ await page.locator('#sl-batch-toggle').click();
+ for(const item of [a,old,high])await pickLot(page,item.id).check();
+ await page.locator('#sl-batch-open').click();await batchReview(page,'55000');
+ const review=page.locator('#sl-body');
+ assert.match(await review.innerText(),/Giữ mức tối đa cũ/);
+ assert.match(await review.innerText(),/77\.000/);
+ assert.doesNotMatch(await review.innerText(),/165\.000/);
+ assert.ok(await mobileFits(page));
+ await page.locator('#sl-batch-confirm').click();
+ await page.locator('#sl-batch-results').waitFor();
+ assert.equal(submitted(calls).length,1);
+ assert.deepEqual(submitted(calls)[0].items,[{lot:'box',version:3}]);
+ assert.equal(await page.locator('#sl-batch-results tr[data-result-lot]').count(),3);
+ assert.ok(await mobileFits(page))
+});
+
+test('a rejected batch with an unchanged feed exits selection and offers only read-only refresh',async t=>{
+ const {page,calls}=await shop(t,{change:(req,s)=>({...s,offerResults:[{lot:'box',accepted:false,error:'review'}]})});
+ await page.locator('#sl-batch-toggle').click();await pickLot(page,'box').check();
+ await page.locator('#sl-batch-open').click();await batchReview(page,'48000');
+ await page.locator('#sl-batch-confirm').click();
+ const row=page.locator('#sl-batch-results tr[data-result-lot="box"]');
+ await row.waitFor();assert.match(await row.innerText(),/Bỏ qua/);
+ await page.locator('[data-sl="close"]').click();
+ assert.equal(await page.locator('input.sl-batch-pick:visible,#sl-batch-open:visible').count(),0);
+ assert.equal(submitted(calls).length,1)
+});
+
+test('uncertain bulk outcome never retries or infers a successful position from old data',async t=>{
+ const {page,calls}=await shop(t,{lots:[{...lot,leading:true,myMax:38000,next:38001}],change:()=>({error:'service'})});
+ await page.locator('#sl-batch-toggle').click();await pickLot(page,'box').check();
+ await page.locator('#sl-batch-open').click();await batchReview(page,'49000');
+ await page.locator('#sl-batch-confirm').click();
+ await page.locator('#sl-dialog-title').filter({hasText:/Chưa xác nhận/}).waitFor();
+ assert.equal(await page.locator('#sl-batch-results,#sl-batch-confirm').count(),0);
+ await page.locator('#sl-body').getByRole('button',{name:/Của tôi/}).click();
+ await page.locator('#sl-refresh').click();await page.locator('#sl-refresh:not([aria-busy])').waitFor();
+ assert.equal(submitted(calls).length,1);
+ assert.equal(await filterTab(page,'mine').getAttribute('aria-pressed'),'true');
+ assert.equal(await page.locator('.sl-cap strong').textContent(),'38.000₫')
 });
