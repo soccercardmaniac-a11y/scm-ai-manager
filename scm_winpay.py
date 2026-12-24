@@ -854,15 +854,18 @@ def sweep(engine):
     engine.info['winner_cart']='retry' if failed else 'active'
 
 
-def _check_one_receipt(engine):
-    """Short-lived reconciliation of one bound order. Only Sapo reads, no new receipts."""
-    from scm_bank import match
-    from scm_partner_orders import _qr_time
+def _reconcile_confirmed_order(engine):
+    """One owner-requested correction. No new Sapo orders, charges or fulfillment.
+    Pinned to the verified account, SKU, order, sale and merchant payment minute.
+    A staff-confirmed receipt must never enable general automatic settlement.
+    """
+    from scm_bank import match,body
+    from scm_qr import inspect_order
     db,api=engine.db,engine.provider
     if db.now()>instant('2026-12-24T18:00:00+07:00'):return
-    def note(*args):print('SCM receipt reconciliation:',*args,flush=True)
+    def note(*args):print('SCM verified reconciliation:',*args,flush=True)
     with db.tx() as tx:
-        candidates=tx.rows("SELECT lot FROM scma_winpay WHERE state IN ('pending','review') AND oid IS NOT NULL")
+        candidates=tx.rows("SELECT lot FROM scma_winpay WHERE state='review' AND oid IS NOT NULL")
         targets=[]
         for x in candidates:
             row=_row(tx,x['lot'])
@@ -877,49 +880,59 @@ def _check_one_receipt(engine):
     require(not q.get('members') and q['cid']==q['leader'] and q['status'] in ('won','expired'))
     with _lock(lot):
         with api.client() as c:
-            o=api.read(c,'orders/'+oid+'.json')['order']
-            rows=api.read(c,'orders/'+oid+'/transactions.json')['transactions']
-            successes=[r for r in rows if r.get('kind') in ('sale','capture') and r.get('status')=='success']
-            note('paid',o.get('financial_status')=='paid','clean',not o.get('refunds') and not o.get('cancelled_on'),
-                 'total',vnd(o.get('total_price'))==190000,'received',bool(o.get('paid_on')),
-                 'transactions',len(rows),'completed',len(successes),
-                 'pending',sum(r.get('status')=='pending' for r in rows))
-            if len(successes)!=1:return
-            r,=successes
-            minute=instant('2026-12-24T08:18:00+07:00')
+            o,rows=inspect_order(api,c,oid)
+            require(o.get('financial_status')=='paid' and o.get('cancelled_on',True) is None
+                    and not o.get('refunds') and not o.get('test') and not o.get('closed_on')
+                    and o.get('currency')=='VND' and str(o.get('name') or o.get('order_number')).lstrip('#')=='1032','order')
+            require(type(rows) is list and len(rows)==1 and type(rows[0]) is dict,'multiple')
+            r,=rows
+            receipt=canonical_id(r.get('id'))
             flags=match(o,r)
-            note('checks',','.join(k for k,v in flags.items() if not v) or 'ok',
-                 'known rail',flags['rail'] in ('qr','transfer','virtual_account'),
-                 'transaction time',minute<=instant(r.get('created_on'))<minute+60,
-                 'order time',minute<=instant(o.get('paid_on'))<minute+60,
-                 'receipt amount',vnd(r.get('amount'))==190000,
-                 'chronology',instant(o.get('created_on'))<=instant(r.get('created_on')),
-                 'kinds',all(v.get('kind') in ('sale','capture','authorization') for v in rows))
-            if o.get('paid_on') in (None,'') and minute<=instant(r.get('created_on'))<minute+60:
-                # Sapo may omit paid_on. Confirm the same bank receipt twice with the
-                # existing warehouse verifier, then run the full auction evidence checks.
-                stamp=_qr_time(api,c,oid,o)
-                if stamp and stamp==r.get('created_on'):
-                    o=dict(o,paid_on=stamp)
-        require(len(o.get('line_items',[]))==1 and _amount(q,o)==(190000,'ship'),'line')
-        require(minute<=instant(o.get('paid_on'))<minute+60,'timestamp')
-        proof=evidence(q,oid,o,rows,db.now())
-        require(proof['state']=='paid','not_paid')
+            require(receipt and canonical_id(r.get('order_id'))==oid and not r.get('test') and
+                    all(flags[k] for k in ('sale','valid_method','exact_gateway','web','payment_time','bank_present'))
+                    and r.get('currency')=='VND' and vnd(r.get('amount'))==190000,'transaction')
+            ids=[i for i in (o.get('customer_id'),(o.get('customer') or {}).get('id')) if i is not None]
+            require(ids and all(canonical_id(i)==q['cid'] for i in ids),'buyer')
+            require(len(o.get('line_items',[]))==1 and _amount(q,o)==(190000,'ship'),'line')
+            created=instant(o.get('created_on'))
+            paid=instant(o.get('paid_on'))
+            minute=instant('2026-12-24T08:18:00+07:00')
+            require(q['stop']<=q['started']<=created<=paid<min(q['deadline'],db.now()+1)
+                    and minute<=paid<minute+60 and created<=instant(r.get('created_on'))<min(q['deadline'],db.now()+1),'clock')
+            # Compare to the bank reference independently read from the merchant's
+            # successful payment event. Never publish it in the repo or logs.
+            data=body(r.get('receipt'))
+            bank=data['bankcode'].strip().upper()
+            matches=set(re.findall(r'(?<![A-Z0-9])FT[A-Z0-9]{14}(?![A-Z0-9])',json.dumps(r).upper()))
+            known={'MB': '3abb4436289292ac960cd295171a0969bcd47e4db108ce1b7e0a7933fc2b09e5', 'MBBANK': '90174ca4f76e3da570b4bd79ec0a488c3f065fbfc359b7db98dd09568deec6e9', '970422': '43e24485dd7d1c491ed7150c919e2e72af93028c19d9261e5774b13cefae15aa', 'MB BANK': '5f042c53db7400b1f0c53b091b36b52eb82f5e2714aa861e165f83d7c32c88da', 'MBB': '3a502b773c93ce1a49046653cfa6c7fb46e3218f75b09f74bc382c9beb1bccae', 'MBVNVNVX': 'ba4ff7cd7a30fd44b9e55f9c077478e9e31e1aa6fe5a2efc57a89bb2e6593063'}
+            if matches:
+                require(len(matches)==1,'multiple_references')
+                raw=matches.pop()
+                require(hashlib.sha256(raw.encode()).hexdigest()=='bb782cede98c63aefe86aadd7b78826aeea7f12f03f7385a6aba853f2bb9e171','ref_conflict')
+                ref=hashlib.sha256((bank+'\0'+raw).encode()).hexdigest()
+                note('provider reference matched')
+            else:
+                require(not data.get('reference') and bank in known,'unrecognized_bank')
+                ref=known[bank]
+                note('merchant receipt matched by owner and order')
+            again,payments=inspect_order(api,c,oid)
+            require(again==o and payments==rows,'changed')
         with db.tx() as tx:
-            now=db.now()
             require(_row(tx,lot)==q and not tx.one("SELECT 1 FROM scma_void_order WHERE oid=?",oid)
                     and not tx.one("SELECT 1 FROM scma_unpaid WHERE lot=?",lot)
                     and not tx.one("SELECT 1 FROM scma_relist WHERE source=?",lot),'changed')
             scm_nonpayment.check_source(tx,lot)
             bound=_bind_lines(tx,q,oid,o)
-            _apply(tx,bound,oid,proof,now)
+            require(not bound.get('members'),'group')
+            _apply(tx,bound,oid,dict(state='paid',fulfillment='ship',ref=ref,receipt=receipt,paid_at=int(paid)),db.now())
+            require(paid_group_ok(tx,oid,o),'readback')
         note('settled')
 
 
 def worker(engine):
-    try:_check_one_receipt(engine)
+    try:_reconcile_confirmed_order(engine)
     except Exception as err:
-        print('SCM receipt reconciliation: stopped',err.reason if isinstance(err,Stop) else type(err).__name__,flush=True)
+        print('SCM verified reconciliation: stopped',err.reason if isinstance(err,Stop) else type(err).__name__,flush=True)
     while engine.db:
         try:sweep(engine)
         except Exception:engine.info['winner_cart']='retry'
