@@ -28,8 +28,8 @@ const owned=i=>i?.sale===true&&i.winner===true;
 const amount=i=>i.due??i.price;
 const deadline=i=>i.checkoutStatus==='pending'&&i.checkoutGroup?Math.min(i.deadline,i.checkoutGroupDeadline):i.deadline;
 const limit=20;
-const stackPage='/dau-gia?doi-tac=1&kho=1';
-const eligible=i=>owned(i)&&i.status==='won'&&!i.paid&&!i.paused&&!i.checkoutGroup&&!i.partnerSingle&&!i.partnerSupply&&
+const stackPage='/dau-gia?kho=1';
+const eligible=i=>owned(i)&&i.status==='won'&&!i.paid&&!i.paused&&!i.checkoutGroup&&
  (i.checkoutStatus==null||i.checkoutStatus==='ready')&&i.deadline>clock();
 const messages={
  session:'Phiên đăng nhập đã thay đổi. Hãy tải lại trang để xác minh tài khoản.',
@@ -143,7 +143,6 @@ function batchPanel(active){
  summary.append(top,due,fee);
  if(items.length>limit)summary.append(text('p','Gộp tối đa 20 món mỗi đơn.'));
  if(active.some(i=>i.checkoutStatus==='pending'))summary.append(text('p','Món đã có đơn thanh toán riêng không được tính vào lần gộp này.','sw-excluded'));
- if(active.some(i=>i.partnerSingle||i.partnerSupply))summary.append(text('p','Món từ kho đối tác được thanh toán riêng.'));
  panel.append(summary,submit);
  return {panel,checks}
 }
@@ -164,7 +163,6 @@ function card(i,check){
  title.append(text('span',phase(i),'sw-date'),text('span',' · ','sw-spacer'),text('span',i.title,'sw-title'));
  info.append(title,text('strong',vnd(amount(i)),'sw-price'));
  const state=i.checkoutStatus;
- if(i.partnerSingle||i.partnerSupply)info.append(text('p',(i.partnerSingle?'Thẻ lẻ':'Kho Supplies')+' · Hàng từ các kho khác nhau sẽ được giao riêng.'));
  if(state==='review'||state==='pending'||i.paused){
   status.append(text('strong',state==='pending'?'Chờ xác nhận thanh toán':'SCM đang đối soát','sw-check'));
   info.append(text('p','Nếu đã chuyển khoản, đừng chuyển lại.'));
@@ -178,15 +176,19 @@ function card(i,check){
   if(i.stackShipment?.state==='sent'){
    info.append(text('p','Đã gửi hàng · '+i.stackShipment.carrier+' · Mã vận đơn '+i.stackShipment.tracking))
   }else if(i.stackShipment){
-   const phase={paid:'Đã trả phí giao hàng',accepted:'Kho đang đóng gói',pending:'Đang xác nhận phí giao hàng',review:'Đang đối soát phí giao hàng'};
+   const phase={paid:'Đã trả phí giao hàng · SCM sẽ gửi khi đủ hàng',accepted:'SCM đang đóng gói',pending:'Đang xác nhận phí giao hàng',review:'Đang đối soát phí giao hàng'};
    info.append(text('p',phase[i.stackShipment.state]||'Đã yêu cầu gửi hàng'));
    status.append(link('Xem yêu cầu gửi hàng',stackPage))
   }else if(i.collectedAt)info.append(text('p',(i.fulfillment==='ship'?'Đã bàn giao vận chuyển lúc ':'Đã nhận hàng lúc ')+when(i.collectedAt)));
   else if(i.fulfillment==='stack'){
-   info.append(text('p','Keep Stack · SCM giữ miễn phí tại kho. Gom nhiều món cùng kho, phí giao hàng 20.000₫ mỗi lượt.'));
+   info.append(text('p','Keep Stack · SCM giữ miễn phí. Bạn có thể yêu cầu gửi ngay, phí 20.000₫ mỗi lượt. SCM sẽ gửi khi đủ hàng.'));
    status.append(link('Ship hàng Keep Stack',stackPage))
   }
-  else if(i.fulfillment==='ship')info.append(text('p','Giao đến địa chỉ đã chọn.'))
+  else if(i.fulfillment==='ship'){
+   const progress={ready:'SCM đã gom đủ hàng, đang chuẩn bị gửi.',sent:'SCM đã gửi hàng.'};
+   info.append(text('p',progress[i.deliveryStatus]||'SCM đang chuẩn bị đơn và sẽ gửi khi đủ hàng.'));
+   if(i.deliveryStatus==='sent'&&i.deliveryTracking)info.append(text('p','Mã vận đơn '+i.deliveryTracking))
+  }
  }else if(i.status==='expired'||i.deadline<=clock()){
   status.append(text('strong','Đã hết hạn thanh toán','sw-end'))
  }else if(i.status==='won'){
@@ -226,7 +228,7 @@ function render(view){
   rows.push(text('p',active.length+' món tự thêm khi thắng · Không thể xóa hoặc đổi số lượng.','sw-locked'));
   const help=text('aside',null,'sw-help');
   help.append(text('strong','Keep Stack miễn phí · Gom thẻ, gửi một lần'),
-   text('p','Thanh toán đúng hạn từng phiên và chọn Keep Stack tại bước giao hàng. SCM giữ hàng miễn phí, không giới hạn thời gian. Chọn Ship hàng Keep Stack để gom các món cùng kho. Bạn chỉ trả 20.000₫/kiện, không cần trả phí vận chuyển cho từng thẻ.'));
+   text('p','Chọn Keep Stack ở bước giao hàng để SCM giữ hàng miễn phí, không giới hạn thời gian. Bạn có thể yêu cầu gửi ngay hoặc gom thêm món. SCM gửi khi đủ hàng. Bạn chỉ trả 20.000₫/kiện, không cần trả phí vận chuyển cho từng thẻ.'));
   const batch=batchPanel(active);
   if(batch)rows.push(batch.panel);
   rows.push(help,...active.map(i=>card(i,batch?.checks.get(i))),text('p',(batch||active.some(i=>i.checkoutGroup)?'Đơn gộp cần thanh toán trước hạn sớm nhất trong các món đã chọn. ':'')+'Không áp dụng mã giảm giá.','sw-policy'))
@@ -458,7 +460,7 @@ async function readCart(byVariant,signal){
  if(count!==units||subtotal<0||(!retail.length&&subtotal!==0))fail('changed');
  if(retailLines.every(l=>l.line_price!=null||l.price!=null)&&
     retailLines.reduce((sum,l)=>sum+(l.line_price!=null?money(l.line_price):money(l.price)*money(l.quantity)),0)!==subtotal)fail('changed');
- return {found,count:count-found.size,subtotal,retailLines,snapshot:JSON.stringify([retail.sort(),subtotal,cart.note??'',cart.attributes])}
+ return {found,count:count-found.size,subtotal,snapshot:JSON.stringify([retail.sort(),subtotal,cart.note??'',cart.attributes])}
 }
 async function checkout(input,signal){
  const batch=Array.isArray(input),wins=batch?input:[input],ids=wins.map(i=>i.id);
@@ -484,10 +486,7 @@ async function checkout(input,signal){
  }
  active();
  const before=await readCart(byVariant,signal);active();
- // A singles SKU does not identify its seller to the public. Do not infer a parcel count.
- const singles=wins[0].partnerSingle||before.retailLines.some(l=>/^SCM-SI-/.test(l.sku));
- const mixed=singles||before.retailLines.some(l=>/^SCM-SP-/.test(l.sku)!==!!wins[0].partnerSupply);
- if(before.count&&!window.confirm('Thanh toán chung với '+before.count+' sản phẩm trong giỏ ('+vnd(before.subtotal)+') và '+wins.length+' món thắng '+vnd(total)+'?\nTổng tiền hàng '+vnd(before.subtotal+total)+', chưa gồm phí giao hàng. Không dùng mã giảm giá.'+(mixed?'\nNếu có hàng từ nhiều kho, mỗi kho sẽ giao riêng. Thanh toán một lần, phí giao hàng không đổi. Keep Stack miễn phí.':''))){
+ if(before.count&&!window.confirm('Thanh toán chung với '+before.count+' sản phẩm trong giỏ ('+vnd(before.subtotal)+') và '+wins.length+' món thắng '+vnd(total)+'?\nTổng tiền hàng '+vnd(before.subtotal+total)+', chưa gồm phí giao hàng. Không dùng mã giảm giá.\nThanh toán một lần. SCM sẽ gửi khi đủ hàng hoặc giữ miễn phí nếu bạn chọn Keep Stack.')){
   note.textContent='Đã dừng. Giỏ hàng của bạn vẫn giữ nguyên.';return
  }
  // Verify exactly the expected subset after every add. A partial request

@@ -41,7 +41,7 @@ class Shipping(Portal,unittest.TestCase):
         self.assertEqual(self.api.calls,4)
         self.assertEqual({row['state'] for row in self.mine()},{'kept'})
 
-    def add_partner(self):
+    def add_partner(self,prepared=True):
         with self.db.tx() as tx:
             tx.do("INSERT INTO scma_partner(cid,name,active) VALUES('44','Kho 44',1),('45','Kho 45',1)")
             tx.do("""INSERT INTO scma_partner_product
@@ -52,10 +52,11 @@ class Shipping(Portal,unittest.TestCase):
                   requires_shipping=True,variant_title='Trắng',fulfillment_status=None)
         self.partner_order=dict(self.source,id='1401',name='#1401',total_price=70000,line_items=[line])
         self.api.orders.append(self.partner_order)
-        orders.dispatch(self.engine)
-        for state in ('accepted','packed','kept'):
-            orders.change(self.engine,'44',dict(id='1401',state=state))
-        return self.warehouse('44')[0]['id']
+        if prepared:
+            orders.dispatch(self.engine)
+            for state in ('accepted','packed','kept'):
+                orders.change(self.engine,'44',dict(id='1401',state=state))
+        return next(r['id'] for r in self.signed(CUSTOMER,'myStack')['rows'] if r['number']=='#1401')
 
     def add_retail(self,cid=CUSTOMER):
         line=dict(product_id=1002,variant_id=992,sku='BOX',price=170000,quantity=1,title='Box bán sẵn',
@@ -199,26 +200,70 @@ class Shipping(Portal,unittest.TestCase):
         self.assertEqual({r['number'] for r in members},{'#501','#1402'})
         self.assertEqual(sum(bool(r['collectedAt']) for r in self.view().values()),1)
 
-    def test_partner_warehouse_is_separate_private_and_needs_current_authority(self):
-        partner=self.add_partner()
-        self.assertRaises(Stop,self.start,[partner,self.kept[0]])
-        self.assertEqual(self.api.calls,4)
-        token=self.paid([partner])
-        self.assertRaises(Stop,self.action,'45','acceptShip',id=token)
-        self.assertRaises(Stop,self.action,'44','shipAddress',id=token)
-        self.action('44','acceptShip',id=token)
-        for who in ('45','333'):
+    def test_prepay_combined_ship_before_partner_processing_then_scm_only(self):
+        partner=self.add_partner(prepared=False)
+        self.assertFalse(self.warehouse(OWNER,'44')[0]['ready'])
+        token=self.paid([partner,self.kept[0]])
+        members=self.check_group(token,'paid',2)
+        self.assertNotIn('Kho 44',str(members))
+        self.assertEqual({r['warehouseKey'] for r in members},{'scm'})
+        self.assertEqual({r['ship']['ready'] for r in members},{False})
+        self.assertRaisesRegex(Stop,'ship_waiting',self.action,OWNER,'acceptShip',id=token)
+        for state in ('accepted','packed','kept'):
+            orders.change(self.engine,'44',dict(id='1401',state=state))
+        self.assertRaisesRegex(Stop,'ship_waiting',self.action,OWNER,'acceptShip',id=token)
+        self.receive()
+        for who in ('44','45','333'):
+            self.assertRaises(Stop,self.action,who,'acceptShip',id=token)
+            self.assertRaises(Stop,self.warehouse,who)
+        self.action(OWNER,'acceptShip',id=token)
+        for who in ('44','45','333'):
             self.assertRaises(Stop,self.action,who,'shipAddress',id=token)
             self.assertRaises(Stop,self.send_parcel,token,who=who)
-        addr=self.action('44','shipAddress',id=token)
+        addr=self.action(OWNER,'shipAddress',id=token)
         self.assertEqual(addr['phone'],RECIPIENT['phone'])
-        self.assertEqual([(l['name'],l['quantity']) for l in addr['lines']],[('Toploader',2)])
-        self.assertNotIn(RECIPIENT['phone'],str(self.warehouse('44')))
-        self.assertNotIn(token,str(self.warehouse('45')))
+        self.assertIn(('Toploader',2),[(l['name'],l['quantity']) for l in addr['lines']])
+        self.assertEqual(len(addr['lines']),2)
         self.assertNotIn(token,str(self.mine('333')))
         with self.db.tx() as tx:tx.do("UPDATE scma_partner SET active=0 WHERE cid='44'")
+        self.send_parcel(token)
+        self.check_group(token,'sent',2)
+        self.assert_scrubbed(token)
+
+    def test_previously_paid_partner_ship_is_private_and_now_owned_by_scm(self):
+        partner=self.add_partner()
+        token=self.paid([partner])
+        # Simulate the old seller-specific shipment row without touching the fee.
+        with self.db.tx() as tx:
+            tx.do("UPDATE scma_shipment SET seller='44' WHERE id=?",token)
+        row,=self.check_group(token,'paid',1)
+        self.assertEqual(row['warehouse'],'SCM Hobby Store')
+        self.assertFalse(row['ship']['ready'])
+        self.assertRaises(Stop,self.action,'44','acceptShip',id=token)
+        self.assertRaisesRegex(Stop,'ship_waiting',self.action,OWNER,'acceptShip',id=token)
+        self.receive()
+        self.action(OWNER,'acceptShip',id=token)
         self.assertRaises(Stop,self.action,'44','shipAddress',id=token)
-        self.assertRaises(Stop,self.send_parcel,token,who='44')
+        self.send_parcel(token)
+        self.check_group(token,'sent',1)
+        self.assertEqual(self.api.calls,5)
+
+    def test_changed_intake_after_acceptance_blocks_address_and_dispatch(self):
+        partner=self.add_partner()
+        self.receive()
+        token=self.paid([partner,self.kept[0]])
+        self.action(OWNER,'acceptShip',id=token)
+        with self.db.tx() as tx:tx.do("UPDATE scma_intake SET fingerprint='changed'")
+        self.assertRaisesRegex(Stop,'ship_waiting',self.action,OWNER,'shipAddress',id=token)
+        self.assertRaisesRegex(Stop,'ship_waiting',self.send_parcel,token)
+        self.assertFalse(any(r['collectedAt'] for r in self.view().values()))
+
+    def test_missing_partner_source_after_payment_rejected(self):
+        partner=self.add_partner()
+        self.receive()
+        token=self.paid([partner,self.kept[0]])
+        self.partner_order['line_items'][0]['quantity']=1
+        self.assertRaises(Stop,self.action,OWNER,'acceptShip',id=token)
 
     def test_reject_foreign_mixed_duplicate_stale_and_bad_details_before_product_creation(self):
         other=self.add_retail('333')
@@ -468,3 +513,92 @@ class Shipping(Portal,unittest.TestCase):
         for win in self.view().values():
             self.assertEqual(win['stackShipment'],dict(state='sent',carrier='Viettel Post',tracking='SCM92001234'))
             self.assertNotIn(RECIPIENT['address'],str(win))
+
+
+class MixedShipments(Portal,unittest.TestCase):
+    """A paid order has an SCM win, two wins from seller A and one from seller B."""
+    view=wins.CombinedWins.view
+    call=wins.CombinedWins.call
+    batch=wins.CombinedWins.batch
+    order=wins.CombinedWins.order
+    sweep=wins.CombinedWins.sweep
+    tearDown=wins.CombinedWins.tearDown
+    signed=member.Portal.call
+    action=Shipping.action
+    start=Shipping.start
+    fee=Shipping.fee
+    sync=Shipping.sync
+    group=Shipping.group
+    check_group=Shipping.check_group
+    paid=Shipping.paid
+    send_parcel=Shipping.send_parcel
+
+    def setUp(self):
+        self.enterContext(patch.object(scm_identity,'_rates',OrderedDict()))
+        wins.CombinedWins.setUp(self)
+        wins.CombinedWins.assigned(self)
+        self.source,_=self.order(self.batch(),stack=True)
+        self.source['name']='#1192'
+        self.sweep()
+        # Open the buyer view immediately, before any periodic dispatch scan.
+        initial=self.signed(CUSTOMER,'myStack')['rows']
+        self.assertEqual(len(initial),3)
+        self.assertEqual({r['number'] for r in initial},{'#1192'})
+        self.assertEqual(sum(len(row['lines']) for row in initial),4)
+        self.assertNotIn('Private ',str(initial))
+        self.assertEqual({r['warehouseKey'] for r in initial},{'scm'})
+        self.assertEqual(sum(row['ready'] for row in initial),1)
+        self.kept=[row['id'] for row in initial]
+
+    def receive(self,seller,oid):
+        preview=self.signed(OWNER,'inspectIntake',id=seller,orderId=oid)
+        args=dict(id=seller,orderId=oid,binding=preview['binding'],checked=True)
+        self.assertRaises(Stop,self.action,seller,'receiveStock',**args)
+        self.assertTrue(self.action(OWNER,'receiveStock',**args)['saved'])
+
+    def transfer(self,seller):
+        for stage in ('accepted','packed','kept'):
+            orders.change(self.engine,seller,dict(id='501',state=stage))
+
+    def test_mixed_stack_custody_all_lines_received_once_then_one_fee(self):
+        token=self.paid()
+        self.assertEqual(len(self.api.orders),2)
+        self.assertEqual(self.fee_order["total_price"],"20000.00")
+        for row in self.view().values():
+            self.assertEqual(row['stackShipment']['state'],'paid')
+            self.assertNotIn('seller',row['stackShipment'])
+        self.transfer('44')
+        self.transfer('45')
+        self.receive('44','501')
+        self.assertFalse(self.warehouse(OWNER,'44')[0]['ship']['ready'])
+        self.assertRaisesRegex(Stop,'ship_waiting',self.action,OWNER,'acceptShip',id=token)
+        self.assertRaises(Stop,self.start)
+        self.assertRaises(Stop,self.action,'45','acceptShip',id=token)
+        self.receive('45','501')
+        self.assertTrue(all(r['ship']['ready'] for r in self.mine()))
+        self.action(OWNER,'acceptShip',id=token)
+        self.assertEqual(len(self.action(OWNER,'shipAddress',id=token)['lines']),4)
+        self.send_parcel(token)
+        self.check_group(token,'sent',3)
+        self.assertTrue(all(r['collectedAt'] for r in self.view().values()))
+        self.assertRaises(Stop,self.send_parcel,token)
+        self.assertNotIn('Private ',str(self.mine()))
+        self.assertEqual(len(self.api.orders),2)
+
+    def test_two_wins_grouped_for_one_pickup_other_wins_still_available(self):
+        self.transfer('44')
+        self.receive('44','501')
+        token=self.warehouse(OWNER,'44')[0]['id']
+        self.send(CUSTOMER,'requestPickup',token)
+        token=self.warehouse(OWNER,'44')[0]['id']
+        self.assertRaises(Stop,self.send,'44','releaseStack',token)
+        self.send(OWNER,'releaseStack',token)
+        self.assertEqual([bool(self.view()[lot]['collectedAt']) for lot in self.ids],
+                         [False,True,False,True])
+        self.assertEqual([r['state'] for r in self.warehouse(OWNER,'44')],['collected'])
+        self.assertRaises(Stop,self.start,[token])
+
+    def test_incomplete_sapo_membership_cannot_bill_ship_for_otherwise_valid_wins(self):
+        del self.source['line_items'][0]
+        self.assertRaises(Stop,self.start)
+        self.assertEqual(self.api.calls,4)

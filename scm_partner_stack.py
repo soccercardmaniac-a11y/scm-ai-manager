@@ -1,4 +1,4 @@
-"""Keep Stack custody and anonymous partner ratings. Sapo orders are read-only."""
+"""Central SCM custody. Original seller bindings are internal; Sapo orders are read-only."""
 import json
 import secrets
 import httpx
@@ -17,6 +17,7 @@ CREATE TABLE IF NOT EXISTS scma_partner_stack(
  valid INTEGER NOT NULL DEFAULT 1 CHECK(valid IN (0,1)),
  stars INTEGER CHECK(stars IS NULL OR (stars BETWEEN 1 AND 5 AND seller<>customer AND origin='partner')),
  PRIMARY KEY(seller,oid,origin));
+CREATE INDEX IF NOT EXISTS scma_stack_order ON scma_partner_stack(oid,origin);
 CREATE INDEX IF NOT EXISTS scma_stack_customer ON scma_partner_stack(customer,valid,created);
 CREATE INDEX IF NOT EXISTS scma_stack_seller ON scma_partner_stack(seller,valid,state,created);
 CREATE TABLE IF NOT EXISTS scma_stack_event(
@@ -51,31 +52,47 @@ def _insert(tx,seller,customer,origin,row,signature,state,lot=None):
         json.dumps(lines,ensure_ascii=False),signature,state)
 
 
-def _win(tx,oid,seller):
-    return tx.one("""SELECT w.lot,w.cid,w.pid,w.variant,w.sku,w.oid,w.state,w.fulfillment,
+def _wins(tx,oid,seller):
+    # A seller's part of one Sapo order is an indivisible inventory row. The
+    # master has a numeric order ID, siblings have per-lot internal line IDs.
+    # Do not apply the same grouping to SCM's independent winner stack rows.
+    return tx.rows("""SELECT w.lot,w.cid,w.pid,w.variant,w.sku,w.oid,w.state,w.fulfillment,
                w.started AS created,w.collected_at,i.title AS name,s.status,s.price
            FROM scma_winpay w JOIN scma_sale s ON w.lot=s.lot JOIN scma_item i ON i.id=w.lot
            LEFT JOIN scma_partner_lot a ON w.lot=a.lot
-           WHERE w.oid=? AND COALESCE(a.cid,'scm')=? AND w.cid=s.leader""",oid,seller)
+           WHERE (w.oid=? OR (?<>'scm' AND w.lot IN
+                 (SELECT lot FROM scma_win_group WHERE oid=?)))
+           AND COALESCE(a.cid,'scm')=? AND w.cid=s.leader ORDER BY w.lot""",oid,seller,oid,seller)
+
+
+def _paid_wins(wins,customer,order,delivery):
+    variants={canonical_id(line.get('variant_id')) for line in order.get('line_items') or ()
+              if isinstance(line,dict)}
+    return all(w['cid']==customer and w['state']==w['status']=='paid' and w['variant'] in variants
+               and w['fulfillment']==delivery and scm_winpay.provider_id(w['oid'])==canonical_id(order.get('id'))
+               for w in wins)
 
 
 def record(tx,cid,order,projection,now):
-    """Pin a verified buyer only at dispatch. Anonymous scans can invalidate, never reassign."""
+    """Allow a paid, verified buyer to request shipping even before physical intake."""
     oid=canonical_id(order.get('id'))
     if not oid:return
     dispatch=orders._previous(tx,cid,oid)
-    if not dispatch or dispatch['state'] not in ('kept','sent'):return
+    if not dispatch:return
     old=tx.one("""SELECT customer,lot,fingerprint FROM scma_partner_stack
                   WHERE seller=? AND oid=? AND origin='partner'""",cid,oid)
     who=buyer(order)
     if not who and not old:return
-    row,signature,_=projection or ({},None,False)
-    stack=dispatch['state']=='kept'
-    win=_win(tx,oid,cid)
+    row,signature,active=projection or ({},None,False)
+    holding=row.get('delivery')=='stack'
+    if not old and not holding and dispatch['state']!='sent':return
+    wins=_wins(tx,oid,cid)
+    lot=wins[0]['lot'] if wins else None
     valid=(row.get('id')==oid and signature==dispatch['fingerprint']
-           and row.get('delivery')==('stack' if stack else 'ship')
+           and ((holding and dispatch['state']!='sent') or
+                (row.get('delivery')=='ship' and dispatch['state']=='sent'))
            and row.get('payment')=='paid' and not order.get('refunds')
-           and not order.get('cancelled_on'))
+           and not order.get('cancelled_on') and _paid_wins(wins,who or old['customer'],order,row['delivery']))
     if old:
         # Narrow scans may lack paid_on when the transaction API supplied the
         # timestamp. Only an authenticated fresh read may restore eligibility.
@@ -83,15 +100,28 @@ def record(tx,cid,order,projection,now):
                 and 'customer_id' not in order and 'customer' not in order):return
         if 'customer_id' in order or 'customer' in order:
             valid=valid and who==old['customer']
-        valid=valid and signature==old['fingerprint'] and old['lot']==(win and win['lot'])
-    if win:
-        valid=valid and win['cid']==(who or old['customer']) and win['state']==win['status']=='paid'
-    if old:
+        valid=valid and signature==old['fingerprint'] and old['lot']==lot
         if who or not valid:
             tx.do("""UPDATE scma_partner_stack SET valid=?
                      WHERE seller=? AND oid=? AND origin='partner'""",int(bool(valid)),cid,oid)
-    elif valid and who:
-        _insert(tx,cid,who,'partner',row,signature,dispatch['state'],win and win['lot'])
+    elif valid and who and (active or not holding):
+        _insert(tx,cid,who,'partner',row,signature,'kept' if holding else 'sent',lot)
+
+
+def ready(tx,r):
+    """SCM's physical intake is independent of placing or prepaying a shipping request."""
+    if r['seller']=='scm':return True
+    from scm_intake import received
+    return received(tx,r['seller'],r['oid'])
+
+
+def collect(tx,row,now,shipment=None):
+    require(ready(tx,row),'ship_waiting')
+    if row['lot']:
+        wins=_wins(tx,row['oid'],row['seller'])
+        require(wins and wins[0]['lot']==row['lot'],'changed')
+        for win in wins:
+            scm_winpay.collected(tx,win['lot'],now,shipment=shipment,pickup=shipment is None)
 
 
 def _mirror(tx,viewer,warehouse):
@@ -109,17 +139,21 @@ def _mirror(tx,viewer,warehouse):
             row=dict(id=win['oid'],number='#'+scm_winpay.provider_id(win['oid']),created=win['paid_at'],
                      lines=[dict(name=win['title'],variant='',quantity=1)])
             _insert(tx,'scm',win['cid'],'winner',row,'','collected' if win['collected_at'] else 'kept',win['lot'])
-    scope=' AND seller=?' if warehouse else ' AND customer=?'
+    scope,args=(' AND customer=?',(viewer,)) if not warehouse else (
+        ('',()) if warehouse=='scm' else (' AND seller=?',(warehouse,)))
     tx.do("""UPDATE scma_partner_stack SET state='collected'
              WHERE lot IS NOT NULL AND state IN ('kept','requested')
                AND EXISTS(SELECT 1 FROM scma_winpay w WHERE w.lot=scma_partner_stack.lot
-                          AND w.collected_at IS NOT NULL)"""+scope,warehouse or viewer)
+                          AND w.collected_at IS NOT NULL)"""+scope,*args)
     tx.do("""UPDATE scma_partner_stack SET valid=0 WHERE valid=1 AND lot IS NOT NULL
              AND NOT EXISTS(SELECT 1 FROM scma_winpay w JOIN scma_sale s ON s.lot=w.lot
                LEFT JOIN scma_partner_lot a ON a.lot=w.lot
-               WHERE w.lot=scma_partner_stack.lot AND w.oid=scma_partner_stack.oid AND w.state='paid'
+               WHERE w.lot=scma_partner_stack.lot AND w.state='paid'
+               AND (w.oid=scma_partner_stack.oid OR (scma_partner_stack.origin='partner'
+                    AND EXISTS(SELECT 1 FROM scma_win_group g
+                      WHERE g.lot=w.lot AND g.oid=scma_partner_stack.oid)))
                AND s.status='paid' AND s.leader=w.cid AND w.cid=scma_partner_stack.customer
-               AND COALESCE(a.cid,'scm')=scma_partner_stack.seller)"""+scope,warehouse or viewer)
+               AND COALESCE(a.cid,'scm')=scma_partner_stack.seller)"""+scope,*args)
 
 
 def reserved(tx,row):
@@ -128,20 +162,20 @@ def reserved(tx,row):
 
 
 def _list(tx,cid,owner,data):
-    from scm_partner import require_partner
     mine=data['op']=='myStack'
     page=data.get('page',1)
     require(type(page) is int and 1<=page<=10000)
     if mine:
         warehouse=None
-        where,args='k.customer=?',[cid]
+        where,args="k.customer=? AND k.state<>'sent'",[cid]
     else:
-        warehouse=data.get('id') if owner else data.get('id',cid)
+        require(owner,'forbidden',403)
+        warehouse=data.get('id')
         require(warehouse=='scm' or (warehouse and canonical_id(warehouse)==warehouse))
-        if not owner:
-            require(warehouse==cid,'forbidden',403)
-            require_partner(tx,cid)
-        where,args="k.seller=? AND k.state<>'sent'",[warehouse]
+        where,args="k.state<>'sent'",[]
+        if warehouse!='scm':
+            where+=' AND k.seller=?'
+            args.append(warehouse)
         if data.get('customer') not in ('',None):
             customer=canonical_id(data['customer'])
             require(customer)
@@ -151,25 +185,40 @@ def _list(tx,cid,owner,data):
     rows=tx.rows("""SELECT k.*,p.name,s.id AS shipment,s.state AS stage,s.n,s.expires,s.carrier,s.tracking
                     FROM scma_partner_stack k LEFT JOIN scma_partner p ON p.cid=k.seller
                     LEFT JOIN scma_ship_line l ON l.seller=k.seller AND l.oid=k.oid AND l.origin=k.origin AND l.active=1
-                    LEFT JOIN scma_shipment s ON s.id=l.shipment AND s.customer=k.customer AND s.seller=k.seller
+                    LEFT JOIN scma_shipment s ON s.id=l.shipment AND s.customer=k.customer AND s.seller IN ('scm',k.seller)
                     WHERE k.valid=1 AND """+where+"""
                     ORDER BY CASE WHEN s.state IN ('paid','accepted') THEN 0 WHEN k.state='requested' THEN 1
                              WHEN s.state IN ('pending','ready','preparing','review') THEN 2
                              WHEN k.state='kept' THEN 3 ELSE 4 END,
                              COALESCE(s.started,k.created) DESC,s.id,k.created DESC,k.oid DESC,k.seller,k.origin LIMIT ? OFFSET ?""",
                  *args,PAGE+1,(page-1)*PAGE)
-    from scm_stack_ship import FEE
+    from scm_stack_ship import FEE, _rows
     result=[]
-    warehouses={'scm':'scm'}
+    groups={}
+    numbers={}
     for r in rows[:PAGE]:
-        row=dict(id=r['token'],number=r['number'],created=r['created'],state=r['state'],
-                 lines=json.loads(r['lines']),warehouse=r['name'] or 'SCM Hobby Store')
-        row['warehouseKey']=warehouses.setdefault(r['seller'],'w'+str(len(warehouses)))
-        row['ship']=dict(id=r['shipment'],state=r['stage'],count=r['n'],expires=r['expires'],
-                         fee=FEE,carrier=r['carrier'],tracking=r['tracking']) if r['shipment'] else None
+        # A mixed receipt may have a display number distinct from its Sapo ID.
+        # Give all parts the same customer-facing number, including local sibling IDs.
+        oid=scm_winpay.provider_id(r['oid'])
+        if oid not in numbers:
+            dispatch=tx.one('SELECT number FROM scma_partner_dispatch WHERE oid=? ORDER BY cid LIMIT 1',oid)
+            numbers[oid]=dispatch['number'] if dispatch else r['number']
+        row=dict(id=r['token'],number=numbers[oid],created=r['created'],state=r['state'],
+                 lines=json.loads(r['lines']),warehouse='SCM Hobby Store',warehouseKey='scm',
+                 ready=ready(tx,r),ship=None)
+        if r['shipment']:
+            key=r['shipment']
+            if key not in groups:
+                # Check every linked row, even outside this page or owner filter.
+                items=_rows(tx,key)
+                groups[key]=len(items)==r['n'] and all(
+                    item['valid'] and item['customer']==r['customer'] and ready(tx,item) for item in items)
+            row['ship']=dict(id=key,state=r['stage'],count=r['n'],expires=r['expires'],
+                             fee=FEE,carrier=r['carrier'],tracking=r['tracking'],ready=groups[key])
         if mine:
-            row.update(stars=r['stars'],canRate=r['origin']=='partner' and r['seller']!=cid and not r['stars'])
-        else:row.update(customer=r['customer'])
+            row.update(canRate=False)
+        else:
+            row.update(customer=r['customer'],warehouse=r['name'] or 'SCM Hobby Store')
         result.append(row)
     return dict(rows=result,more=len(rows)>PAGE,page=page)
 
@@ -207,6 +256,52 @@ def _retail(tx,order,now):
     return orders._project(order,items,now)
 
 
+def _missing(tx,order):
+    """Select only missing inventory candidates. Line verification happens on full reads."""
+    oid=canonical_id(order.get('id'))
+    existing={r['seller'] for r in tx.rows("""SELECT seller FROM scma_partner_stack
+                WHERE oid=? AND origin IN ('partner','retail')""",oid)}
+    sources=set()
+    for line in order.get('line_items') or ():
+        if not isinstance(line,dict):continue
+        pid=canonical_id(line.get('product_id'))
+        variant=canonical_id(line.get('variant_id'))
+        if not variant:continue
+        win=tx.one("""SELECT w.oid,a.cid FROM scma_winpay w
+                      LEFT JOIN scma_partner_lot a ON a.lot=w.lot
+                      WHERE w.variant=?""",variant)
+        if win:
+            if win['cid'] and scm_winpay.provider_id(win['oid'])==oid:sources.add(win['cid'])
+            continue
+        seller=tx.one("""SELECT cid FROM scma_partner_product
+                     WHERE pid=? AND stage='published'""",pid) if pid else None
+        if seller:sources.add(seller['cid'])
+        elif line.get('requires_shipping') is True and pid:sources.add('scm')
+    return sources-existing
+
+
+def _discover(engine,cid,oid):
+    order=_read(engine.provider,oid)
+    require(canonical_id(order.get('id'))==oid and buyer(order)==cid and
+            order.get('financial_status')=='paid' and not order.get('cancelled_on')
+            and not order.get('closed_on') and not order.get('refunds')
+            and orders._delivery(order)=='stack','changed')
+    with engine.db.tx() as tx:
+        now=engine.db.now()
+        for seller in _missing(tx,order):
+            if seller=='scm':
+                result=_retail(tx,order,now)
+                if result and result[2] and result[0]['payment']=='paid':
+                    _insert(tx,'scm',cid,'retail',result[0],result[1],'kept')
+                    tx.do("INSERT INTO scma_stack_event VALUES('scm',?,'retail','syncStack',?,?)",oid,cid,now)
+            else:
+                # Sapo identity, paid line, seller and auction ownership must
+                # all agree. This cannot mark goods received, handed over or paid out.
+                result=orders._project(order,orders._owned(tx,seller,owner=True),now)
+                if result and result[2] and result[0]['payment']=='paid':
+                    orders._record(tx,seller,result,now,order)
+
+
 def discover_mine(engine,cid):
     """Best-effort import of a signed buyer's recent paid, unfulfilled SCM orders.
 
@@ -236,29 +331,24 @@ def discover_mine(engine,cid):
                 if (buyer(r)!=cid or not canonical_id(r.get('id')) or r.get('financial_status')!='paid'
                         or r.get('cancelled_on') or r.get('closed_on') or orders._delivery(r)!='stack'):
                     continue
-                if not any(l.get('requires_shipping') is True and not
-                        str(l.get('sku') or '').upper().startswith(('SCM-WIN-','SCM-SI-','SCM-SP-','SCMA-WIN-'))
-                        for l in r.get('line_items') or []):continue
-                possible.append(canonical_id(r['id']))
+                possible.append(r)
         with engine.db.tx() as tx:
-            missing=[oid for oid in dict.fromkeys(possible) if not tx.one(
-                "SELECT 1 FROM scma_partner_stack WHERE seller='scm' AND origin='retail' AND oid=?",oid)]
+            missing=list(dict.fromkeys(canonical_id(r['id']) for r in possible if _missing(tx,r)))
         for oid in missing[:6]:
-            try:_sync(engine,cid,oid,discover=True)
+            try:_discover(engine,cid,oid)
             except Stop:continue
     except (Stop,httpx.HTTPError,KeyError,ValueError,TypeError,AttributeError):
         # Existing custody remains available during provider rate limits.
         return
 
 
-def _sync(engine,cid,oid,*,discover=False):
+def _sync(engine,cid,oid):
     order=_read(engine.provider,oid)
     who=buyer(order)
     with engine.db.tx() as tx:
         now=engine.db.now()
         row,signature,active=_retail(tx,order,now) or ({},None,False)
         old=tx.one("SELECT * FROM scma_partner_stack WHERE seller='scm' AND origin='retail' AND oid=?",oid)
-        if discover:require(not old and who==cid,'changed')
         valid=bool(who and row.get('payment')=='paid' and row.get('delivery')=='stack' and
                    (active or (old and old['state']=='collected')))
         if old:
@@ -271,40 +361,35 @@ def _sync(engine,cid,oid,*,discover=False):
 
 
 def _authorize(tx,cid,owner,token,op):
-    from scm_partner import require_partner
     row=tx.one('SELECT * FROM scma_partner_stack WHERE token=? AND valid=1',token)
     require(row,'forbidden',403)
-    if op=='releaseStack':
-        if not owner:
-            require(row['seller']==cid,'forbidden',403)
-            require_partner(tx,cid)
+    if op=='releaseStack':require(owner,'forbidden',403)
     else:require(row['customer']==cid,'forbidden',403)
-    if op=='rateSeller':
-        require(row['origin']=='partner' and row['seller']!=cid,'forbidden',403)
-        require(row['stars'] is None,'changed')
-    else:
-        require(row['state']==('kept' if op=='requestPickup' else 'requested'),'changed')
-        require(not reserved(tx,row),'ship_busy')
+    require(row['state']==('kept' if op=='requestPickup' else 'requested'),'changed')
+    require(not reserved(tx,row),'ship_busy')
+    if op!='cancelPickup':require(ready(tx,row),'ship_waiting')
     return row
 
 
 def _verify(tx,r,order,now,op):
-    oid=scm_winpay.provider_id(r['oid']) if r['origin']=='winner' else r['oid']
-    if buyer(order)!=r['customer'] or canonical_id(order.get('id'))!=oid:return False
-    win=_win(tx,r['oid'],r['seller']) if r['lot'] else None
-    if r['lot'] and (not win or win['cid']!=r['customer'] or win['lot']!=r['lot']
-                      or win['state']!='paid' or win['status']!='paid'):return False
+    oid=scm_winpay.provider_id(r['oid'])
+    if (buyer(order)!=r['customer'] or canonical_id(order.get('id'))!=oid
+            or not scm_winpay.paid_group_ok(tx,oid,order)):return False
+    wins=_wins(tx,r['oid'],r['seller']) if r['origin']!='retail' else []
+    if ((wins[0]['lot'] if wins else None)!=r['lot'] or not _paid_wins(wins,r['customer'],order,'stack')
+            or any(w['collected_at'] is not None for w in wins)):return False
     if r['origin']=='retail':p=_retail(tx,order,now)
-    elif r['origin']=='winner':p=orders._project(order,{win['variant']:dict(win,oid=oid)},now)
+    elif r['origin']=='winner':
+        if len(wins)!=1:return False
+        win=wins[0]
+        p=orders._project(order,{win['variant']:dict(win,oid=oid)},now)
     else:
         p=orders._project(order,orders._owned(tx,r['seller'],owner=True),now)
         dispatch=orders._previous(tx,r['seller'],r['oid'])
         if (not dispatch or dispatch['fingerprint']!=r['fingerprint']
-                or dispatch['state']!=('sent' if r['state']=='sent' else 'kept')):return False
-    if not p or p[0]['payment']!='paid':return False
-    if p[0]['delivery']!=('ship' if r['state']=='sent' else 'stack'):return False
-    if r['fingerprint'] and p[1]!=r['fingerprint']:return False
-    return op=='rateSeller' or p[2]
+                or dispatch['state'] not in ('new','accepted','packed','kept')):return False
+    return bool(p and p[2] and p[0]['payment']=='paid' and p[0]['delivery']=='stack'
+                and (not r['fingerprint'] or p[1]==r['fingerprint']))
 
 
 def handle(engine,cid,owner,data):
@@ -320,8 +405,7 @@ def handle(engine,cid,owner,data):
         require(canonical_id(token))
         return _sync(engine,cid,canonical_id(token))
     require(type(token) is str and len(token)==32)
-    stars=data.get('stars')
-    if op=='rateSeller':require(type(stars) is int and 1<=stars<=5)
+    require(op!='rateSeller','forbidden',403)
     with engine.db.tx() as tx:
         row=_authorize(tx,cid,owner,token,op)
     # Nothing in the request can choose the Sapo order or supply its contents.
@@ -335,15 +419,11 @@ def handle(engine,cid,owner,data):
         if not valid:
             tx.do('UPDATE scma_partner_stack SET valid=0 WHERE token=?',token)
         else:
-            if op=='rateSeller':
-                require(tx.do('UPDATE scma_partner_stack SET stars=? WHERE token=? AND stars IS NULL',stars,token).rowcount==1,'changed')
-            else:
-                if op=='releaseStack' and row['lot']:scm_winpay.collected(tx,row['lot'],now)
-                state={'requestPickup':'requested','cancelPickup':'kept','releaseStack':'collected'}[op]
-                # Rotate the reference on each transition to defeat stale releases
-                # after cancelling and then requesting pickup again.
-                require(tx.do('UPDATE scma_partner_stack SET state=?,token=? WHERE token=? AND state=?',
-                        state,secrets.token_hex(16),token,row['state']).rowcount==1,'changed')
+            if op=='releaseStack':collect(tx,row,now)
+            state={'requestPickup':'requested','cancelPickup':'kept','releaseStack':'collected'}[op]
+            # Rotate references to defeat stale releases after cancellation.
+            require(tx.do('UPDATE scma_partner_stack SET state=?,token=? WHERE token=? AND state=?',
+                    state,secrets.token_hex(16),token,row['state']).rowcount==1,'changed')
             tx.do('INSERT INTO scma_stack_event VALUES(?,?,?,?,?,?)',
                   row['seller'],row['oid'],row['origin'],op,cid,now)
     require(valid,'changed')

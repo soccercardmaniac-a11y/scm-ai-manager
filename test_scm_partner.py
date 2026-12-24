@@ -44,6 +44,15 @@ class Portal(unittest.TestCase):
         return dict(dict(key=str(uuid.uuid4()),category='supplies',title='Toploader',opening=0,
                          start=None,stop=self.t+7200,photos=[fixture.PHOTO],confirm='createLot'),**extra)
 
+    def test_intake_has_no_implicit_authority(self):
+        self.grant()
+        for op in ('intake','inspectIntake','receiveStock','recordDispatch'):
+            for who in (self.cid,'8800009'):
+                with self.assertRaisesRegex(auth.Stop,'forbidden'):
+                    self.call(who,op,confirm=op,id=self.cid,orderId='111',checked=True)
+        self.assertEqual(self.call(OWNER,'intake')['rows'],[])
+        with self.assertRaises(auth.Stop):self.call(OWNER,'intake',view='any')
+
     def test_manager_capacity_only_and_scoped_tools(self):
         self.grant()
         self.call(self.cid,'createLot',**self.lot())
@@ -119,9 +128,11 @@ class Portal(unittest.TestCase):
         self.assertNotEqual(lot,old)
         self.assertEqual(scm_desk.detail(self.db,{'id':lot})['item']['partnerName'],'Phụ kiện SCM')
         self.assertTrue(self.db.snapshot(self.cid)['lots'][0]['ownListing'])
-        self.assertTrue(self.db.snapshot()['lots'][0]['partnerSupply'])
-        self.assertNotIn('ownListing',self.db.snapshot()['lots'][0])
-        self.assertNotIn('partnerName',self.db.snapshot()['lots'][0])
+        for uid in [None,'7777']:
+            public=self.db.snapshot(uid)['lots'][0]
+            self.assertEqual(public['category'],'supplies')
+            self.assertFalse({'partnerSupply','partnerSingle','ownListing','partnerName','partnerId',
+                              'sellerRating','stockCode'} & public.keys())
         self.assertEqual(self.call(self.cid,'orders')['orders'],[])
         bid=dict(lot=lot,price=18000,version=0,key=str(uuid.uuid4()))
         for _ in range(2):
@@ -150,7 +161,10 @@ class Portal(unittest.TestCase):
             self.assertEqual(c.get(endpoint).status_code,404)
             with self.db.tx() as tx:
                 tx.do("UPDATE scma_partner_product SET stage='published' WHERE token=?",key)
-            self.assertEqual(c.get(endpoint).json(),{'score':None,'count':0,'url':auth.HOST+'/scm-single-'+'f'*20})
+            hidden=c.get(endpoint)
+            self.assertEqual(hidden.status_code,404)
+            self.assertEqual(hidden.json(),{})
+            self.assertIn('no-store',hidden.headers['cache-control'])
             asset=c.get(path+'.js')
             self.assertIn('function readBlob',asset.text)
             self.assertNotIn('__PARTNER_CSS__',asset.text)
@@ -214,9 +228,10 @@ class Portal(unittest.TestCase):
                 row=results[item['id']]
                 self.assertEqual(row['category'],'single')
                 self.assertEqual(row['specs']['referencePrice'],80000)
-                self.assertTrue(row['partnerSingle'])
+                self.assertEqual('partnerSingle' in row,uid==seller)
+                if uid==seller:self.assertTrue(row['partnerSingle'])
                 self.assertEqual(bool(row.get('ownListing')),uid==seller)
-                self.assertFalse({'partnerSupply','partnerName','cid','seller','partnerId'} & row.keys())
+                self.assertFalse({'partnerSupply','partnerName','cid','seller','partnerId','sellerRating','stockCode'} & row.keys())
         bid=dict(lot=lot['id'],price=10000,version=0,key=str(uuid.uuid4()))
         for revoked in [False,True]:
             if revoked:self.call(OWNER,'revoke',id=a,confirm='revoke')

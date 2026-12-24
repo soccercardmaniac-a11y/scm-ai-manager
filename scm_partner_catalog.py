@@ -25,10 +25,8 @@ CREATE TABLE IF NOT EXISTS scma_partner_product(
 );
 CREATE INDEX IF NOT EXISTS scma_partner_product_by_owner ON scma_partner_product(cid,created);
 """
-SHIPPING = ('Nếu đơn có hàng từ nhiều kho, bạn thanh toán một lần. Mỗi kho gửi hàng riêng. '
-            'Phí giao hàng tính theo đơn.')
-NOTICE = 'Gửi từ kho Supplies. '+SHIPPING
-SINGLE_NOTICE = 'Gửi từ kho đối tác thẻ lẻ. '+SHIPPING
+SHIPPING = 'SCM gom đủ hàng rồi gửi chung. Bạn có thể chọn Keep Stack miễn phí và yêu cầu ship sau.'
+NOTICE = SINGLE_NOTICE = SHIPPING
 CATEGORIES = ('accessories','sleeves','toploaders','magnetic-holders','slab-accessories','storage-display')
 SINGLE_CATEGORIES = ('single-cards','football-cards','basketball-cards','other-sports','non-sports-cards',
                      'autograph','numbered','patch-relic','base-insert','graded-cards')
@@ -131,10 +129,9 @@ def _payload(values,token):
         opts.append(item)
     html='<p>'+'<br>'.join(escape(line) for line in values['description'].splitlines())+'</p>'
     html+='<p><strong>'+(SINGLE_NOTICE if single else NOTICE)+'</strong></p>'
-    html+='<p><a href="'+HOST+'/dau-gia?doi-tac=1&amp;uy-tin='+token+'">Xem đánh giá người bán</a></p>'
     product=dict(name=values['name'],alias=alias,content=html,
                  vendor='SCM Hobby Store',product_type='Thẻ lẻ' if single else 'Supplies',
-                 tags='scm-partner-'+kind+', '+alias,
+                 tags='scm-'+kind+', '+alias,
                  published_on=None,variants=opts)
     if 'option1' in opts[0]:product['options']=[dict(name='Phân loại')]
     return product

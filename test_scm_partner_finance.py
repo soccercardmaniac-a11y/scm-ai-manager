@@ -3,6 +3,7 @@ from copy import deepcopy
 from unittest.mock import patch
 import unittest
 
+import scm_intake as intake
 import scm_partner_finance as finance
 import scm_partner_orders as orders
 from scm_identity import Stop
@@ -30,10 +31,17 @@ class Finance(unittest.TestCase):
         data=dict(orderId='1401',amount=61250,rate=1250,commission=8750,reference='FT01')
         return self.handle('recordPayout',**dict(data,**kw))
 
+    def receive(self,oid='1401'):
+        data=dict(id=self.cid,orderId=oid,op='inspectIntake')
+        proof=intake.handle(self.engine,'9',True,data)
+        req=dict(data,binding=proof['binding'],op='receiveStock',confirm='receiveStock',checked=True)
+        intake.handle(self.engine,'9',True,req)
+
     def sent(self):
         orders.dispatch(self.engine)
         self.rate(applyUnset=True)
         for stage in ('accepted','packed','sent'):self.move(stage)
+        self.receive()
 
     def test_authorization_scoping_and_rate_conflicts(self):
         for who in ('44','45','46'):
@@ -103,6 +111,9 @@ class Finance(unittest.TestCase):
         self.rate(applyUnset=True)
         self.assertRaisesRegex(Stop,'changed',self.pay)
         for stage in ('accepted','packed','sent'):self.move(stage)
+        self.assertEqual(self.handle()['totals']['due'],0)
+        self.assertRaisesRegex(Stop,'changed',self.pay)
+        self.receive()
         self.assertEqual(self.handle()['totals']['due'],61250)
         self.assertEqual(self.handle()['totals']['outstanding'],61250)
         for data in [dict(amount=61249),dict(rate=0),dict(commission=0),dict(reference='<>')]:
@@ -120,6 +131,7 @@ class Finance(unittest.TestCase):
         self.provider.orders.append(dict(self.order,id=1402,paid_on=iso(self.t)))
         orders.dispatch(self.engine)
         for stage in ('accepted','packed','sent'):self.move(stage,oid='1402')
+        self.receive('1402')
         self.assertRaisesRegex(Stop,'duplicate',self.pay,orderId='1402')
         with self.db.tx() as tx:
             self.assertEqual(tx.one('SELECT COUNT(*) n FROM scma_partner_payout')['n'],1)
@@ -200,6 +212,7 @@ class Finance(unittest.TestCase):
             orders.inbox(self.engine,self.cid)
             self.rate(applyUnset=True)
             for stage in ('accepted','packed','sent'):self.move(stage)
+            self.receive()
             orders.dispatch(self.engine)
             self.assertEqual(self.handle()['totals']['due'],61250)
             sales[0]['amount']=1
@@ -230,6 +243,8 @@ class Finance(unittest.TestCase):
         orders.inbox(self.engine,self.cid)
         self.rate(10000,applyUnset=True)
         for stage in ('accepted','packed','kept'):self.move(stage)
+        self.assertEqual(self.handle()['rows'][0]['state'],'waiting')
+        self.receive()
         view=self.handle()
         self.assertEqual(view['rows'][0]['state'],'paid')
         self.assertEqual(view['totals']['commission'],70000)

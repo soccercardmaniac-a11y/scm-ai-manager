@@ -46,7 +46,7 @@ class AccountAction(TestCase):
         old=BASE.replace('</ul>',shop.OLD_CONTACT+shop.WINS+shop.LOGOUT+'</ul>')+shop.ACCOUNT_STYLE+shop.WINS_STYLE
         updated=shop.sale_updated(shop.ACCOUNT,old)
         self.assertEqual(updated.replace(shop.STACK,''),old+shop.PARTNER_CONTROL)
-        self.assertEqual(updated.count('doi-tac=1&amp;kho=1'),1)
+        self.assertEqual(updated.count('dau-gia?kho=1'),1)
         self.assertEqual(shop.sale_updated(shop.ACCOUNT,updated),updated)
 
     def test_owner_navigation_preserves_live_menu_and_refuses_unknown_edits(self):
@@ -63,8 +63,9 @@ class AccountAction(TestCase):
         current=shop.sale_updated(shop.ACCOUNT,BASE)
         previous=current.replace(shop.STACK,shop.PREVIOUS_STACK)
         self.assertEqual(shop.sale_updated(shop.ACCOUNT,previous),current)
+        self.assertEqual(shop.sale_updated(shop.ACCOUNT,current.replace(shop.STACK,shop.LEGACY_STACK)),current)
         self.assertEqual(current.count('Ship hàng Keep Stack'),1)
-        self.assertEqual(current.count('doi-tac=1&amp;kho=1'),1)
+        self.assertEqual(current.count('dau-gia?kho=1'),1)
         self.assertRaises(shop.Stop,shop.sale_updated,shop.ACCOUNT,previous.replace('Đánh giá','Unknown'))
 
     def publish(self,deadline=1200,*,edit=False,save=True):

@@ -325,12 +325,130 @@ class CombinedWins(Portal, TestCase):
         self.assertRaises(Stop,self.batch)
         self.assertTrue(all(p['published_on'] is None for p in self.api.products.values()))
 
-    def test_partner_wins_cannot_be_mixed_into_store_group(self):
+    def assigned(self):
+        # Partner 44 owns two lines, 45 one, and SCM the remaining line.
         with self.db.tx() as tx:
-            tx.do("INSERT INTO scma_partner(cid,active) VALUES('44',1)")
-            tx.do("INSERT INTO scma_partner_lot(lot,cid) VALUES(?,'44')",self.ids[-1])
-        self.assertRaises(Stop,self.batch)
-        self.assertTrue(all(p['published_on'] is None for p in self.api.products.values()))
+            for cid in ('44','45'):
+                tx.do("INSERT INTO scma_partner(cid,name,active) VALUES(?,?,1)",cid,'Private '+cid)
+            tx.do("INSERT INTO scma_partner_single(cid) VALUES('45')")
+            for lot,cid in zip(self.ids[1:],('44','45','44')):
+                tx.do("INSERT INTO scma_partner_lot(lot,cid) VALUES(?,?)",lot,cid)
+
+    def test_mixed_auction_receipt_is_shared_only_by_buyer_one_sapo_order_one_bank_payment(self):
+        import scm_partner_orders as orders
+        self.assigned()
+        o,rows=self.order(self.batch(),pending=True)
+        self.sweep()
+        for lot in self.ids:
+            receipt=self.call(dict(op='winReceipt',lot=lot))
+            self.assertEqual(receipt['orderNumber'],'501')
+            for other in ('44','45','333'):
+                self.assertRaises(Stop,self.call,dict(op='winReceipt',lot=lot),other)
+        self.assertNotIn('Private ',str(self.view()))
+        with self.db.tx() as tx:self.assertFalse(pay.paid_group_ok(tx,'501',o))
+        self.t+=13
+        o.update(financial_status='paid',paid_on=rows[0]['created_on'])
+        self.api.receipts['501']=rows
+        self.sweep()
+        self.assertSettled(self.ids)
+        self.assertEqual(len(self.api.orders),1)
+        self.assertEqual(len(self.api.receipts['501']),1)
+        self.assertEqual(orders.dispatch(self.engine),2)
+        for cid,positions in [('44',[1,3]),('45',[2])]:
+            task,=orders.inbox(self.engine,cid)['orders']
+            self.assertIsNone(task['recipient'])
+            self.assertEqual(task['id'],'501')
+            self.assertCountEqual([l['name'] for l in task['lines']],
+                                  [self.view()[self.ids[i]]['title'] for i in positions])
+        with self.db.tx() as tx:
+            self.assertTrue(pay.paid_group_ok(tx,'501',o))
+            self.assertCountEqual(tx.rows('SELECT cid,gross FROM scma_revenue'),[
+                dict(cid='44',gross=340000),dict(cid='45',gross=190000)])
+            for change in [dict(customer_id='333'),dict(total_price=1),dict(refunds=[1]),
+                           dict(line_items=o['line_items'][1:]),dict(total_discounts=1),
+                           dict(line_items=o['line_items']+[o['line_items'][0]])]:
+                self.assertFalse(pay.paid_group_ok(tx,'501',dict(o,**change)))
+            with self.assertRaises(Stop):
+                pay.collected(tx,self.ids[1],self.t)
+
+    def test_one_mixed_payment_separate_intake_and_payout_one_central_dispatch(self):
+        import scm_partner_finance as finance
+        import scm_partner_orders as orders
+        import scm_intake as intake
+        self.assigned()
+        owner=seller.OWNER
+        def handle(op,partner,**args):
+            action=intake if op in intake.OPS else finance
+            return action.handle(self.engine,owner,True,dict(op=op,id=partner,confirm=op,
+                                  checked=True,orderId='501',**args))
+        handle('setCommission','44',rate=500,version=0)
+        handle('setCommission','45',rate=1000,version=0)
+        o,_=self.order(self.batch())
+        self.sweep()
+        self.assertEqual(orders.dispatch(self.engine),2)
+        self.assertEqual({w['deliveryStatus'] for w in self.view().values()},{'preparing'})
+        self.assertNotIn('deliveryTracking',str(self.view()))
+        for cid in ('44','45'):
+            for state in ('accepted','packed','sent'):
+                orders.change(self.engine,cid,dict(id='501',state=state))
+        self.assertEqual(handle('intake','44')['counts'],{'receive':2})
+        first=handle('inspectIntake','44')
+        self.assertEqual(len(first['lines']),2)
+        firstPay=dict(commission=17000,amount=323000,rate=500,reference='ACT-44')
+        self.assertRaises(Stop,handle,'recordPayout','44',**firstPay)
+        with patch.dict(o,customer_id='333'):
+            self.assertRaises(Stop,handle,'receiveStock','44',binding=first['binding'])
+        handle('receiveStock','44',binding=first['binding'])
+        self.assertEqual({w['deliveryStatus'] for w in self.view().values()},{'preparing'})
+        dispatch=dict(tracking='SCM-2026-018',binding=first['binding'])
+        self.assertRaises(Stop,handle,'recordDispatch','44',**dispatch)
+        with patch.dict(o,customer_id='333'):
+            self.assertRaises(Stop,handle,'recordPayout','44',**firstPay)
+        handle('recordPayout','44',**firstPay)
+        second=handle('inspectIntake','45')
+        self.assertEqual(len(second['lines']),1)
+        handle('receiveStock','45',binding=second['binding'])
+        handle('recordPayout','45',commission=19000,amount=171000,rate=1000,reference='ACT-45')
+        self.assertEqual({w['deliveryStatus'] for w in self.view().values()},{'ready'})
+        self.assertEqual(handle('intake','44')['counts'],{'received':1,'send':1})
+        self.assertEqual(len(handle('inspectIntake','44')['allLines']),4)
+        handle('recordDispatch','44',**dispatch)
+        self.assertEqual(handle('intake','44')['rows'],[])
+        self.assertEqual({w['deliveryStatus'] for w in self.view().values()},{'sent'})
+        self.assertEqual({w['deliveryTracking'] for w in self.view().values()},{dispatch['tracking']})
+        for cid in (None,'44','45','333'):
+            self.assertNotIn(dispatch['tracking'],str(self.db.snapshot(cid)))
+        with self.db.tx() as tx:
+            self.assertEqual(tx.one('SELECT SUM(amount) AS total FROM scma_partner_payout')['total'],494000)
+            self.assertEqual(tx.one('SELECT COUNT(*) AS n FROM scma_outbound')['n'],1)
+            self.assertEqual(tx.one('SELECT SUM(commission) AS total FROM scma_revenue')['total'],36000)
+
+    def test_partner_only_batch_charges_one_shipping_fee_and_rejects_self_assignment(self):
+        self.assigned()
+        ids=self.ids[1:3]
+        o,_=self.order(self.batch(ids))
+        self.assertEqual(o['total_price'],380000)
+        self.sweep()
+        self.assertSettled(ids)
+        with self.db.tx() as tx:
+            self.assertTrue(pay.paid_group_ok(tx,'501',o))
+            tx.do("INSERT INTO scma_partner(cid,active) VALUES('222',1)")
+            tx.do("INSERT INTO scma_partner_lot(lot,cid) VALUES(?,'222')",self.ids[0])
+        self.assertRaises(Stop,self.batch,[self.ids[0],self.ids[3]])
+
+    def test_mixed_keep_stack_free_and_no_desk_partner_handover(self):
+        self.assigned()
+        o,_=self.order(self.batch(),stack=True)
+        self.sweep()
+        self.assertSettled(self.ids,method='stack')
+        self.assertEqual(o['total_price'],700000)
+        with self.db.tx() as tx:
+            self.assertTrue(pay.paid_group_ok(tx,'501',o))
+            for lot in self.ids[1:]:
+                self.assertRaises(Stop,pay.collected,tx,lot,self.t,pickup=True)
+        for lot in self.ids[1:]:
+            self.assertRaises(Stop,seller.Desk.write,self,'collected',id=lot,customer='222',orderId='501')
+        self.assertFalse(any(item['collectedAt'] for item in self.view().values()))
 
     def test_signed_winner_only_no_checkout_from_public_or_admin(self):
         from collections import OrderedDict

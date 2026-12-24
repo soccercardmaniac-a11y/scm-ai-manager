@@ -167,3 +167,15 @@ label.attest input{flex:none;width:19px;height:19px;accent-color:var(--blue);mar
 .capacity progress{width:86px;height:8px;accent-color:#157364;margin-left:8px;vertical-align:middle}
 .capacity b{color:#9b3619}
 .capacity p{margin:5px 0}
+.assignment-list,.assignment-review{max-height:45vh;overflow:auto;overscroll-behavior:contain}
+.assignment-list{border:1px solid var(--border);border-radius:12px}
+.assignment{padding:12px;border-bottom:1px solid var(--border);overflow-wrap:anywhere}
+.assignment:last-child{border-bottom:0}
+.assignment:has(:checked){background:var(--hover)}
+.assignment label{cursor:pointer}
+.assignment span{display:block;margin-left:32px}
+.assignment small{display:block;margin-top:3px;color:var(--muted);font-weight:400}
+.assignment input[type=checkbox]{float:left;accent-color:var(--blue);width:20px;height:20px;margin:0}
+.assignment input[type=text]{margin-top:8px}
+.assignment-review{padding-left:20px;overflow-wrap:anywhere}
+.assignment-review li{padding-block:4px}

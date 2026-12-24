@@ -72,6 +72,25 @@ def _members(tx,oid):
                    JOIN scma_sale s ON s.lot=p.lot WHERE g.oid=? ORDER BY s.deadline,g.lot""",oid)
 
 
+def _stack_line(tx,lot):
+    """A single partner custody row can contain several wins from one order.
+    Native SCM wins keep independent stack rows, including local sibling IDs.
+    """
+    row=tx.one("""SELECT w.oid,w.cid,a.cid AS seller FROM scma_winpay w
+               LEFT JOIN scma_partner_lot a ON a.lot=w.lot WHERE w.lot=?""",lot)
+    if not row or not row['oid']:return None,None
+    partner=row['seller']
+    ship=tx.one("""SELECT s.state,s.seller,s.tracking,s.carrier,l.shipment
+           FROM scma_partner_stack k
+           JOIN scma_ship_line l ON l.seller=k.seller AND l.origin=k.origin AND l.oid=k.oid
+           JOIN scma_shipment s ON s.id=l.shipment AND s.customer=k.customer
+           WHERE k.seller=? AND k.origin=? AND k.oid=? AND k.customer=?
+             AND l.active=1 AND s.seller IN ('scm',k.seller)""",
+           partner or 'scm','partner' if partner else 'winner',
+           provider_id(row['oid']) if partner else row['oid'],row['cid'])
+    return row,ship
+
+
 def admin(tx,lot):
     row=tx.one('SELECT state,fulfillment,oid,collected_at FROM scma_winpay WHERE lot=?',lot) or {}
     state=row.get('state')
@@ -79,11 +98,10 @@ def admin(tx,lot):
     result=dict(checkoutStatus=None if state=='hidden' else state, fulfillment=row.get('fulfillment'),
                 orderId=oid,collectedAt=row.get('collected_at'))
     if row.get('fulfillment')=='stack':
-        ship=tx.one('''SELECT s.state,s.seller,s.tracking,s.carrier FROM scma_partner_stack k
-            JOIN scma_ship_line l ON l.seller=k.seller AND l.origin=k.origin AND l.oid=k.oid
-            JOIN scma_shipment s ON s.id=l.shipment
-            WHERE k.lot=? AND l.active=1 AND k.customer=s.customer AND k.seller=s.seller''',lot)
-        if ship:result.update(stackShipment=ship)
+        _,ship=_stack_line(tx,lot)
+        if ship:
+            ship.pop('shipment')
+            result.update(stackShipment=ship)
     if oid:
         group=_members(tx,oid)
         if group:
@@ -97,6 +115,16 @@ def winner(tx,lot,cid):
     # cart copy. The durable, non-removable purchase is the sale, not that copy.
     result=admin(tx,lot)
     if 'stackShipment' in result:result['stackShipment'].pop('seller')
+    if result['checkoutStatus']=='paid' and result['orderId'] and result['fulfillment']=='ship':
+        from scm_intake import delivery_status
+        # A buyer sees only the progress of the whole order.
+        oid=result['orderId']
+        result['deliveryStatus']=delivery_status(tx,oid) or 'preparing'
+        if result['deliveryStatus']=='sent':
+            tracking=tx.one("""SELECT d.tracking FROM scma_outbound d JOIN scma_winpay w ON d.oid=w.oid
+                       JOIN scma_sale s ON w.lot=s.lot WHERE d.oid=? AND w.cid=? AND s.leader=w.cid
+                       AND w.state='paid' AND s.status='paid' AND w.fulfillment='ship'""",oid,cid)
+            if tracking:result['deliveryTracking']=tracking['tracking']
     row=tx.one("""SELECT p.sku,p.variant FROM scma_winpay p JOIN scma_sale s ON p.lot=s.lot
                   LEFT JOIN scma_win_display d ON d.lot=p.lot
                   WHERE p.lot=? AND s.leader=? AND p.cid=s.leader AND p.variant IS NOT NULL
@@ -106,11 +134,14 @@ def winner(tx,lot,cid):
     return result
 
 
-def collected(tx,lot,t,*,shipment=None):
-    locked=tx.one('''SELECT l.shipment FROM scma_ship_line l JOIN scma_partner_stack k
-        ON k.seller=l.seller AND k.oid=l.oid AND k.origin=l.origin
-        WHERE k.lot=? AND l.active=1''',lot)
-    require((locked and locked['shipment'])==shipment,'changed')
+def collected(tx,lot,t,*,shipment=None,pickup=False):
+    row,locked=_stack_line(tx,lot)
+    require(row and (locked and locked['shipment'])==shipment,'changed')
+    if row['seller']:
+        from scm_intake import received
+        # Partner custody is released as a unit by central shipment/pickup,
+        # never by a manual per-lot shortcut on the auction desk.
+        require((shipment or pickup) and received(tx,row['seller'],provider_id(row['oid'])),'changed')
     require(tx.do("""UPDATE scma_winpay SET collected_at=?
         WHERE lot=? AND state='paid' AND fulfillment='stack' AND collected_at IS NULL
         AND paid_at<=? AND EXISTS(SELECT 1 FROM scma_sale WHERE lot=? AND status='paid')""",
@@ -362,7 +393,7 @@ def _selection(lots):
 def _eligible(tx,cid,lot,t):
     sale=tx.one("""SELECT * FROM scma_sale WHERE lot=? AND leader=? AND status='won'
                     AND price>0 AND deadline>? AND NOT EXISTS
-                    (SELECT 1 FROM scma_partner_lot WHERE lot=?)""",lot,cid,t,lot)
+                    (SELECT 1 FROM scma_partner_lot a WHERE a.lot=? AND a.cid=scma_sale.leader)""",lot,cid,t,lot)
     require(sale,'closed')
     scm_nonpayment.check_source(tx,lot)
     q=_row(tx,lot)
@@ -434,7 +465,7 @@ def _bind_lines(tx,q,oid,o):
         member=_row(tx,lot)
         require(member and member['cid']==q['cid']==member['leader'] and not member['oid']
                 and member['state'] in ('ready','hidden','review') and member['status'] in ('won','expired')
-                and not tx.one('SELECT 1 FROM scma_partner_lot WHERE lot=?',lot),'review')
+                and not tx.one('SELECT 1 FROM scma_partner_lot WHERE lot=? AND cid=?',lot,q['cid']),'review')
         scm_nonpayment.check_source(tx,lot)
         members.append(member)
     members.sort(key=lambda m:(m['deadline'],m['lot']))
@@ -472,6 +503,42 @@ def _amount(q,o):
     fee=0 if stack or subtotal>=500000 else 20000
     require(vnd(method.get('price'))==fee and vnd(o.get('total_price'))==subtotal+fee,'review')
     return subtotal+fee,'stack' if stack else 'ship'
+
+
+def paid_group_ok(tx,oid,order):
+    """Recheck all auction lines before intake/payout, not just one seller's.
+
+    Require a fresh buyer ID matching the account pinned by the QR payment.
+    Only SCM's authenticated provider reads may be used for this check.
+    Orders without auctions continue through the separate retail checks.
+    """
+    try:
+        require(canonical_id(oid)==oid and canonical_id(order.get('id'))==oid,'review')
+        master=tx.one("SELECT lot FROM scma_winpay WHERE oid=?",oid)
+        if not master:
+            return not any(str(line.get('sku') or '').upper().startswith(('SCM-WIN-','SCMA-WIN-')) or
+                     tx.one("SELECT 1 FROM scma_winpay WHERE variant=?",canonical_id(line.get('variant_id')))
+                     for line in order['line_items'])
+        q=_row(tx,master['lot'])
+        members=q.get('members') or [q]
+        require(q['status']==q['state']=='paid' and order.get('financial_status')=='paid'
+                and not order.get('cancelled_on') and not order.get('refunds'),'review')
+        customer=order.get('customer')
+        ids=[value for value in (order.get('customer_id'),customer.get('id') if isinstance(customer,dict) else None)
+             if value is not None]
+        require(ids and all(canonical_id(value)==q['cid'] for value in ids),'review')
+        require(all(m['cid']==q['cid']==m['leader'] and m['status']==m['state']=='paid'
+                    and provider_id(m['oid'])==oid and m.get('master',q['lot'])==q['lot']
+                    for m in members),'review')
+        expected={m['variant'] for m in members}
+        for line in order['line_items']:
+            variant=canonical_id(line.get('variant_id'))
+            require(variant in expected or not tx.one(
+                'SELECT 1 FROM scma_winpay WHERE variant=?',variant),'review')
+        _,method=_amount(q,order)
+        return method==q['fulfillment']
+    except (Stop,TypeError,KeyError,ValueError,AttributeError):
+        return False
 
 
 def evidence(q,oid,o,rows,t):

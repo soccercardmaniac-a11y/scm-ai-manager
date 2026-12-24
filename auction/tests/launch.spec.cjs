@@ -24,7 +24,7 @@ async function detail(t,props={},live=true,items=null){
   if(u.host==='shop.test'&&u.pathname==='/desk.js')return r.fulfill({contentType:'application/javascript',body:desk});
   if(u.pathname!=='/scm/auction/desk'){errors.push(u.pathname);return r.abort()}
   const d=req.postDataJSON(),ok=json=>r.fulfill({headers,json});
-  if(d.op==='overview')return ok({live,housekeeping:item.housekeeping,phoneMode:item.phoneMode,phones:item.phones,saleMode:true,minimum:1,maximum:1e10,items:items||[item],review:[],withdrawals:[],now});
+  if(d.op==='overview')return ok({live,assignablePartners:props.assignablePartners||[],housekeeping:item.housekeeping,phoneMode:item.phoneMode,phones:item.phones,saleMode:true,minimum:1,maximum:1e10,items:items||[item],review:[],withdrawals:[],now});
   if(d.op==='detail')return ok({item,history:[],bids:[],holds:[],orders:[],now});
   if(d.op==='photo')return ok({image:'/9j/2Q=='});
   writes.push(d);
@@ -36,6 +36,11 @@ async function detail(t,props={},live=true,items=null){
   if(d.op==='relist'){
    Object.assign(item,{id:'SCM-A11111111111',relistedFrom:id,status:'draft',phase:'draft',start:null,stop:null,rev:1,sale:false,leader:null,canRelist:false,unpaidConfirmedAt:null,participants:0,bids:0});
    return ok({id:item.id,saved:true})
+  }
+  if(d.op==='assignPartner')for(const row of d.items){
+   const draft=(items||[item]).find(x=>x.id===row.id);
+   draft.partnerName=props.assignablePartners.find(x=>x.id===d.partnerId).name;
+   Object.assign(draft,{partnerId:d.partnerId,stockCode:row.stockCode,rev:row.rev+1})
   }
   if(d.op==='save')Object.assign(item,{categoryMode:d.category,category:d.category,stop:d.stop,specs:d.specs});
   if(d.op==='finishSale'){
@@ -298,4 +303,54 @@ test('owner can match the Sapo order number and guide payment without seeing its
  assert.match(summary,/Mở lại đơn thanh toán/);
  assert.doesNotMatch(summary,/\/checkout\/thankyou/);
  assert.equal(writes.length,0)
+});
+
+const assignablePartners=[{id:'25',name:'Kho thẻ',kind:'single'},{id:'20',name:'Kho <A>',kind:'supplies'}];
+test('owner assigns supplies in bulk only after confirming the exact account and items',async t=>{
+ const saved=(k,props={})=>({id:'SCM-'+k,title:'Phụ kiện '+k,status:'draft',phase:'draft',
+  category:'supplies',opening:0,stop:now+7200,rev:4,bids:0,photos:[],...props});
+ const items=[saved('A'),saved('B'),saved('X',{phase:'listed',status:'open'}),saved('Y',{category:'single'}),
+  saved('Z',{partnerName:'Đã gán'}),saved('M',{relistedFrom:'old'})];
+ const {page,button,writes}=await detail(t,{assignablePartners},true,items);
+ await button('Gán đối tác').click();
+ await page.locator('#seller').selectOption('20');
+ await button('Chọn tất cả').click();
+ assert.equal(await page.getByRole('checkbox',{checked:true}).count(),2);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true);
+ await button('Xem lại danh sách').click();
+ const dialog=page.getByRole('dialog');
+ const text=await dialog.innerText();
+ assert.match(text,/Kho <A> \(#20\)/);assert.match(text,/SCM-A/);assert.match(text,/SCM-B/);
+ await button('Quay lại').click();
+ assert.equal(writes.length,0);
+ await button('Xem lại danh sách').click();
+ await button('Xác nhận gán').click();
+ await page.getByText('Đã gán 2 phiên',{exact:false}).waitFor();
+ assert.equal(writes.length,1);
+ assert.equal(writes[0].op,'assignPartner');assert.equal(writes[0].confirm,'assignPartner');
+ assert.equal(writes[0].partnerId,'20');assert.ok(writes[0].key);
+ assert.deepEqual(writes[0].items,[{id:'SCM-A',rev:4},{id:'SCM-B',rev:4}]);
+ assert.match(await page.locator('#results').innerText(),/Kho <A>/)
+});
+test('owner assigns one single from its draft with a private stock code',async t=>{
+ const {page,button,writes}=await detail(t,{category:'single',categoryMode:'single',assignablePartners});
+ await button('Gán đối tác').click();
+ assert.equal(await page.locator('#seller').inputValue(),'25');
+ await button('Xem lại danh sách').click();
+ assert.equal(await page.getByRole('dialog').count(),0);
+ await page.getByPlaceholder('Mã thẻ trong kho').fill('M-100');
+ await button('Xem lại danh sách').click();
+ await button('Xác nhận gán').click();
+ await page.getByText(/Chủ hàng · Kho thẻ/).waitFor();
+ assert.equal(writes.length,1);
+ assert.deepEqual(writes[0].items,[{id,rev:5,stockCode:'M-100'}]);
+ assert.equal(writes[0].partnerId,'25');
+ assert.equal(await button('Gán đối tác').count(),0)
+});
+test('manager uses central pickup for partner items instead of closing only one line',async t=>{
+ const {page,button}=await detail(t,{...running,status:'paid',paid:true,fulfillment:'stack',partnerName:'Kho thẻ',
+   partnerId:'25',orderId:'987',paymentHours:12,checkoutStatus:'paid'});
+ assert.equal(await button('Xác nhận đã giao').count(),0);
+ await page.locator('a[href="/dau-gia?doi-tac=1&stack=scm"]').waitFor();
+ assert.equal(await button('Gán đối tác').count(),0)
 });

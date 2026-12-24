@@ -573,14 +573,20 @@ test('only the correct partner sees the singles warehouse shortcut and their own
  const customer=await shop(t,{lots:[{...mine,ownListing:false}],path:'/dau-gia?page=10024'});
  await customer.page.getByRole('button',{name:'Đấu giá',exact:true}).waitFor();
  assert.equal(await customer.page.locator('#sl-manager').isVisible(),false);
- assert.doesNotMatch(await customer.page.locator('#sl-lots').innerText(),/Phiên của bạn|Kho Supplies/)
+ assert.doesNotMatch(await customer.page.locator('#sl-lots').innerText(),/Phiên của bạn|Kho Supplies|nhiều kho|giao riêng/)
 });
-test('auction displays only public rating figures and preserves the personal return URL for guests',async t=>{
+test('buyer does not see seller hints or ratings and guests retain their return URL',async t=>{
  const {page}=await shop(t,{logged:false,lots:[{...lot,partnerSingle:true,sellerRating:{score:4.25,count:4}}]});
- await page.getByText('★ 4.25/5 · 4 đánh giá người bán',{exact:true}).waitFor();
+ assert.doesNotMatch(await page.locator('#sl-lots').innerText(),/4\.25|đánh giá người bán|kho đối tác|nhiều kho/);
+ await page.goto('https://shop.test/dau-gia?doi-tac=1&uy-tin=old-link');
+ await page.getByText('SCM hỗ trợ mọi đơn hàng trên website.').waitFor();
+ assert.doesNotMatch(await page.locator('#scm-live').innerText(),/đánh giá người bán|đối tác|kho/i);
  await page.goto('https://shop.test/dau-gia?doi-tac=1&kho=1');
  const dest=await page.getByRole('link',{name:'Đăng nhập SCM',exact:true}).getAttribute('href');
- assert.equal(new URL(dest,'https://shop.test').searchParams.get('returnUrl'),'/dau-gia?doi-tac=1&kho=1')
+ assert.equal(new URL(dest,'https://shop.test').searchParams.get('returnUrl'),'/dau-gia?kho=1')
+ await page.goto('https://shop.test/dau-gia?kho=1');
+ await page.getByText('Đăng nhập để xem Keep Stack của bạn.').waitFor();
+ assert.doesNotMatch(await page.locator('#scm-live').innerText(),/đối tác/i)
 });
 
 test('graded boxes show their actual card count without inferring packs',async t=>{
@@ -607,8 +613,8 @@ test('the bid call to action stays visible to visitors and owner previews on bot
 
 test('the guide and confirmation explain automatic private cart, deadline and free combined storage',async t=>{
  for(const [path,bid,review,title,auto,locked,fee,stack] of [
-  ['/dau-gia','Đấu giá','Xem lại giá','Thanh toán trong 12 giờ từ lúc chốt',/SCM tự thêm món bạn thắng vào Giỏ thắng đấu giá/,/không thể xóa/,/phí ship cho từng thẻ/,/cùng kho/],
-  ['/dau-gia?lang=en','Place bid','Review bid','Pay within 12 hours of closing',/automatically adds your win to your Auction cart/,/can’t (remove|be removed)/,/individual shipping fees/,/same warehouse/]
+  ['/dau-gia','Đấu giá','Xem lại giá','Thanh toán trong 12 giờ từ lúc chốt',/SCM tự thêm món bạn thắng vào Giỏ thắng đấu giá/,/không thể xóa/,/phí ship cho từng thẻ/,/một mã QR.*SCM sẽ gửi khi đủ hàng/s],
+  ['/dau-gia?lang=en','Place bid','Review bid','Pay within 12 hours of closing',/automatically adds your win to your Auction cart/,/can’t (remove|be removed)/,/individual shipping fees/,/one QR payment.*once all items are ready/s]
  ]){
   const {page,click,calls}=await shop(t,{path,width:320});
   const help=page.locator('.sl-rules');
@@ -990,4 +996,18 @@ test('rebid can be repeated with a new maximum and never sends a below-minimum a
   assert.deepEqual(bids.at(-1).items,[{lot:'box',version:3+round}]);
   assert.equal(new Set(bids.map(r=>r.key)).size,bids.length)
  }
+});
+
+test('pending combined orders use the first deadline even on a later win',async t=>{
+ const win={...lot,winner:true,status:'won',paymentHours:12,deadline:now+41800,end:now-1400,due:20000,
+    checkoutStatus:'pending',checkoutGroupDeadline:now+3700,checkoutGroup:'group',checkoutGroupSize:3};
+ const {page,click}=await shop(t,{lots:[win]});
+ assert.match(await page.locator('#sl-alerts time').innerText(),/^01:01:/);
+ await click('Đã thắng');
+ assert.match(await page.locator('.sl-lot time').innerText(),/^01:01:/);
+ assert.match(await page.locator('.sl-lot').innerText(),/Hạn đơn gộp/);
+ await page.locator('#sl-lang').selectOption('en');
+ await page.waitForURL('https://shop.test/dau-gia?lang=en');
+ await page.locator('#sl-filters [data-filter=wins]').click();
+ await page.locator('.sl-lot').getByText(/Combined payment due by/).waitFor()
 });

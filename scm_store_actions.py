@@ -66,7 +66,8 @@ OLD_CONTACT=OLD_PHONE.replace('Xác thực số điện thoại đấu giá','Em
 
 PREVIOUS_STACK="""{% if customer %}<li class="scm-phone-row"><a href="/dau-gia?doi-tac=1&amp;kho=1">Keep Stack &amp; Đánh giá</a></li>{% endif %}
                     """
-STACK=PREVIOUS_STACK.replace('Keep Stack &amp; Đánh giá','Ship hàng Keep Stack &amp; Đánh giá')
+LEGACY_STACK=PREVIOUS_STACK.replace('Keep Stack &amp; Đánh giá','Ship hàng Keep Stack &amp; Đánh giá')
+STACK=PREVIOUS_STACK.replace('Keep Stack &amp; Đánh giá','Ship hàng Keep Stack').replace('doi-tac=1&amp;kho=1','kho=1')
 PHONE=OLD_CONTACT+STACK
 
 # Only the account that passes SCM's signed manager check gets a menu item.
@@ -128,13 +129,14 @@ def cart_block():
     css,js=((root/name).read_text(encoding='utf-8') for name in ('wins.css','wins.js'))
     require(not any(s in css+js for s in ('{{','{%','</script','</style','localStorage','sessionStorage','document.cookie')),'unsafe')
     return ('{% for l in cart.items %}{% assign sp = l.sku | default: l.variant.sku | slice: 0,7 %}{% if sp == "SCM-SP-" or sp == "SCM-SI-" %}'
-            '<p role="note" style="padding:12px;background:#eef6ff;color:#14365a"><b>Giao hàng theo kho</b> · Nếu giỏ có hàng từ nhiều kho, mỗi kho sẽ gửi riêng. Bạn chỉ thanh toán một lần. Phí giao hàng tính theo đơn. Keep Stack miễn phí.</p>'
+            '<p role="note" style="padding:12px;background:#eef6ff;color:#14365a"><b>Giao hàng từ SCM</b> · SCM gom đủ hàng rồi gửi chung. Bạn có thể chọn Keep Stack miễn phí và yêu cầu giao sau.</p>'
             '{% break %}{% endif %}{% endfor %}'
             '{% if customer %}<section id="scm-wins" data-account="{{ customer.id }}"><h2>Giỏ thắng đấu giá</h2><div id="sw-list" aria-live="polite">Đang kiểm tra phiên thắng…</div>'
             +'<style>'+css+'</style><script>'+js+'</script></section>{% endif %}\n')
 
 
-OLD_CART_BLOCKS=((35383,'2820acf416310ae3bca3d2f12251e276cdff4ce37e29cdea0d15f3d669355040'),
+OLD_CART_BLOCKS=((36020,'263a913a854ee74d13872a7185688cc58176f361fc5f4bb4d57913e609be8a76'),
+                 (35383,'2820acf416310ae3bca3d2f12251e276cdff4ce37e29cdea0d15f3d669355040'),
                  (29206,'019f2c9d2920f9774b296c793bc829d4912b447fabc806bbb7861a3d36fdf1c2'),
                  (26590,'256e8f7535ac35ec3ae953972ec3fbc9b7c5797735aab677cc47e96cdb0fa3d0'),
                  (17310,'3348d6c259acd9cc205c59db1fd649be3dc5eaef13fc8cb60df9569102579be6'),
@@ -157,6 +159,7 @@ def original(key,text):
         current=text.replace('\r\n','\n').rstrip('\r\n')
         if current.endswith(PARTNER_CONTROL):
             current=current[:-len(PARTNER_CONTROL)]
+            current=current.replace(OLD_CONTACT+LEGACY_STACK+WINS,PHONE+WINS,1)
             current=current.replace(OLD_CONTACT+PREVIOUS_STACK+WINS,PHONE+WINS,1)
             require(current.endswith(ACCOUNT_STYLE+WINS_STYLE) and current.count(PHONE+WINS+LOGOUT+'</ul>')==1,'conflict')
         for row,style in ((PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(OLD_CONTACT+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(OLD_PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(TOPUP+LOGOUT,ACCOUNT_STYLE+TOPUP_STYLE),(LOGOUT,ACCOUNT_STYLE)):

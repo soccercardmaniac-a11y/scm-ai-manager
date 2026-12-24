@@ -4,6 +4,7 @@ import json
 import re
 
 import httpx
+import scm_intake
 
 from scm_bank import GATEWAY, match, norm
 from scm_evidence import canonical_id, instant, vnd
@@ -16,11 +17,9 @@ CREATE TABLE IF NOT EXISTS scma_partner_dispatch(
   waiting INTEGER NOT NULL, checked INTEGER NOT NULL, changed INTEGER NOT NULL,
   number TEXT NOT NULL, mixed INTEGER NOT NULL, delivery TEXT NOT NULL,
   PRIMARY KEY(cid,oid));
-CREATE INDEX IF NOT EXISTS scma_partner_waiting ON scma_partner_dispatch(cid,waiting,checked)
-"""
-# Do not request customer, address, email, notes, payment credentials or receipts
-# when scanning the store. Only the assigned partner after accepting a delivery
-# can need the address, and only after re-reading the live Sapo order.
+CREATE INDEX IF NOT EXISTS scma_partner_waiting ON scma_partner_dispatch(cid,waiting,checked);
+""" + scm_intake.SCHEMA
+# No address is requested or returned to a partner. Buyer IDs are used internally for custody only.
 FIELDS = ('id,name,order_number,created_on,source_name,test,currency,cancelled_on,closed_on,'
           'financial_status,paid_on,refunds,fulfillment_status,shipping_lines,line_items,total_price,total_discounts')
 BATCH = 100
@@ -45,6 +44,8 @@ def _owned(tx, cid, *, owner=False):
                        JOIN scma_sale s ON s.lot=a.lot JOIN scma_winpay w ON w.lot=a.lot
                        WHERE a.cid=? AND w.cid=s.leader""",cid):
         if canonical_id(row['variant']) and canonical_id(row['pid']):
+            from scm_winpay import provider_id
+            row['oid']=provider_id(row['oid'])
             items[row['variant']] = row
     return items
 
@@ -63,16 +64,6 @@ def _delivery(order):
 
 def _text(value):
     return ' '.join(value.split())[:300] if type(value) is str else ''
-
-
-def _recipient(order):
-    a=order.get('shipping_address')
-    if not isinstance(a,dict):return None
-    name=_text(a.get('name')) or ' '.join(_text(a.get(k)) for k in ('last_name','first_name')).strip()
-    phone=_text(a.get('phone'))
-    parts=[_text(a.get(k)) for k in ('address1','address2','ward','district','city','province')]
-    address=', '.join(dict.fromkeys(x for x in parts if x))
-    if name and phone and parts[0]:return dict(name=name,phone=phone,address=address)
 
 
 def _project(order, items, now):
@@ -96,7 +87,7 @@ def _project(order, items, now):
         variant=canonical_id(line.get('variant_id'))
         item=items.get(variant)
         # Sapo can list a physical order before the winpay worker links its ID.
-        # Do not fingerprint just the retail subset or release a delivery contact
+        # Do not fingerprint just the retail subset or finalize partner custody
         # while this partner's own winning line is unresolved.
         if item and 'oid' in item and (item['oid']!=oid or item['state'] not in ('pending','paid')):
             return
@@ -188,8 +179,8 @@ def _qr_time(api,c,oid,order):
         return r.get('created_on')  # _project checks order creation and the current clock.
 
 
-def _single(api,c,oid,address=False,*,verify_payment=True,buyer_id=False):
-    fields=FIELDS+(',shipping_address' if address else '')
+def _single(api,c,oid,*,verify_payment=True,buyer_id=False):
+    fields=FIELDS
     path='orders/'+oid+'.json'
     try:
         obj=api.read(c,path,fields=fields+(',customer_id,customer' if buyer_id else ''))['order']
@@ -197,8 +188,7 @@ def _single(api,c,oid,address=False,*,verify_payment=True,buyer_id=False):
         if exc.response.status_code not in (400,422):raise
         obj=None
     if (obj is None or not REQUIRED.issubset(obj) or (verify_payment and _needs_time(obj))
-            or (buyer_id and not obj.get('customer') and not obj.get('customer_id'))
-            or (address and 'shipping_address' not in obj)):
+            or (buyer_id and not obj.get('customer') and not obj.get('customer_id'))):
         obj=api.read(c,path)['order']
     require(type(obj) is dict and canonical_id(obj.get('id'))==oid,'orders_unavailable',503)
     result={k:obj[k] for k in fields.split(',') if k in obj}
@@ -213,7 +203,7 @@ def _scan(api,c,page,earliest):
     orders={}
     more=False
     for k in range((page-1)*PAGES+1,page*PAGES+1):
-        rows=api._find_orders(c,BATCH,k,FIELDS)
+        rows=api._find_orders(c,BATCH,k,FIELDS+',customer_id')
         if rows and any(not REQUIRED.issubset(r) for r in rows):
             # Some Sapo Web versions accept projections but omit nested fields.
             try:
@@ -221,13 +211,13 @@ def _scan(api,c,page,earliest):
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code not in (400,422):raise
                 rows=api.read(c,'orders.json',limit=BATCH,page=k)['orders']
-            rows=[{f:r[f] for f in FIELDS.split(',') if f in r} for r in rows]
+            rows=[{f:r[f] for f in (FIELDS+',customer_id').split(',') if f in r} for r in rows]
         require(type(rows) is list and len(rows)<=BATCH and all(type(r) is dict for r in rows),
                 'orders_unavailable',503)
         for order in rows:
             oid=canonical_id(order.get('id'))
             if oid and instant(order.get('created_on'))>=earliest:
-                orders.setdefault(oid,{k:order[k] for k in FIELDS.split(',') if k in order})
+                orders.setdefault(oid,{k:order[k] for k in (FIELDS+',customer_id').split(',') if k in order})
         more=len(rows)==BATCH and not all(0<instant(r.get('created_on'))<earliest for r in rows)
         if not more:break
     return orders,more
@@ -339,9 +329,6 @@ def inbox(engine,cid,page=1,*,recipients=True):
         if not items:return dict(orders=[],newCount=0,page=page,more=False)
         unfinished=tx.rows("""SELECT oid FROM scma_partner_dispatch
                               WHERE cid=? AND waiting=1 ORDER BY checked LIMIT ?""",cid,FOLLOW_UP)
-        accepted={r['oid'] for r in tx.rows("""SELECT oid FROM scma_partner_dispatch
-                             WHERE cid=? AND state IN ('accepted','packed') AND waiting=1""",cid)} if recipients else set()
-    addresses=set()
     try:
         with api.client() as c:
             orders,more=_scan(api,c,page,min(p['created'] for p in items.values()))
@@ -353,13 +340,6 @@ def inbox(engine,cid,page=1,*,recipients=True):
             for oid,order in orders.items():
                 if _needs_time(order) and '_receipt_at' not in order and _project(order,items,db.now()):
                     orders[oid]=order=_single(api,c,oid)
-                if oid not in accepted:continue
-                result=_project(order,items,db.now())
-                if not result:continue
-                row,_,active=result
-                if active and row['payment']=='paid' and row['delivery']=='ship':
-                    orders[oid]=_single(api,c,oid,True)
-                    addresses.add(oid)
     except Exception:
         raise Stop('orders_unavailable',503) from None
     # Never hold a write transaction over HTTP. Re-check account and item bindings
@@ -372,9 +352,7 @@ def inbox(engine,cid,page=1,*,recipients=True):
             result=_project(order,items,now)
             if not result:continue
             row=_record(tx,cid,result,now,order)
-            if (recipients and oid in addresses and row['actionable'] and row['state'] in ('accepted','packed')
-                    and row['delivery']=='ship'):
-                row['recipient']=_recipient(order)
+            row['received']=scm_intake.received(tx,cid,oid)
             visible.append(row)
         count=tx.one("SELECT COUNT(*) n FROM scma_partner_dispatch WHERE cid=? AND state='new' AND waiting=1",cid)['n']
     visible.sort(key=lambda o:(o['created'],int(o['id'])),reverse=True)
@@ -417,7 +395,8 @@ def change(engine,cid,data):
 
 def owner_summary(tx):
     """Owner-only index of partner assignments. No customer or receipt fields."""
-    rows=tx.rows("""SELECT number,oid AS id,state,changed AS at,cid,mixed,delivery
+    rows=tx.rows("""SELECT number,oid AS id,state,changed AS at,cid,mixed,delivery,
+                     (SELECT i.at FROM scma_intake i WHERE i.cid=scma_partner_dispatch.cid AND i.oid=scma_partner_dispatch.oid) AS arrived
                     FROM scma_partner_dispatch ORDER BY changed DESC,oid DESC,cid LIMIT 50""")
     for row in rows:row['mixed']=bool(row['mixed'])
     return rows

@@ -43,6 +43,10 @@ async function setup(t,role,settings={}){
   calls.push(d);
   switch(d.op){
    case 'view':return ok(view);
+   case 'catalogFor':return ok({id:d.id,name:'Kho A',categories:['accessories'],kind:'supplies'});
+   case 'intake':return ok(view.intake);
+   case 'inspectIntake':return ok(view.inspect);
+   case 'receiveStock': case 'recordDispatch':return ok({saved:true});
    case 'finance':return ok(view.finance);
    case 'myStack':case 'stack':return ok(view.stack);
    case 'startShip':case 'payShip':return ok(settings.shop.ticket);
@@ -147,7 +151,7 @@ test('mixed order, pagination, escaped fields and local receipt',async t=>{
  await show('Đơn #101');await size();
  assert.equal(await page.locator('table script').count(),0);
  await click('Xem đơn cũ hơn');await show('Trang 2');await click('Đơn mới hơn');
- await click('Nhận đơn');await click('Xác nhận');await show('Address');await show('Đã nhận')
+ await click('Nhận đơn');await click('Xác nhận');await show('Đã nhận');assert.equal(await page.getByText('Address').count(),0);assert.equal(await page.getByText('0123').count(),0)
 });
 test('retail variants, actual compressed photo, idempotent retry and confirmation',async t=>{
  const {page,click,show,photo,calls,size}=await setup(t,'partner');
@@ -178,7 +182,7 @@ test('supplies auction requires live opening confirmation and preserves VN time'
 });
 test('stale session fully clears assigned rows and prior recipient fields',async t=>{
  const {page,view,show,click}=await setup(t,'partner');
- await show('Đơn #101');await click('Nhận đơn');await click('Xác nhận');await show('Address');
+ await show('Đơn #101');await click('Nhận đơn');await click('Xác nhận');await show('Đã nhận');assert.equal(await page.getByText('Address').count(),0);
  view.error='session';await click('Làm mới');await show('Kiểm tra lại quyền');
  assert.equal(await page.getByText('Address').count(),0);assert.equal(await page.getByText('Đơn #101').count(),0)
 });
@@ -187,7 +191,7 @@ test('keep stack has no address, no shipping control, and unpaid orders cannot p
  order.delivery='stack';order.payment='pending';order.actionable=false;
  await click('Làm mới');await show('Chờ thanh toán');assert.equal(await page.getByText('Nhận đơn',{exact:true}).count(),0);
  order.payment='paid';order.actionable=true;order.state='packed';order.recipient={name:'Test',address:'Wrong address'};
- await click('Làm mới');await show('Đã đưa vào Keep Stack');
+ await click('Làm mới');await show('Đã chuyển về SCM');
  assert.equal(await page.getByText('Wrong address').count(),0);assert.equal(await page.getByText('Đã gửi hàng').count(),0)
 });
 function statement(){
@@ -209,29 +213,28 @@ test('only owner sets a seller rate with two decimals, then records an external 
  const pay=calls.find(x=>x.op==='recordPayout');assert.equal(pay.amount,95500);assert.equal(pay.rate,450);assert.equal(pay.id,'15');assert.equal(pay.orderId,'101');await size();
  await click('Quay lại quản lý');await show('Tài khoản liên kết')
 });
-test('partner can inspect own statement and hand over only a requested stack',async t=>{
+test('partner sees their statement but cannot release customer stacks',async t=>{
  const {page,calls,click,show,size}=await setup(t,'partner',{name:'Kho A',finance:statement(),stack:held('requested')});
  await click('Doanh thu');await show('Đối soát từng đơn');await size();
  assert.equal(await page.locator('[name=rate],[name=reference]').count(),0);
  assert.equal(calls.find(x=>x.op==='finance').id,undefined);
- await click('Quay lại quản lý');await click('Keep Stack');await page.locator('[name=customer]').fill('12');await click('Lọc theo khách');
- await click('Xác nhận đã giao');await click('Xác nhận');await show('Đã nhận hàng');
- assert.equal(calls.filter(x=>x.op==='stack').at(-1).customer,'12');await size()
+ await click('Quay lại quản lý');await show('Đơn #101');
+ assert.equal(await page.locator('[data-action=stack]').count(),0);
+ assert.equal(calls.filter(x=>x.op==='stack').length,0);await size()
 });
-test('customer account opens personal stacks directly and can request pickup and submit one rating',async t=>{
+test('customer account opens personal stacks directly and can request pickup without seller details',async t=>{
  const {page,calls,click,show,size}=await setup(t,'buyer',{stack:held()});
- await show('Keep Stack & Đánh giá');await size();assert.equal(calls[0].op,'myStack');
+ await show('Keep Stack của tôi');await size();assert.equal(calls[0].op,'myStack');
  assert.equal(await page.locator('s').count(),0);
  await click('Yêu cầu nhận hàng');await click('Xác nhận');await show('Chờ bàn giao');
- await page.locator('select[name=stars]').selectOption('4');await click('Gửi đánh giá');await click('Xác nhận');await show('Bạn đã đánh giá 4/5');
- assert.equal(calls.find(x=>x.op==='rateSeller').stars,4);assert.equal(await page.locator('select').count(),0);
+ assert.equal(await page.locator('[name=stars]').count(),0);
+ assert.equal(await page.getByText(/Kho A|Kho B/).count(),0);
  assert.ok(!calls.some(x=>['finance','view','orders','stack'].includes(x.op)));await size()
 });
-test('retail seller trust is public and separate from the private warehouse',async t=>{
+test('retired rating URLs never expose a seller',async t=>{
  const {calls,page,show,size}=await setup(t,'public');
- await show('★ 4,75/5 · 4 đánh giá');await size();
- assert.equal(await page.getByRole('button').count(),0);assert.deepEqual(calls,[]);
- assert.ok((await page.getByRole('link',{name:'Xem sản phẩm ↗'}).getAttribute('href')).includes('scm-single-'))
+ await show('SCM Hobby Store');await size();assert.equal(await page.getByText(/4,75|đánh giá/).count(),0);
+ assert.deepEqual(calls,[])
 });
 test('owner sees warehouse counts and storage separately from partners',async t=>{
  const {show,page,size}=await setup(t,'owner',{capacity:{live:3,visible:8,upcoming:2,offers:7,bidders:4,totalMiB:1024,freeMiB:901,dbKiB:790}});
@@ -255,13 +258,13 @@ async function enterRecipient(f){
  await f.page.getByLabel('Địa chỉ giao hàng').fill('Test street, Ward 1, Hà Nội');
  await f.click('Xem lại yêu cầu')
 }
-test('buyer groups kept purchases from one warehouse under one fixed fee on mobile',async t=>{
+test('buyer groups kept purchases from different sources under one fixed fee on mobile',async t=>{
  const shop=shopForShip(),f=await setup(t,'buyer',{shop,stack:shipHeld()});
  await f.show('Ship hàng Keep Stack');await f.size();
  await f.click('Ship hàng Keep Stack');
- assert.equal(await f.page.getByRole('checkbox').count(),2);
- await f.page.getByLabel('Kho gửi').selectOption('wh2');
- assert.equal(await f.page.getByRole('checkbox').count(),1);
+ assert.equal(await f.page.getByRole('checkbox').count(),3);
+ assert.equal(await f.page.getByLabel('Kho gửi').count(),0);
+ assert.equal(await f.page.getByText(/Kho A|Kho B/).count(),0);
  await f.page.getByRole('checkbox',{name:/Box 2/}).waitFor();
  await f.click('Về Keep Stack');
  await enterRecipient(f);
@@ -269,7 +272,7 @@ test('buyer groups kept purchases from one warehouse under one fixed fee on mobi
  await f.click('Quay lại');await f.size();await f.click('Xem lại yêu cầu');await f.click('Thanh toán 20.000₫');
  await f.show('Checkout opened');
  assert.deepEqual(f.calls.filter(c=>c.op==='startShip'),[{op:'startShip',proof:{proof:true},confirm:'startShip',
-  ids:['a'.repeat(32),'b'.repeat(32)],name:'Nguyen',phone:'0900000222',address:'Test street, Ward 1, Hà Nội'}]);
+  ids:['a'.repeat(32),'b'.repeat(32),'c'.repeat(32)],name:'Nguyen',phone:'0900000222',address:'Test street, Ward 1, Hà Nội'}]);
  assert.deepEqual(shop.adds,[{variantId:'123456',quantity:'1'}]);assert.equal(shop.opened,'https://shop.test/checkout')
 });
 test('buyer keeps existing cart and does not start payment with retail or a discount',async t=>{
@@ -325,8 +328,8 @@ test('only the buyer can cancel unpaid request and pickup returns after cancella
 });
 test('warehouse waits for payment, then explicitly accepts, reveals and confirms tracking',async t=>{
  const shop=shopForShip(),stack=shipHeld('pending');stack.rows.length=2;
- const f=await setup(t,'partner',{name:'Kho A',shop,stack});
- await f.click('Keep Stack');await f.show('2 mục · Phí gửi 20.000₫/kiện');await f.size();
+ const f=await setup(t,'owner',{shop,stack});
+ await f.click('Keep Stack SCM');await f.show('2 mục · Phí gửi 20.000₫/kiện');await f.size();
  assert.equal(await f.page.getByText('Nhận yêu cầu gửi').count(),0);
  stack.rows.forEach(x=>x.ship.state='paid');
  await f.click('Cập nhật');await f.click('Nhận yêu cầu gửi');await f.click('Nhận xử lý');
@@ -352,9 +355,9 @@ test('owner link to unknown warehouse never requests stack or reveals details',a
  await f.show('Tài khoản liên kết');
  assert.equal(f.calls.filter(c=>c.op==='stack').length,0)
 });
-test('owner may open active partner warehouse by direct link, partner cannot follow link to SCM',async t=>{
+test('owner cannot open a seller dispatch surface by direct link, partner cannot follow link to SCM',async t=>{
  const f=await setup(t,'owner',{warehouse:'81',partners:[{id:'81',name:'Kho B'}],stack:shipHeld('accepted')});
- await f.show('Keep Stack · Kho B');assert.equal(f.calls.at(-1).id,'81');
+ await f.show('Tài khoản liên kết');assert.equal(f.calls.filter(c=>c.op==='stack').length,0);
  const g=await setup(t,'partner',{warehouse:'scm',stack:shipHeld('accepted')});
  await g.show('Đơn #101');assert.equal(g.calls.filter(c=>c.op==='stack').length,0)
 });
@@ -364,4 +367,43 @@ test('fee checkout tolerates omitted checkout SKU only with the matching variant
  const f=await setup(t,'buyer',{shop,stack:shipHeld('ready')});
  await f.click('Thanh toán phí ship');await f.show('Checkout opened');
  assert.deepEqual(shop.adds,[])
+});
+
+test('manager verifies incoming goods before the separate payout step',async t=>{
+ const r={number:'#1022',name:'Kho A',cid:'21',oid:'91',task:'receive',since:51,delivery:'ship'};
+ const intake={rows:[r],now:99900,counts:{receive:1},overdue:1,page:1,ships:0,pickups:1};
+ const inspect={number:r.number,arrived:false,binding:'v01',lines:[{name:'Album A',quantity:2}]};
+ const f=await setup(t,'owner',{intake,inspect});
+ await f.click('Nhập kho & giao hàng');await f.show('1 việc từ 24 giờ');await f.size();
+ await f.click('Kiểm hàng nhập kho');await f.show('Album A');await f.size();
+ await f.click('Xác nhận nhập kho');assert.ok(!f.calls.some(d=>d.op==='receiveStock'));
+ await f.page.locator('[name=checked]').check();await f.click('Xác nhận nhập kho');
+ await f.page.locator('dialog [value=yes]').click();await f.show('Đã nhận hàng tại SCM.');
+ assert.deepEqual(f.calls.filter(d=>d.op==='receiveStock'),[{id:'21',orderId:'91',checked:true,op:'receiveStock',confirm:'receiveStock',binding:'v01',proof:{proof:true}}]);
+ assert.ok(!f.calls.some(d=>d.op==='recordPayout'));
+ r.task='send';Object.assign(inspect,{arrived:true,allLines:inspect.lines,stage:'ready'});
+ await f.click('Cập nhật');await f.click('Kiểm tra để giao');await f.page.locator('[name=tracking]').fill('SCM-911');
+ await f.page.locator('[name=checked]').check();await f.click('Ghi nhận đã gửi khách');
+ await f.page.locator('dialog [value=yes]').click();await f.show('Đã ghi nhận mã vận đơn.');
+ assert.equal(f.calls.find(d=>d.op==='recordDispatch').tracking,'SCM-911')
+});
+test('manager lists a retail product on behalf of the selected partner, bound to a single retry key',async t=>{
+ const f=await setup(t,'owner',{partners:[{id:'15',name:'Kho A',active:true}]});
+ await f.click('Đăng sản phẩm hộ');await f.show('Đăng hộ Kho A · #15');await f.size();
+ await f.page.getByLabel('Tên sản phẩm').fill('Sleeves');await f.page.locator('[name=stock]').fill('20');
+ await f.page.getByLabel('Giá bán').fill('15000');await f.page.getByLabel('Khối lượng').fill('20');await f.photo();
+ for(let i=0;i<2;i++){await f.click('Xem lại trước khi đăng');await f.click('Đăng lên website')}
+ await f.show('Đã đăng sản phẩm');
+ const [a,b]=f.calls.filter(d=>d.op==='createProduct');
+ assert.equal(a.partnerId,'15');assert.equal(b.key,a.key);assert.equal(b.partnerId,'15')
+});
+test('shipping can be requested during intake but staff cannot send prematurely',async t=>{
+ const stack=shipHeld();stack.rows.length=1;stack.rows[0].ready=false;
+ const f=await setup(t,'buyer',{stack});await f.show('SCM đang gom hàng');
+ assert.equal(await f.page.locator('[data-action=requestPickup]').count(),0);
+ await f.click('Ship hàng Keep Stack');await f.show('Hàng cần gửi');
+ const paid=shipHeld('paid');paid.rows.length=2;paid.rows.forEach(r=>r.ship.ready=false);
+ const m=await setup(t,'owner',{stack:paid,warehouse:'scm'});
+ await m.show('Đã nhận yêu cầu. SCM sẽ gửi chung một kiện khi đủ hàng.');
+ assert.equal(await m.page.locator('[data-action=acceptShip],[data-action=shipAddress]').count(),0)
 });

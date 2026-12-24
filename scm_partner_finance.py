@@ -33,16 +33,18 @@ PAGE = 30
 _STATEMENT = """
  SELECT d.cid,d.oid AS id,d.number,COALESCE(r.created,d.changed) AS created,r.gross,c.rate,r.commission,
         (r.gross-r.commission) AS net,d.state AS stage,p.reference,p.at AS paid_at,
-        p.amount AS transferred,r.checked,r.received,
+        p.amount AS transferred,r.checked,r.received,i.at AS intakeAt,
         CASE WHEN r.oid IS NULL THEN 'review'
              WHEN r.payment<>'paid' THEN r.payment
              WHEN r.version IS NULL THEN 'unset'
              WHEN p.amount IS NOT NULL THEN 'paid'
+             WHEN i.oid IS NULL THEN 'waiting'
              WHEN NOT ((d.state='sent' AND d.delivery='ship')
                     OR (d.state='kept' AND d.delivery='stack')) THEN 'waiting'
              WHEN r.gross=r.commission THEN 'paid'
              ELSE 'due' END AS state
  FROM scma_partner_dispatch d LEFT JOIN scma_revenue r ON d.cid=r.cid AND d.oid=r.oid
+ LEFT JOIN scma_intake i ON i.cid=d.cid AND i.oid=d.oid AND i.fingerprint=d.fingerprint
  LEFT JOIN scma_commission c ON c.cid=r.cid AND c.version=r.version
  LEFT JOIN scma_partner_payout p ON p.cid=r.cid AND p.oid=r.oid
  WHERE d.cid=?
@@ -90,7 +92,7 @@ def _amount(tx,cid,order,row,fingerprint,own):
         subtotal+=price*qty
         allocated+=cut
         if cut:
-            if own is None:own=orders._owned(tx,cid)
+            if own is None:own=orders._owned(tx,cid,owner=True)
             if variant in own and row['created']>=own[variant]['created']:own_discount+=cut
         binding.append((variant or '',price,qty,cut))
     if allocated!=discount or subtotal-allocated+ship!=total:return
@@ -260,6 +262,8 @@ def handle(engine,cid,owner,data):
         else:
             tx.do("UPDATE scma_revenue SET payment='review',checked=? WHERE cid=? AND oid=?",now,target,oid)
         if op=='recordPayout':
+            import scm_winpay
+            require(scm_winpay.paid_group_ok(tx,oid,order),'changed')
             row=tx.one(_STATEMENT+' AND r.oid=?',target,oid)
             if row['state'] not in ('due','paid'):
                 changed=True

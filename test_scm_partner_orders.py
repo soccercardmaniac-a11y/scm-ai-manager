@@ -95,7 +95,7 @@ class PartnerInbox(unittest.TestCase):
         second=dispatch.inbox(self.engine,'45')['orders'][0]
         self.assertEqual(second['lines'],[dict(name='Thẻ số 5',price=50000,variant='',quantity=1)])
         self.assertNotRegex(str(second),'PRIVATE|SECRET|Toploader|35000|824984')
-        self.assertEqual(second['recipient']['name'],'Buyer A')
+        self.assertIsNone(second['recipient'])
         self.assertRaisesRegex(Stop,'changed',self.move,'packed')
         self.move('packed',cid='45')
         self.move('sent',cid='45')
@@ -164,7 +164,8 @@ class PartnerInbox(unittest.TestCase):
         self.assertNotRegex(json.dumps(index),'Buyer A|0900000000|SECRET|PRIVATE')
         self.assertFalse(self.provider.calls)
         row=self.row()
-        self.assertEqual(row['recipient'],dict(name='Buyer A',phone='0900000000',address='2 Phố Mới, Hà Nội'))
+        self.assertIsNone(row['recipient'])
+        self.assertNotRegex(str(row),'Buyer A|0900000000|Phố Mới')
         self.assertNotRegex(json.dumps(row),'SECRET|PRIVATE|824984|123456')
         self.move('packed')
         self.assertRaisesRegex(Stop,'changed',self.move,'kept')
@@ -227,7 +228,7 @@ class PartnerInbox(unittest.TestCase):
         with patch.object(self.provider,'read',side_effect=receipt):
             self.assertTrue(self.row()['actionable'])
             self.move('accepted')
-            self.assertTrue(self.row()['recipient'])
+            self.assertIsNone(self.row()['recipient'])
             sale=rows[0]
             for delta in (dict(amount=1),dict(receipt={}),dict(user_id=12),dict(order_id=99),
                           dict(created_on=iso(self.t+60)),dict(kind='refund'),dict(test=True)):
@@ -332,7 +333,7 @@ class PartnerAuction(unittest.TestCase):
         self.assertFalse(item['mixed'])
         dispatch.change(self.engine,'44',dict(id='501',state='accepted'))
         self.assertIsNone(dispatch.inbox(self.engine,'44',recipients=False)['orders'][0]['recipient'])
-        self.assertEqual(dispatch.inbox(self.engine,'44')['orders'][0]['recipient']['name'],'Buyer A')
+        self.assertIsNone(dispatch.inbox(self.engine,'44')['orders'][0]['recipient'])
 
     def test_no_winner_details_until_verified_and_bound_to_same_order(self):
         test_scm_winpay.Payment.setUp(self)

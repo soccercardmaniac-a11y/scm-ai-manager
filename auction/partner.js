@@ -12,10 +12,10 @@ const categories={
 const kindLabel={single:'Thẻ lẻ',supplies:'Supplies'};
 const roleOf=p=>p.kind===undefined?'supplies':p.kind;
 const stockRule='Dùng một mã cố định cho mỗi thẻ hoặc lô. SCM chặn mã đang bán, đang đấu giá hoặc đã bán ở kho này. Nếu có thẻ giống nhau, dùng ảnh và mã riêng.';
-const states={draft:'Bản nháp',archived:'Đã lưu trữ',upcoming:'Sắp mở',open:'Đang mở',won:'Đã chốt',paid:'Đã thanh toán',empty:'Không có lượt đặt',cancelled:'Đã hủy',expired:'Quá hạn',closed:'Đã kết thúc',published:'Đang bán',publishing:'Đang đăng',reserved:'Chờ đăng',creating:'Đang tạo',uploading:'Đang tải ảnh',pending:'Chờ thanh toán',review:'Chờ đối soát',new:'Chưa nhận',accepted:'Đã nhận',packed:'Đã đóng gói',kept:'Đang giữ hàng',sent:'Đã bàn giao'};
+const states={draft:'Bản nháp',archived:'Đã lưu trữ',upcoming:'Sắp mở',open:'Đang mở',won:'Đã chốt',paid:'Đã thanh toán',empty:'Không có lượt đặt',cancelled:'Đã hủy',expired:'Quá hạn',closed:'Đã kết thúc',published:'Đang bán',publishing:'Đang đăng',reserved:'Chờ đăng',creating:'Đang tạo',uploading:'Đang tải ảnh',pending:'Chờ thanh toán',review:'Chờ đối soát',new:'Chưa nhận',accepted:'Đã nhận',packed:'Đã đóng gói',kept:'Đã chuyển về SCM',sent:'Đã chuyển về SCM'};
 const err={
  ship_address:'Hãy điền đầy đủ tên người nhận và địa chỉ giao hàng.',ship_phone:'Kiểm tra lại số di động Việt Nam.',
- ship_warehouse:'Chỉ có thể gửi chung các món đang giữ tại cùng một kho.',ship_busy:'Một yêu cầu khác đang xử lý. Vui lòng cập nhật Keep Stack.',
+ ship_waiting:'SCM đang gom đủ hàng cho kiện này.',ship_warehouse:'Hãy cập nhật danh sách Keep Stack.',ship_busy:'Một yêu cầu khác đang xử lý. Vui lòng cập nhật Keep Stack.',
  ship_tracking:'Kiểm tra tên hãng và mã vận đơn.',pending:'Đang kiểm tra thanh toán. Nếu đã chuyển tiền, đừng chuyển lại.',
  receipt_unavailable:'Chưa mở được đơn phí ship. Hãy kiểm tra đơn trong tài khoản. Nếu đã chuyển tiền, đừng chuyển lại.',
  ship_retry:'Chưa thể mở thanh toán. Hãy cập nhật Keep Stack và kiểm tra yêu cầu đã tạo. Nếu đã chuyển tiền, đừng chuyển lại.',
@@ -51,7 +51,7 @@ const paths={
  const empty=(symbol,title,body,act='')=>`<div class="empty"><span class="symbol">${icon(symbol)}</span><h3>${esc(title)}</h3><p>${esc(body)}</p>${act}</div>`;
  const header=(title,desc,actions='')=>`<header><div class="detail"><h1>${esc(title)}</h1><p>${esc(desc)}</p></div><div class="actions">${actions}</div></header>`;
  const back='<a class="back" href="/dau-gia">'+icon('back')+'Trang đấu giá</a>';
- const scope='Đối tác được đăng bán và mở đấu giá trong nhóm hàng được duyệt, chỉ xử lý phần hàng của kho mình. Sau khi nhận xử lý đơn giao hàng đã thanh toán, họ có thể xem tên, số điện thoại và địa chỉ người nhận.';
+ const scope='Đối tác được đăng bán và mở đấu giá trong nhóm hàng được duyệt, chỉ xử lý phần hàng của kho mình. Đối tác chuyển hàng về SCM và không thấy thông tin người nhận.';
  function publicLink(url){
   try{
    const u=new URL(url,'https://scmhobbystore.com');
@@ -126,20 +126,78 @@ const paths={
    $('[data-action=pair]').textContent='Tạo mã mới';
    pairTimer=setTimeout(()=>{if($('#pair'))$('#pair').textContent='Mã đã hết hạn. Bạn có thể tạo mã mới.'},Math.min(600000,Math.max(0,value.expires*1000-Date.now())))
   }
+  const buckets={all:'Cần xử lý',transfer:'Chờ chuyển',receive:'Kiểm nhận',send:'Giao ngay',review:'Kiểm tra',received:'Đã nhận'};
+  async function intake(view='all',n=1){
+   const s=await api('intake',{view,page:n},true);
+   tab='tools';tool={op:'intake',n,view,s};
+   const total=['send','receive','review','transfer'].reduce((a,k)=>a+(s.counts[k]||0),0);
+   const list=s.rows.map((r,i)=>{
+    const age=Math.max(0,Math.floor((s.now-r.since)/3600));
+    const status=r.shipped?'Đã gửi khách':buckets[r.task];
+    const action=r.task==='send'?'Kiểm tra để giao':r.task==='receive'?'Kiểm hàng nhập kho':r.task==='review'?'Mở đối soát':'Xem mặt hàng';
+    return `<article class="panel stack"><div class="spread"><div class="detail tight"><h3>${esc(r.number)} · ${r.task==='send'?'Gửi chung từ SCM':esc(r.name)}</h3><small>${r.delivery==='stack'?'Keep Stack':'Giao hàng'} · ${vn(r.since)}${r.arrived?' · Nhập kho '+vn(r.arrived):''}</small></div>${pill(status,r.task==='review'?'amber':'blue')}</div>
+     <div class="spread"><div class="row">${r.task==='transfer'?state(r.state):''}${r.task!=='received'?pill(age?age+' giờ':'Dưới 1 giờ',age>=24?'amber':''):''}</div>
+     ${btn('checkIntake',action,['send','receive'].includes(r.task)?'primary':'',i)}</div></article>`
+   }).join('');
+   paint(`${toMain()}${header('Nhập kho & giao hàng','SCM kiểm nhận theo từng phần đơn. Chỉ gửi khi đã đủ hàng.',btn('intake','Cập nhật','',view,'refresh'))}
+   <div class="stack"><section class="panel stack"><div class="spread"><h2>Việc cần làm · ${total}</h2>${pill(s.overdue+' việc từ 24 giờ',s.overdue?'amber':'green')}</div>
+    <div class="row">${Object.entries(buckets).map(([k,v])=>btn('intake',v+' · '+(k==='all'?total:s.counts[k]||0),view===k?'primary':'',k)).join('')}</div>
+    <div class="spread rule"><span class="detail">Keep Stack · ${s.ships} kiện chờ gửi · ${s.pickups} lượt hẹn lấy</span>${btn('stack','Mở Keep Stack','','scm','box')}</div>
+    <small>Phí trung chuyển do đối tác chịu. SCM chỉ ghi nhận đã trả sau khi kiểm đủ và thực hiện chuyển tiền.</small></section>
+   ${list||empty('box','Chưa có việc ở mục này','Cập nhật khi có đơn mới.')}
+   <div class="pager">${n>1?btn('intakePage','Trang trước','',n-1):''}<small>Trang ${n}</small>${s.more?btn('intakePage','Trang sau','',n+1):''}</div></div>`)
+  }
+  async function inspectStock(index){
+   if(tool?.op!=='intake')return;
+   const r=tool.s.rows[index],{view,n}=tool;
+   if(!r)return;
+   if(r.task==='review')return showTool('finance',r.cid);
+   const ids={orderId:r.oid,id:r.cid},info=await api('inspectIntake',ids,true);
+   const send=r.task==='send'&&info.stage==='ready'&&info.allLines?.length;
+   const receive=r.task==='receive'&&!info.arrived;
+   const lines=send?info.allLines:info.lines;
+   const label=send?'Ghi nhận đã gửi khách':'Xác nhận nhập kho';
+   paint(`${btn('intakePage','Quay lại danh sách','back',n,'back')}
+    <section class="center panel stack"><h2>${esc(info.number)} · ${send?'SCM giao hàng':esc(r.name)}</h2>
+    ${linesHtml(lines)}
+    ${send||receive?`<form id="receive-stock" class="stack rule">
+    ${send?'<p>Kiểm tra cả hàng SCM trong đơn gốc trên Sapo, tạo vận đơn tại Sapo và chỉ ghi nhận sau khi bàn giao. Thao tác này không tạo thêm vận đơn.</p><label>Mã vận đơn<input name="tracking" required maxlength="64" minlength="3" autocomplete="off"></label>':'<p>Đối chiếu từng mặt hàng, số lượng và tình trạng. Nếu thiếu hoặc hỏng, quay lại và giữ nguyên trạng thái chờ.</p>'}
+    <label class="row"><input type="checkbox" style="width:20px" name="checked" required>${send?'Đã bàn giao đủ hàng cho đơn vị vận chuyển':'Đã nhận đủ và kiểm tra hàng tại SCM'}</label><button class="primary">${label}</button></form>`:
+    `<p class="info">${info.arrived?'SCM đã xác nhận nhập kho.':'Chờ đối tác xác nhận đã chuyển hàng về SCM.'}</p>`}</section>`);
+   const form=$('#receive-stock');
+   if(form)form.onsubmit=e=>{
+    e.preventDefault();
+    if(!form.reportValidity()||!form.elements.namedItem('checked').checked)return;
+    const tracking=send?form.elements.tracking.value.trim():null;
+    run(async()=>{
+     const op=send?'recordDispatch':'receiveStock';
+     if(!await ask(label+'?',`<b>${esc(info.number)} · ${send?esc(tracking):esc(r.name)}</b><p>${send?'Đã gửi đầy đủ các món trong đơn.':'Thao tác này mở bước đối soát khi đủ điều kiện. Chưa chuyển tiền cho đối tác.'}</p>`,label))return;
+     await api(op,{...ids,confirm:op,binding:info.binding,checked:true,...(send?{tracking}:{})},true);
+     await intake(view,n);tell(send?'Đã ghi nhận mã vận đơn.':'Đã nhận hàng tại SCM.','good')
+    })
+   }
+  }
+  async function delegate(id){
+   if(data.role!=='owner'||!data.partners.some(i=>i.active&&i.id===id))throw Error('changed');
+   const partner=await api('catalogFor',{id},true);
+   if(partner.id!==id||!Object.hasOwn(kindLabel,partner.kind))throw Error('changed');
+   data={...data,kind:partner.kind,categories:partner.categories,delegate:partner};
+   tab='products';compose()
+  }
   function owner(){
    const list=data.partners||[],names=new Map(list.map(i=>[String(i.id),i.name]));
    const c=data.capacity;
    paint(`<a class="back" href="/dau-gia?quan-tri=1">${icon('back')}Quản lý đấu giá</a>
-    ${header('Quản lý đối tác','Mỗi đối tác dùng một tài khoản SCM và quản lý kho riêng.',btn('stack','Keep Stack SCM','','scm','box')+btn('refresh','Cập nhật','','','refresh'))}
+    ${header('Quản lý đối tác','Mỗi đối tác dùng một tài khoản SCM và quản lý kho riêng.',btn('intake','Nhập kho & giao hàng','primary','all','box')+btn('stack','Keep Stack SCM','','scm','box')+btn('refresh','Cập nhật','','','refresh'))}
     ${c?`<section class="panel tight overview"><h2>Tổng quan vận hành</h2><div class="row">
     <b>${list.filter(i=>i.active).length} kho đối tác</b><span>${c.live} phiên đang mở</span><span>${c.upcoming} phiên sắp mở</span><span>${c.visible} phiên hiển thị</span></div>
     <p>Trong 24 giờ qua có ${c.bidders} tài khoản gửi ${c.offers} mức giá hợp lệ.${c.totalMiB?' Ổ lưu trữ còn '+c.freeMiB+' / '+c.totalMiB+' MiB. Dữ liệu SQLite chiếm '+c.dbKiB+' KiB.':''}</p></section>`:''}
     <div class="columns"><div class="stack">
     <section class="panel stack"><h2>Tài khoản liên kết</h2>${list.length?list.map(i=>`<article class="spread rule"><div class="detail tight"><h3>${esc(i.name)}</h3><div class="row"><small>Tài khoản #${esc(i.id)}</small>${pill(kindLabel[roleOf(i)],roleOf(i)==='single'?'blue':'')}${pill(i.active?'Đang hoạt động':'Đã thu hồi',i.active?'green':'')}</div>
      <small>${rating(i.rating)} · Hoa hồng SCM · ${percent(i.finance?.rate)} · Cần trả ${money(i.finance?.totals.due)}</small>
-     <div class="row">${btn('finance','Doanh thu & hoa hồng','',i.id)}${btn('stack','Keep Stack','',i.id)}</div></div>${i.active?btn('revoke','Thu hồi quyền','danger',i.id):''}</article>`).join(''):empty('shop','Chưa có đối tác','Sử dụng mã từ tài khoản của đối tác để bắt đầu.')}</section>
-    <section class="panel stack"><h2>Đơn của đối tác</h2><p>Chỉ giao phần hàng của SCM khi có nhiều kho cùng xử lý đơn.</p>
-    ${(data.assignments||[]).map(a=>`<div class="rule spread"><div class="tight detail"><b>${esc(a.number||a.id)} · ${esc(names.get(String(a.cid))||'Kho đối tác')}</b><small>Tài khoản #${esc(a.cid)} · ${vn(a.at)}${a.mixed?' · Đơn nhiều kho':''}</small></div>${state(a.state)}</div>`).join('')||'<small>Chưa có lượt nhận đơn.</small>'}</section></div>
+     <div class="row">${btn('finance','Doanh thu & hoa hồng','',i.id)}${i.active?btn('delegate','Đăng sản phẩm hộ','',i.id):''}</div></div>${i.active?btn('revoke','Thu hồi quyền','danger',i.id):''}</article>`).join(''):empty('shop','Chưa có đối tác','Sử dụng mã từ tài khoản của đối tác để bắt đầu.')}</section>
+    <section class="panel stack"><h2>Đơn của đối tác</h2><p>Mở Nhập kho & giao hàng để kiểm nhận và theo dõi các đơn cần xử lý.</p>
+    ${(data.assignments||[]).map(a=>`<div class="rule spread"><div class="tight detail"><b>${esc(a.number||a.id)} · ${esc(names.get(String(a.cid))||'Kho đối tác')}</b><small>Tài khoản #${esc(a.cid)} · ${vn(a.at)}${a.mixed?' · Đơn nhiều kho':''}</small></div>${a.arrived?pill('SCM đã nhận','green'):state(a.state)}</div>`).join('')||'<small>Chưa có lượt nhận đơn.</small>'}</section></div>
     <section class="panel stack invite"><div class="title"><span class="symbol">${icon('plus')}</span><h2>Thêm đối tác</h2></div>
     <p>Gửi riêng đường dẫn này để đối tác đăng nhập và chọn “Tạo mã ghép nối”. Bạn có thể duyệt nhiều kho Thẻ lẻ và một kho Supplies.</p>
     <label>Trang ghép nối<input id="invite" readonly value="https://scmhobbystore.com/dau-gia?doi-tac=1"></label>
@@ -188,16 +246,13 @@ const paths={
   }
   function orderCard(o){
    const next={new:'accepted',accepted:'packed',packed:o.delivery==='stack'?'kept':'sent'}[o.state];
-   const labels={accepted:'Nhận đơn',packed:'Đã đóng gói',sent:'Đã gửi hàng',kept:'Đã đưa vào Keep Stack'};
-   const r=o.recipient;
+   const labels={accepted:'Nhận đơn',packed:'Đã đóng gói',sent:'Đã chuyển về SCM',kept:'Đã chuyển về SCM'};
    const act=o.payment==='paid'&&o.actionable&&next&&['ship','stack'].includes(o.delivery);
-   const receive=act&&o.delivery==='ship'&&['accepted','packed'].includes(o.state)&&r;
    return `<article class="stack panel">
-    <div class="spread"><div class="tight detail"><h2>Đơn ${esc(o.number)}</h2><small>${vn(o.created)} · ${o.delivery==='stack'?'Keep Stack':o.delivery==='ship'?'Giao hàng':'Cần kiểm tra cách nhận hàng'}</small></div><div class="row">${state(o.payment)}${state(o.state)}</div></div>
-    ${o.mixed?'<p class="info">Đơn nhiều kho. Chỉ xử lý các mặt hàng bên dưới. Nếu khách chọn giao hàng, hãy gửi kiện riêng và không thu thêm phí.</p>':''}
+    <div class="spread"><div class="tight detail"><h2>Đơn ${esc(o.number)}</h2><small>${vn(o.created)} · ${o.delivery==='stack'?'Keep Stack':o.delivery==='ship'?'Giao hàng':'Cần kiểm tra cách nhận hàng'}</small></div><div class="row">${state(o.payment)}${o.received?pill('SCM đã nhận','green'):state(o.state)}</div></div>
+    ${o.mixed?'<p class="info">Chỉ chuẩn bị các mặt hàng bên dưới. Ghi mã đơn lên từng túi và gửi về SCM.</p>':''}
     <table><thead><tr><th>Mặt hàng</th><th>SL</th><th>Đơn giá</th></tr></thead><tbody>${o.lines.map(l=>`<tr><td><b>${esc(l.name)}</b>${l.variant?`<br><small>${esc(l.variant)}</small>`:''}</td><td>${esc(l.quantity)}</td><td>${vnd(l.price)}</td></tr>`).join('')}</tbody></table>
-    ${receive?`<div class="address"><b>${esc(r.name)} · ${esc(r.phone)}</b><p>${esc(r.address)}</p></div>`:''}
-    <div class="spread"><p class="detail muted">${o.payment!=='paid'?'Chưa giao hàng. Chỉ xử lý đơn khi đã xác nhận thanh toán.':o.delivery==='stack'?'Giữ hàng tại kho. Không gửi cho khách.':next==='accepted'&&act?'Nhận đơn để xem thông tin giao hàng.':next&&act?'Gửi hàng của kho mình. Không thu thêm tiền.':'Cập nhật nội bộ của kho.'}</p>
+    <div class="spread"><p class="detail muted">${o.payment!=='paid'?'Chỉ xử lý đơn khi đã xác nhận thanh toán.':o.received?'SCM đã kiểm nhận. Xem khoản đối soát tại Doanh thu.':'Chuyển hàng về kho tổng SCM, tự trả phí trung chuyển. SCM giao cho khách.'}</p>
     ${act?btn('advance',labels[next],'primary',o.id):''}</div></article>`
   }
   function orderList(s){
@@ -239,7 +294,7 @@ const paths={
    const o=rows.find(x=>String(x.id)===id);
    if(!o||!o.actionable||o.payment!=='paid')return;
    const next={new:'accepted',accepted:'packed',packed:o.delivery==='stack'?'kept':'sent'}[o.state];
-   const verb={accepted:'nhận xử lý',packed:'đóng gói xong',kept:'đưa vào Keep Stack',sent:'gửi hàng'}[next];
+   const verb={accepted:'nhận xử lý',packed:'đóng gói xong',kept:'chuyển về SCM',sent:'chuyển về SCM'}[next];
    if(!next||!await ask('Cập nhật đơn '+o.number+'?',`<p>Bạn xác nhận đã ${verb} phần hàng của kho mình. Thao tác này chỉ ghi nhận trong SCM, không tạo vận đơn hoặc thay đổi thanh toán trên Sapo.</p>`,'Xác nhận'))return;
    await api('orderState',{id:o.id,state:next},true);
    await orders(page);tell('Đã cập nhật đơn hàng.','good')
@@ -259,13 +314,13 @@ const paths={
    photos=[];dirty=false;pending=null;
    const kind=roleOf(data);
    if(!Object.hasOwn(kindLabel,kind))throw Error('forbidden');
-   paint(`${back}${header(data.name||'Kho đối tác','Đối tác '+kindLabel[kind]+' · '+rating(data.rating),btn('finance','Doanh thu')+btn('stack','Keep Stack')+btn('refresh','Làm mới','','','refresh'))}
+   paint(`${back}${header(data.name||'Kho đối tác','Đối tác '+kindLabel[kind]+' · '+rating(data.rating),btn('finance','Doanh thu')+btn('refresh','Làm mới','','','refresh'))}
    <nav aria-label="Quản lý kho">${[['orders','Đơn hàng'],['products','Sản phẩm'],['lots','Đấu giá']].map(([k,v])=>`<button type="button" data-action="tab" aria-label="${v}" data-id="${k}" aria-pressed="${k===tab}">${v}${k==='orders'?'<span id="new" aria-live="polite" hidden></span>':''}</button>`).join('')}</nav>
    <div id="pane"><p>Đang tải đơn hàng…</p></div>`);
    if(tab!=='orders')catalogue();
    if(waiting){$('#new').hidden=false;$('#new').textContent=waiting}
   }
-  let initialWarehouse=new URLSearchParams(location.search).get('ship');
+  let initialWarehouse=new URLSearchParams(location.search).get('stack')||new URLSearchParams(location.search).get('ship');
   async function reload(){
    const target=initialWarehouse;
    initialWarehouse=null;
@@ -274,7 +329,8 @@ const paths={
    data=await api('view');
    clearInterval(refreshTimer);
    if(data.role==='owner'){
-    if(target==='scm'||(target&&data.partners?.some(p=>p.id===target)))return showTool('stack',target);
+    if(target==='scm')return showTool('stack','scm');
+    if(target==='intake')return intake();
     owner()
    }
    else if(data.role==='member')member();
@@ -320,7 +376,7 @@ const paths={
    const lot=tab==='lots',single=data.kind==='single';
    if(!lot&&!available().length)throw Error('review');
    paint(`${btn('back','Quay lại kho','back','','back')}
-   ${header(lot?'Tạo phiên đấu giá':'Đăng sản phẩm',single?'Chỉ đăng thẻ lẻ thuộc kho của bạn.':'Chỉ đăng phụ kiện thuộc kho của bạn.')}
+   ${header(lot?'Tạo phiên đấu giá':'Đăng sản phẩm',data.delegate?'Đăng hộ '+data.delegate.name+' · #'+data.delegate.id:single?'Chỉ đăng thẻ lẻ thuộc kho của bạn.':'Chỉ đăng phụ kiện thuộc kho của bạn.')}
    <form id="editor" class="stack"><div class="columns"><div class="stack">
    <div class="panel stack"><h2>Thông tin sản phẩm</h2>
    <label>Tên sản phẩm<input name="name" maxlength="155" required placeholder="${single?'Cầu thủ · Mùa giải · Bộ thẻ · Mã thẻ':'SCM Toploader 35PT (25 cái/gói)'}"></label>
@@ -343,7 +399,7 @@ const paths={
    <label class="drop">${icon('photo')}Chọn ảnh sản phẩm<small>Từ 1 đến 4 ảnh JPG, PNG hoặc WebP</small><input type="file" accept="image/*" multiple></label>
    <small>${single?'Nên chụp rõ hai mặt thẻ và các khuyết điểm. ':''}Ảnh đầu tiên là ảnh bìa. Bạn có thể đổi vị trí trước khi đăng.</small></div>
    <div class="panel stack">
-   <p class="info">${lot?'Phiên sẽ nhận giá thật. Hãy dành riêng hàng cho phiên này và không tự đặt giá.':'Khách thanh toán một lần qua QR. Nếu đơn có hàng từ nhiều kho, mỗi kho gửi riêng phần hàng của mình.'}</p>
+   <p class="info">${lot?'Phiên sẽ nhận giá thật. Hãy dành riêng hàng cho phiên này và không tự đặt giá.':'SCM thu tiền và giao cho khách. Sau khi thanh toán, chuẩn bị hàng theo mã đơn và chuyển về SCM.'}</p>
    <button type="submit" class="primary">Xem lại trước khi đăng</button><p id="progress" role="status"></p>
    </div></div></div></form>`);
    if(!lot)variant();
@@ -384,12 +440,13 @@ const paths={
   async function preview(form,lot){
    const args=collect(form,lot);
    if(!args)return;
+   if(data.delegate&&!lot)args.partnerId=data.delegate.id;
    const details=lot?`<p><b>${args.start?'Mở lúc '+vn(args.start):'Mở ngay'}</b> · Chốt lúc ${vn(args.stop)} (giờ Việt Nam).</p>
     <p>Đây là phiên bán thật. Người thắng có 12 giờ để thanh toán.</p>`:
     `<p>${esc(categories[roleOf(data)][args.category])} · ${args.grams} g${args.compare?' · Giá gốc '+vnd(args.compare):''}</p>
     <div class="tight">${args.variants.map(i=>`<div class="spread"><span>${esc(i.label||'Tồn kho')}</span><b>${i.stock}</b></div>`).join('')}</div>`;
    if(!await ask(lot?'Xác nhận phiên đấu giá':'Xác nhận sản phẩm',
-    `<div class="preview"><img src="data:image/jpeg;base64,${esc(photos[0])}" alt="Ảnh bìa"><div><h3>${esc(args.title||args.name)}</h3>${args.stockCode?'<small>Mã thẻ · '+esc(args.stockCode)+'</small>':''}<p>${kindLabel[roleOf(data)]} · ${photos.length} ảnh</p>
+    `${data.delegate?'<p class="info">Đăng hộ <b>'+esc(data.delegate.name)+'</b> · #'+esc(data.delegate.id)+'</p>':''}<div class="preview"><img src="data:image/jpeg;base64,${esc(photos[0])}" alt="Ảnh bìa"><div><h3>${esc(args.title||args.name)}</h3>${args.stockCode?'<small>Mã thẻ · '+esc(args.stockCode)+'</small>':''}<p>${kindLabel[roleOf(data)]} · ${photos.length} ảnh</p>
     <b>${lot?'Khởi điểm ':'Giá bán '}${vnd(lot?args.opening:args.price)}</b>${args.specs?.referencePrice?'<small>Giá tham khảo '+vnd(args.specs.referencePrice)+'</small>':''}</div></div>${details}<p class="lines">${esc(args.description)}</p>`,
     lot?(args.start?'Lên lịch đấu giá':'Mở phiên ngay'):'Đăng lên website'))return;
    const op=lot?'createLot':'createProduct',value=JSON.stringify(args);
@@ -407,7 +464,7 @@ const paths={
    paint(`<div class="center panel stack"><h2>${success?(lot?'Đã đăng phiên đấu giá':'Đã đăng sản phẩm'):'SCM đang kiểm tra sản phẩm'}</h2>
    <p>${esc(args.name||args.title)}</p>${lot?lotLink(result.shareCode):result.published&&result.url?publicLink(result.url):''}${btn('refresh','Về danh sách','primary')}</div>`)
   }
-  const personal='<a class="button" href="/dau-gia?doi-tac=1&amp;kho=1">Keep Stack &amp; Đánh giá của tôi</a>';
+  const personal='<a class="button" href="/dau-gia?kho=1">Keep Stack của tôi</a>';
   const money=n=>n==null?'—':vnd(n);
   const percent=n=>n==null?'Chưa đặt':(n/100).toLocaleString('vi-VN')+'%';
   const rating=r=>r?.count?'★ '+Number(r.score).toLocaleString('vi-VN')+'/5 · '+Number(r.count)+' đánh giá':'Chưa có đánh giá';
@@ -424,10 +481,10 @@ const paths={
   }
   function refreshTool(n=tool.n){return showTool(tool.op,tool.id,n,tool.customer)}
   const refreshControl=()=>btn('toolPage','Cập nhật','',tool.n,'refresh');
-  const financeStates={pending:'Chờ khách trả tiền',cancelled:'Đơn đã hủy',review:'Cần kiểm tra',unset:'Chưa đặt tỷ lệ',waiting:'Chờ xử lý hàng',due:'Cần trả đối tác',paid:'Đã quyết toán'};
+  const financeStates={pending:'Chờ khách trả tiền',cancelled:'Đơn đã hủy',review:'Cần kiểm tra',unset:'Chưa đặt tỷ lệ',waiting:'Chờ SCM nhập kho',due:'Cần trả đối tác',paid:'Đã quyết toán'};
   function financePage(s){
    const owner=data.role==='owner',t=s.totals;
-   const cells=[['Tiền hàng đã thu',t.gross],['Hoa hồng SCM',t.commission],['Đối tác được nhận',t.net],['Chờ xử lý hàng',t.waiting],['Cần trả đối tác',t.due],['Đã trả đối tác',t.paid]];
+   const cells=[['Tiền hàng đã thu',t.gross],['Hoa hồng SCM',t.commission],['Đối tác được nhận',t.net],['Chờ SCM nhập kho',t.waiting],['Cần trả đối tác',t.due],['Đã trả đối tác',t.paid]];
    const setRate=`<form id="commission" class="panel stack"><h2>Hoa hồng của SCM</h2>
     <div class="spread"><label class="detail">Tỷ lệ riêng cho ${esc(s.name)} (%)<input name="rate" required inputmode="decimal" autocomplete="off" maxlength="6" placeholder="Nhập từ 0 đến 100" value="${s.rate==null?'':String(s.rate/100).replace('.',',')}"></label><button class="primary">Lưu tỷ lệ</button></div>
     ${t.unset?`<label class="choice"><input type="checkbox" name="applyUnset" ${!s.version?'required':''}><span>Áp dụng cho cả ${t.unset} đơn đã thu tiền chưa có tỷ lệ (${vnd(t.unsetGross)})</span></label>`:''}
@@ -438,7 +495,7 @@ const paths={
     ${t.unset?`<p class="info">${t.unset} đơn (${vnd(t.unsetGross)}) chưa có tỷ lệ. Tiền hàng đã tính vào doanh thu, chưa tính hoa hồng và công nợ.</p>`:''}
     ${t.review?`<p class="info">${t.review} đơn cần kiểm tra lại trên Sapo. Các đơn này tạm tách khỏi doanh thu và công nợ. Lịch sử chi tiền vẫn được giữ.</p>`:''}
     ${owner?setRate:''}
-    <section class="panel stack"><h2>Đối soát từng đơn</h2><p>Chỉ quyết toán khi đã xác nhận thu tiền và kho đã gửi hàng hoặc đưa vào Keep Stack. Các khoản chuyển cho đối tác được thực hiện ngoài website.</p>
+    <section class="panel stack"><h2>Đối soát từng đơn</h2><p>Chỉ quyết toán khi đã xác nhận thu tiền và SCM kiểm nhận đủ hàng. Phí chuyển về SCM do đối tác thanh toán. Các khoản chuyển cho đối tác được thực hiện ngoài website.</p>
     ${s.rows.map(r=>`<article class="rule tight"><div class="spread"><h3>${esc(r.number)} · ${vn(r.created)}</h3><div class="row">${state(r.stage)}${pill(financeStates[r.state],r.state==='paid'?'green':r.state==='due'?'blue':'amber')}</div></div>
      <div class="three"><div>Tiền hàng <b>${money(r.gross)}</b></div><div>SCM (${percent(r.rate)}) <b>${money(r.commission)}</b></div><div>Đối tác <b>${money(r.net)}</b></div></div>
      <div class="spread"><small>Đã kiểm tra lúc ${vn(r.checked)}</small>${btn('reconcile','Đối chiếu Sapo','back',r.id)}</div>
@@ -465,23 +522,22 @@ const paths={
    await refreshTool();tell('Đã ghi sổ khoản thanh toán cho đối tác.','good')
   }
   const feeText='20.000₫',shipFee=20000;
-  const shipStates={preparing:'Đang tạo yêu cầu',ready:'Chờ thanh toán phí ship',pending:'Chờ xác nhận phí ship',paid:'Đã trả phí · Chờ kho nhận',accepted:'Kho đang đóng gói',sent:'Đã gửi hàng',review:'SCM đang đối soát'};
+  const shipStates={preparing:'Đang tạo yêu cầu',ready:'Chờ thanh toán phí ship',pending:'Chờ xác nhận phí ship',paid:'Đã trả phí · Chờ SCM đóng gói',accepted:'SCM đang đóng gói',sent:'Đã gửi hàng',review:'SCM đang đối soát'};
   const shipToken=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
   const canShip=r=>r.state==='kept'&&!r.ship&&shipToken(r.id)&&typeof r.warehouseKey==='string'&&r.warehouseKey;
   const linesHtml=lines=>lines.map(l=>`<div class="spread"><b class="detail">${esc(l.name)}${l.variant?' · '+esc(l.variant):''}</b><span>× ${Number(l.quantity)}</span></div>`).join('');
   const shipRows=s=>s.rows.filter(canShip);
   function shipIntro(s){
    const ready=shipRows(s).length>0;
-   return `<section class="panel spread ship-offer"><div class="title detail"><span class="symbol">${icon('ship')}</span><div class="tight"><h2>Gom hàng cùng kho</h2><p><strong>${feeText} mỗi lượt gửi</strong>, kể cả khi gom nhiều đơn. Nhận trực tiếp tại kho miễn phí.</p>${ready?'':'<small>Chưa có hàng sẵn sàng gửi trên trang này.</small>'}</div></div>
+   return `<section class="panel spread ship-offer"><div class="title detail"><span class="symbol">${icon('ship')}</span><div class="tight"><h2>Gom hàng tại SCM</h2><p><strong>${feeText} mỗi lượt gửi</strong>, kể cả khi gom nhiều đơn. Bạn có thể yêu cầu ngay. SCM gửi khi đã gom đủ hàng.</p>${ready?'':'<small>Chưa có hàng sẵn sàng gửi trên trang này.</small>'}</div></div>
     <button type="button" data-action="composeShip" class="primary" ${ready?'':'disabled'}>Ship hàng Keep Stack</button></section>`
   }
   function showShipForm(){
    if(tool?.op!=='myStack')return;
-   const items=shipRows(tool.s),warehouses=new Map(items.map(r=>[r.warehouseKey,r.warehouse]));
+   const items=shipRows(tool.s);
    if(!items.length)throw Error('changed');
-   paint(`${btn('stackHome','Về Keep Stack','back','','back')}${header('Ship hàng Keep Stack','Chọn hàng cùng kho để gửi chung một kiện. Mỗi lượt gửi có phí cố định '+feeText+'.')}
+   paint(`${btn('stackHome','Về Keep Stack','back','','back')}${header('Ship hàng Keep Stack','SCM gửi chung một kiện khi đã đủ hàng. Mỗi lượt gửi có phí cố định '+feeText+'.')}
    <form id="ship-form" class="columns"><section class="panel stack ship-selection">
-    <label>Kho gửi<select name="warehouse">${[...warehouses].map(([key,name])=>`<option value="${esc(key)}">${esc(name)}</option>`).join('')}</select></label>
     <div class="spread"><h2>Hàng cần gửi</h2><button type="button" class="back" id="all-ship">Chọn tất cả</button></div>
     <div id="ship-items" class="tight"></div>${tool.s.more||tool.n>1?'<small>Danh sách chỉ gồm đơn trên trang Keep Stack đang xem.</small>':''}
    </section><section class="panel stack">
@@ -494,7 +550,7 @@ const paths={
     <button type="submit" class="primary">Xem lại yêu cầu</button></div>
    </section></form>`);
    const form=$('#ship-form'),all=$('#all-ship'),list=$('#ship-items'),submit=form.querySelector('[type=submit]');
-   const visible=()=>items.filter(r=>r.warehouseKey===form.elements.warehouse.value);
+   const visible=()=>items;
    const selected=()=>{
     const ids=new Set([...list.querySelectorAll(':checked')].map(c=>c.value));
     return visible().filter(r=>ids.has(r.id))
@@ -512,7 +568,7 @@ const paths={
     summary()
    }
    all.onclick=()=>{const on=selected().length!==visible().length;list.querySelectorAll('input').forEach(c=>c.checked=on);summary()};
-   list.onchange=summary;form.elements.warehouse.onchange=choices;choices();
+   list.onchange=summary;choices();
    form.oninput=e=>e.target.setCustomValidity('');
    form.onsubmit=e=>{
     e.preventDefault();
@@ -524,9 +580,9 @@ const paths={
     if(address.length<12||/[<>]/.test(address))elements.address.setCustomValidity('Nhập địa chỉ nhận hàng đầy đủ.');
     if(!form.reportValidity())return;
     run(async()=>{
-     const body=`<b>${esc(chosen[0].warehouse)} · 1 kiện</b><div class="ship-lines">${linesHtml(chosen.flatMap(r=>r.lines))}</div>
+     const body=`<b>SCM Hobby Store · 1 kiện</b><div class="ship-lines">${linesHtml(chosen.flatMap(r=>r.lines))}</div>
       <div class="address"><b>${esc(name)} · ${esc(phone)}</b><p>${esc(address)}</p></div>
-      <p>Kho sẽ dùng thông tin trên để giao hàng. Chỉ thanh toán phí ship ${feeText} qua QR Sapo. Vui lòng kiểm tra tổng tiền trước khi chuyển khoản.</p>`;
+      <p>SCM sẽ giao đến địa chỉ này khi đủ hàng. Chỉ thanh toán phí ship ${feeText} qua QR Sapo. Vui lòng kiểm tra tổng tiền trước khi chuyển khoản.</p>`;
      if(await ask('Kiểm tra yêu cầu gửi hàng',body,'Thanh toán '+feeText)){
       await shipPay(null,{ids:chosen.map(r=>r.id),name,phone,address})
      }
@@ -546,6 +602,8 @@ const paths={
    }else if(mine&&s==='pending'){
     action=btn('payShip','Mở lại đơn phí ship','primary',id);
     note='Nếu đã chuyển tiền, vui lòng đợi xác nhận và không chuyển lại.'
+   }else if(['paid','accepted'].includes(s)&&ship.ready===false){
+    note='Đã nhận yêu cầu. SCM sẽ gửi chung một kiện khi đủ hàng.'
    }else if(!mine&&s==='paid'){
     action=btn('acceptShip','Nhận yêu cầu gửi','primary',id);
     note='Nhận yêu cầu để xem địa chỉ giao hàng.'
@@ -689,7 +747,7 @@ const paths={
     throw Object.hasOwn(err,e.message)?e:Error('ship_retry')
    }
   }
-  const stages={requested:'Chờ bàn giao',kept:'Đang giữ tại kho',collected:'Đã nhận hàng',sent:'Đã gửi hàng'};
+  const stages={requested:'Chờ bàn giao',kept:'Đang giữ tại SCM',collected:'Đã nhận hàng',sent:'Đã gửi hàng'};
   function stackPage(s){
    const {id,customer,op}=tool,mine=op==='myStack',scm=!mine&&id==='scm';
    const name=mine?'':scm?'SCM Hobby Store':data.partners?.find(x=>x.id===id)?.name||data.name;
@@ -701,14 +759,15 @@ const paths={
     seen.add(r.ship.id);
     return shipActions(r.ship,mine)
    };
-   const actions=r=>`<div class="row">${mine&&!r.ship&&r.state==='kept'?btn('requestPickup','Yêu cầu nhận hàng','',r.id):''}
-    ${!r.ship&&r.state==='requested'?mine?btn('cancelPickup','Hủy yêu cầu nhận','',r.id):btn('releaseStack','Xác nhận đã giao','primary',r.id):''}
-    ${r.canRate?`<form class="row" data-review="${esc(r.id)}"><label>Đánh giá người bán<select name="stars" required><option value="">Chọn số sao</option>${[5,4,3,2,1].map(n=>`<option value="${n}">${n} sao</option>`).join('')}</select></label><button>Gửi đánh giá</button></form>`:r.stars?pill('Bạn đã đánh giá '+Number(r.stars)+'/5','green'):''}</div>`;
-   paint(`${toMain()}${header(mine?'Keep Stack & Đánh giá':'Keep Stack · '+name,mine?'Chọn giao tận nơi hoặc nhận trực tiếp tại kho.':'Đối chiếu khách và từng đơn trước khi giao. Chỉ gửi hàng sau khi đã thu phí ship.',refreshControl())}
+   const actions=r=>`<div class="row">${mine&&!r.ship&&r.ready!==false&&r.state==='kept'?btn('requestPickup','Yêu cầu nhận hàng','',r.id):''}
+    ${!r.ship&&r.state==='requested'?mine?btn('cancelPickup','Hủy yêu cầu nhận','',r.id):r.ready===false?'':btn('releaseStack','Xác nhận đã giao','primary',r.id):''}
+    </div>`;
+   const progress=r=>r.ship?(['accepted','paid'].includes(r.ship.state)&&r.ship.ready===false?'Đã nhận yêu cầu · Đang gom hàng':shipStates[r.ship.state]||'Cần kiểm tra'):r.ready===false&&r.state==='kept'?'SCM đang gom hàng':stages[r.state];
+   paint(`${toMain()}${header(mine?'Keep Stack của tôi':'Keep Stack · '+name,mine?'Yêu cầu ship ngay hoặc hẹn lấy tại SCM khi hàng đã sẵn sàng.':'Đối chiếu khách và từng đơn trước khi giao. Chỉ gửi hàng sau khi đã thu phí ship.',refreshControl())}
     <div class="stack">${mine?shipIntro(s):`<section class="panel stack">${filter}${scm?sync:''}</section>`}
-    ${s.rows.map(r=>`<article class="panel stack"><div class="spread"><div class="tight"><h3>${esc(r.warehouse)} · ${esc(r.number)}</h3><small>${mine?'':'Khách #'+esc(r.customer)+' · '}${vn(r.created)}</small></div>${r.ship?pill(shipStates[r.ship.state]||'Cần kiểm tra',['paid','accepted','sent'].includes(r.ship.state)?'green':'amber'):pill(stages[r.state],r.state==='requested'?'amber':'green')}</div>
+    ${s.rows.map(r=>`<article class="panel stack"><div class="spread"><div class="tight"><h3>${mine?'SCM Hobby Store':esc(r.warehouse)} · ${esc(r.number)}</h3><small>${mine?'':'Khách #'+esc(r.customer)+' · '}${vn(r.created)}</small></div>${pill(progress(r),r.ready===false||r.ship?.ready===false||r.state==='requested'?'amber':'green')}</div>
     ${shipToken(r.ship?.id)?`<small>Kiện #${r.ship.id.slice(0,8).toUpperCase()}</small>`:''}
-    <div class="tight rule">${linesHtml(r.lines)}</div>${shipment(r)}${actions(r)}</article>`).join('')||empty('box','Chưa có đơn phù hợp',mine?'Đơn sẽ xuất hiện khi kho xác nhận giữ hoặc gửi hàng cho tài khoản của bạn.':'Đơn Keep Stack của kho sẽ xuất hiện sau khi xác nhận giữ hàng.')}
+    <div class="tight rule">${linesHtml(r.lines)}</div>${shipment(r)}${actions(r)}</article>`).join('')||empty('box','Chưa có đơn phù hợp',mine?'Đơn Keep Stack sẽ xuất hiện sau khi SCM xác nhận thanh toán.':'Đơn Keep Stack của kho sẽ xuất hiện sau khi xác nhận giữ hàng.')}
     ${pager(s)}</div>`);
    if(!mine)$('#filter').onsubmit=e=>{e.preventDefault();run(()=>showTool('stack',id,1,e.target.elements.customer.value.trim()))};
    if(scm)$('#sync').onsubmit=e=>{e.preventDefault();run(()=>stackAction('syncStack',e.target.elements.orderId.value.trim()))};
@@ -716,7 +775,7 @@ const paths={
   }
   async function stackAction(op,id,stars){
    const r=tool.s.rows.find(x=>x.id===id),labels={requestPickup:'Yêu cầu nhận hàng',cancelPickup:'Hủy yêu cầu nhận',releaseStack:'Xác nhận đã giao',rateSeller:'Gửi đánh giá '+stars+' sao',syncStack:'Đồng bộ đơn'};
-   const hint={requestPickup:'Nhận trực tiếp tại kho miễn phí. Vui lòng liên hệ kho để hẹn thời gian đến lấy.',cancelPickup:'Hàng vẫn được giữ tại kho.',releaseStack:'Chỉ xác nhận khi khách đã nhận đủ phần hàng của kho này.',rateSeller:'Bạn chỉ được đánh giá một lần. Khách khác chỉ thấy điểm trung bình và tổng lượt.',syncStack:'SCM sẽ kiểm tra thanh toán và thông tin đơn trên Sapo.'};
+   const hint={requestPickup:'Nhận trực tiếp tại SCM miễn phí. Liên hệ SCM để hẹn giờ nhận.',cancelPickup:'Hàng vẫn được giữ tại kho.',releaseStack:'Chỉ xác nhận khi khách đã nhận đủ phần hàng của kho này.',rateSeller:'Bạn chỉ được đánh giá một lần. Khách khác chỉ thấy điểm trung bình và tổng lượt.',syncStack:'SCM sẽ kiểm tra thanh toán và thông tin đơn trên Sapo.'};
    if(!r&&op!=='syncStack')throw Error('changed');
    if(!await ask(labels[op]+'?',`<b>${r?esc(r.warehouse)+' · '+esc(r.number):'ID '+esc(id)}</b><p>${hint[op]}</p>`,'Xác nhận'))return;
    await api(op,{id,confirm:op,...(stars?{stars}:{})},true);
@@ -728,6 +787,10 @@ const paths={
    const {action,id}=b.dataset;
    run(async()=>{
     switch(action){
+     case 'delegate':return delegate(id);
+     case 'intake':return intake(id);
+     case 'intakePage':return intake(tool.view,Number(id));
+     case 'checkIntake':return inspectStock(Number(id));
      case 'finance':case 'stack':return showTool(action,id);
      case 'composeShip':return showShipForm();
      case 'stackHome':stackPage(tool.s);return refreshTool();
@@ -774,13 +837,7 @@ const paths={
   });
   const publicKey=new URLSearchParams(location.search).get('uy-tin');
   if(publicKey!==null){
-   try{
-    if(!/^(?:s-)?[0-9a-f]{20}$/.test(publicKey))throw Error();
-    const res=await fetch(endpoint+'/rating/'+publicKey,{credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(12000)});
-    if(!res.ok)throw Error();
-    const summary=await res.json();
-    if(!ended)paint(`<section class="center stack">${back}<div class="panel stack"><h1>Đánh giá người bán</h1><h2>${esc(rating(summary))}</h2><p>Điểm trung bình của kho này dựa trên đơn đã thanh toán và được xác nhận gửi hoặc giữ tại kho. Mỗi khách chỉ được đánh giá một lần cho mỗi đơn tại kho.</p>${publicLink(summary.url)}</div></section>`)
-   }catch{if(!ended)paint(`<section class="center stack">${back}<p>Chưa xem được đánh giá cho sản phẩm này.</p></section>`)}
+   paint(`<section class="center stack">${back}<h1>SCM Hobby Store</h1><p>SCM tiếp nhận, kiểm tra và giao hàng. Vui lòng liên hệ SCM nếu cần hỗ trợ.</p></section>`);
    return
   }
   await run(reload)

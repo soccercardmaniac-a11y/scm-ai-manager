@@ -91,7 +91,6 @@ def _available(tx,cid,ids):
         r=tx.one('SELECT * FROM scma_partner_stack WHERE token=? AND valid=1 AND customer=?',token,cid)
         require(r,'forbidden',403)
         require(r['state']=='kept' and not stack.reserved(tx,r),'ship_busy')
-        require(not rows or r['seller']==rows[0]['seller'],'ship_warehouse')
         rows.append(r)
     return rows
 
@@ -114,10 +113,8 @@ def _authorized(tx,key,cid,owner,op):
     require(q,'forbidden',403)
     if op in ('payShip','cancelShip'):
         require(q['customer']==cid,'forbidden',403)
-    elif not owner:
-        from scm_partner import require_partner
-        require(cid==q['seller'],'forbidden',403)
-        require_partner(tx,cid)
+    else:
+        require(owner,'forbidden',403)
     return q
 
 
@@ -207,7 +204,7 @@ def _start(engine,cid,data):
             _verify(tx,rows,originals,t)
             tx.do("""INSERT INTO scma_shipment(id,seller,customer,name,phone,address,started,expires,n,state,sku)
                     VALUES(?,?,?,?,?,?,?,?,?,'preparing',?)""",
-                    key,rows[0]['seller'],cid,name,phone,address,t,t+LEASE,len(rows),
+                    key,'scm',cid,name,phone,address,t,t+LEASE,len(rows),
                     'SCM-WIN-SHIP-'+secrets.token_hex(12).upper())
             for r in rows:
                 tx.do('INSERT INTO scma_ship_line(shipment,seller,oid,origin) VALUES(?,?,?,?)',
@@ -382,6 +379,7 @@ def _fulfil(engine,key,cid,owner,op,data):
         require(q['state']==need,'changed')
         rows=_rows(tx,key)
         require(len(rows)==q['n'],'changed')
+        require(all(stack.ready(tx,r) for r in rows),'ship_waiting')
     originals=_originals(api,rows)
     with api.client() as c:
         order,transactions=_read_fee(api,c,q['oid'])
@@ -390,7 +388,8 @@ def _fulfil(engine,key,cid,owner,op,data):
         require(_authorized(tx,key,cid,owner,op)==q,'changed')
         rows=_rows(tx,key)
         require(len(rows)==q['n'] and all(r['customer']==q['customer'] and
-                r['seller']==q['seller'] for r in rows),'changed')
+                q['seller'] in ('scm',r['seller']) for r in rows),'changed')
+        require(all(stack.ready(tx,r) for r in rows),'ship_waiting')
         _verify(tx,rows,originals,now)
         payment=_evidence(q,q['oid'],order,transactions,now)
         require(payment['state']=='paid' and payment['ref']==q['ref'] and
@@ -404,7 +403,7 @@ def _fulfil(engine,key,cid,owner,op,data):
             tx.do("UPDATE scma_shipment SET state='accepted' WHERE id=?",key)
         else:
             for r in rows:
-                if r['lot']:pay.collected(tx,r['lot'],now,shipment=key)
+                stack.collect(tx,r,now,shipment=key)
                 require(tx.do("""UPDATE scma_partner_stack SET state='collected',token=?
                          WHERE token=? AND state='kept' AND valid=1""",
                          secrets.token_hex(16),r['token']).rowcount==1,'changed')

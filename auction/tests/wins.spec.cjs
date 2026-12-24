@@ -117,7 +117,7 @@ test('Liquid-safe inline script, authenticated wins only, mobile countdown and n
 test('empty view has auction link and verifies identity again after BFCache restoration',async t=>{
  const f=await mount(t,{lots:[]});
  assert.equal(await f.page.getByRole('link',{name:/Xem phiên đấu giá/}).getAttribute('href'),'/dau-gia');
- assert.equal(await f.page.getByRole('link',{name:'Kho Keep Stack của tôi'}).getAttribute('href'),'/dau-gia?doi-tac=1&kho=1');
+ assert.equal(await f.page.getByRole('link',{name:'Kho Keep Stack của tôi'}).getAttribute('href'),'/dau-gia?kho=1');
  f.lots=[win];
  await f.page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
  await f.page.locator('.sw-pay').waitFor();
@@ -143,13 +143,14 @@ test('retail requires explicit opt-in and displays combined amount',async t=>{
  assert.deepEqual(f.cart,cartOf(retail,line));
  assert.deepEqual([f.adds,f.navigated],[1,1])
 });
-test('two-warehouse notice on combined payment only for cross-warehouse lines',async t=>{
+test('mixed and normal carts show identical SCM terms without warehouse hints',async t=>{
  const supplies={...retail,sku:'SCM-SP-12345678'};
- for(const [partnerSupply,item,mixed] of [[true,retail,true],[false,supplies,true],[true,supplies,false],[false,retail,false]]){
+ for(const [partnerSupply,item] of [[true,retail],[false,supplies],[true,supplies],[false,retail]]){
   const f=await mount(t,{cart:cartOf(item),lots:[{...win,partnerSupply}]});
-  assert.equal((await f.status()).includes('Kho Supplies'),partnerSupply);
+  assert.doesNotMatch(await f.status(),/Kho Supplies|đối tác|giao riêng|nhiều kho/);
   await f.pay();await f.error();
-  assert.equal(/mỗi kho sẽ giao riêng.*một lần.*phí giao hàng không đổi.*Keep Stack miễn phí/.test(f.confirm[0]),mixed);
+  assert.doesNotMatch(f.confirm[0],/mỗi kho|đối tác|giao riêng|nhiều kho/);
+  assert.match(f.confirm[0],/Thanh toán một lần.*SCM sẽ gửi khi đủ hàng.*Keep Stack/);
   assert.deepEqual([f.adds,f.navigated],[0,0])
  }
 });
@@ -225,10 +226,10 @@ test('singles and mixed warehouse carts keep one payment without promising two p
  const supply={...retail,sku:'SCM-SP-CASE-1',variant_id:58889};
  for(const [won,items] of [[win,[single]],[{...win,partnerSingle:true},[retail,supply,single]],[{...win,partnerSupply:true},[single]]]){
   const f=await mount(t,{cart:cartOf(...items),lots:[won]});
-  if(won.partnerSingle)assert.match(await f.status(),/Thẻ lẻ/);
+  assert.doesNotMatch(await f.status(),/đối tác|Kho Supplies|giao riêng/);
   await f.pay();await f.error();
-  assert.match(f.confirm[0],/nhiều kho.*giao riêng.*một lần/);
-  assert.doesNotMatch(f.confirm[0],/2 kiện|hai kiện/);
+  assert.match(f.confirm[0],/một lần.*SCM sẽ gửi khi đủ hàng/);
+  assert.doesNotMatch(f.confirm[0],/2 kiện|hai kiện|nhiều kho|giao riêng|đối tác/);
   assert.deepEqual([f.adds,f.navigated],[0,0])
  }
 });
@@ -403,14 +404,14 @@ test('four DAKA boxes default to a 700k order, free shipping, one checkout, firs
  assert.deepEqual(f.batches,[boxes.map(i=>i.id)]);
  assert.deepEqual([f.tickets,f.adds,f.navigated,f.cart.total_price,f.cart.item_count],[0,4,1,700000,4])
 });
-test('a pending 170k order and partner wins are excluded from the remaining 530k purchase',async t=>{
- const lots=[...boxes.slice(0,3),{...boxes[3],checkoutStatus:'pending'},
-  {...win,partnerSingle:true},{...win,partnerSupply:true},{...win,paused:true},{...win,checkoutStatus:'review'}];
+test('SCM and two partner wins are combined, pending, paused and review rows stay separate',async t=>{
+ const lots=[boxes[0],{...boxes[1],partnerSupply:true},{...boxes[2],partnerSingle:true},
+  {...boxes[3],checkoutStatus:'pending'}, {...win,paused:true},{...win,checkoutStatus:'review'}];
  const f=await mount(t,{lots,cart:cartOf(lotLine(boxes[1]))});
  assert.equal(await f.page.locator('.sw-resume').count(),1);
  assert.equal(await f.page.getByRole('checkbox').count(),3);
  const panel=await f.page.locator('.sw-batch').innerText();
- assert.match(panel,/530\.000/);assert.match(panel,/đã có đơn/);assert.match(panel,/đối tác/);
+ assert.match(panel,/530\.000/);assert.match(panel,/đã có đơn/);assert.match(panel,/1 mã QR/);assert.doesNotMatch(await f.status(),/giao riêng|nhiều kho|đối tác|Kho Supplies/);
  await f.page.locator('.sw-submit').click();
  await f.page.waitForURL(shop+'/checkout');
  assert.deepEqual(f.batches,[boxes.slice(0,3).map(i=>i.id)]);
@@ -504,7 +505,21 @@ test('Keep Stack links, shipping status and tracking stay separate from checkout
  const f=await mount(t,{lots:saved});
  const ship=f.page.getByRole('link',{name:'Ship hàng Keep Stack',exact:true});
  assert.equal(await ship.count(),1);
- assert.equal(await ship.getAttribute('href'),'/dau-gia?doi-tac=1&kho=1');
- for(const label of ['20.000₫','Kho đang đóng gói','GHN-2026','Đã nhận hàng'])assert.ok((await f.status()).includes(label));
+ assert.equal(await ship.getAttribute('href'),'/dau-gia?kho=1');
+ for(const label of ['20.000₫','SCM đang đóng gói','GHN-2026','Đã nhận hàng'])assert.ok((await f.status()).includes(label));
+ assert.deepEqual([f.tickets,f.adds,f.navigated],[0,0,0])
+});
+
+test('buyer sees one neutral shipping status for every warehouse',async t=>{
+ const lots=boxes.map((b,k)=>({...b,status:'paid',fulfillment:'ship',paid:true,partnerSingle:k===1,
+   partnerSupply:k===2,deliveryStatus:['preparing','preparing','ready','sent'][k],deliveryTracking:k===3?'GHN-99112':'SECRET'}));
+ const f=await mount(t,{lots});
+ const details=await f.status();
+ assert.match(details,/SCM đang chuẩn bị đơn và sẽ gửi khi đủ hàng/);
+ assert.match(details,/SCM đã gom đủ hàng/);
+ assert.match(details,/SCM đã gửi hàng/);
+ assert.match(details,/Mã vận đơn GHN-99112/);
+ assert.doesNotMatch(details,/SECRET/);
+ assert.doesNotMatch(details,/đối tác|nhiều kho|Kho Supplies|giao riêng/);
  assert.deepEqual([f.tickets,f.adds,f.navigated],[0,0,0])
 });

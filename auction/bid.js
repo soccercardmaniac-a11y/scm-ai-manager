@@ -45,7 +45,7 @@ const logged=!!account;
 let offset=0;
 const clock=()=>Math.floor((Date.now()+offset)/1000);
 pick('proof')?.remove();
-const deskPath='/dau-gia?quan-tri=1',partnerPath='/dau-gia?doi-tac=1'+(params.get('kho')==='1'?'&kho=1':'');
+const deskPath='/dau-gia?quan-tri=1',partnerPath=params.get('kho')==='1'?'/dau-gia?kho=1':'/dau-gia?doi-tac=1';
 function make(tag,text,cls){const el=document.createElement(tag);if(text!==undefined)el.textContent=text;if(cls)el.className=cls;return el}
 const p=t=>make('p',t);
 function button(label,action,cls='sl-btn'){let b=make('button',label,cls);b.type='button';b.addEventListener('click',action);return b}
@@ -131,15 +131,16 @@ function galleryFor(item,path){
 }
 async function management(partner=false){
  const seller=partner&&params.has('uy-tin');
- const heading=seller?'Đánh giá người bán':partner?partnerPath.includes('&kho=1')?'Keep Stack':'Đối tác SCM':'Quản lý đấu giá';
+ const heading=seller?'SCM Hobby Store':partner?partnerPath.includes('?kho=1')?'Keep Stack':'Đối tác SCM':'Quản lý đấu giá';
  document.title=heading+' | SCM Hobby Store';
  const shell=make('div');shell.style.cssText='max-width:1280px;margin:auto;padding:16px 0';
  const back=make('a','← Đấu giá thẻ','sl-link');back.href='/dau-gia';
  const area=make('div');area.append(p('Đang tải…'));shell.append(back,make('h1',heading),area);
  root.querySelector('.sl-wrap').replaceChildren(shell);
- if(!logged&&!seller){
+ if(seller){area.replaceChildren(p('SCM hỗ trợ mọi đơn hàng trên website.'));return}
+ if(!logged){
   const login=make('a','Đăng nhập SCM','sl-btn');login.href='/account/login?returnUrl='+encodeURIComponent(partner?partnerPath:deskPath);
-  area.replaceChildren(p(partner?partnerPath.includes('&kho=1')?'Đăng nhập để xem Keep Stack và đánh giá đơn của bạn.':'Đăng nhập bằng tài khoản SCM để liên kết hoặc quản lý kho.':'Đăng nhập bằng tài khoản quản lý của cửa hàng.'),login);return
+  area.replaceChildren(p(partner?partnerPath.includes('?kho=1')?'Đăng nhập để xem Keep Stack của bạn.':'Đăng nhập bằng tài khoản SCM để liên kết hoặc quản lý kho.':'Đăng nhập bằng tài khoản quản lý của cửa hàng.'),login);return
  }
  try{
   if(partner){
@@ -190,7 +191,8 @@ const needsEmail=()=>state?.email?.present!==true;
 const needsProfile=()=>needsPhone()||needsEmail();
 const sale=i=>i.sale===true&&!i.practice;
 const active=i=>sale(i)&&!i.paused&&i.status==='open'&&i.end>clock();
-const payable=i=>sale(i)&&!i.paused&&i.winner&&i.status==='won'&&i.deadline>clock();
+const payBy=i=>Math.min(i.deadline,i.checkoutGroupDeadline||i.deadline);
+const payable=i=>sale(i)&&!i.paused&&i.winner&&i.status==='won'&&payBy(i)>clock();
 const owned=i=>sale(i)&&i.winner;
 const watch=i=>sale(i)&&(i.myMax||i.winner);
 const opened=i=>active(i)&&i.proxy&&i.deposit===0&&!i.readOnly&&i.next>=1&&i.next<=cap;
@@ -456,6 +458,7 @@ function paymentHours(i){
 function paymentLabel(i){
  if(i.status==='expired')return 'Đã hết hạn thanh toán';
  if(i.status==='paid'){
+  if(i.deliveryStatus==='sent'||i.stackShipment?.state==='sent')return 'Đã bàn giao vận chuyển';
   if(i.collectedAt)return i.fulfillment==='ship'?'Đã bàn giao vận chuyển':'Đã nhận hàng';
   if(i.fulfillment==='stack')return 'Đã thanh toán · Keep Stack';
   if(i.fulfillment==='ship')return 'Đã thanh toán · Giao hàng';
@@ -467,14 +470,14 @@ function paymentLabel(i){
 }
 function renderWins(all){
  const wins=logged&&state.verified?all.filter(owned):[];
- const unpaid=wins.filter(payable).sort((a,b)=>a.deadline-b.deadline);
+ const unpaid=wins.filter(payable);
  const alerts=pick('alerts'),section=pick('wins'),badge=pick('badge');
  alerts.replaceChildren();section.replaceChildren();section.hidden=!wins.length;
  badge.hidden=!unpaid.length;badge.textContent=unpaid.length||'';
  if(!wins.length)return;
  if(unpaid.length){
-  const first=unpaid[0],banner=link('','/cart','sl-alert');
-  const text=make('div');text.append(make('strong',unpaid.length+' món thắng đang chờ thanh toán'),countdown('Hạn gần nhất còn',first.deadline));
+  const banner=link('','/cart','sl-alert');
+  const text=make('div');text.append(make('strong',unpaid.length+' món thắng đang chờ thanh toán'),countdown('Hạn gần nhất còn',Math.min(...unpaid.map(payBy))));
   banner.append(text,make('span','Mở giỏ →'));alerts.append(banner)
  }
  section.append(make('h2','Món bạn thắng'));
@@ -486,13 +489,14 @@ function winnerInfo(i,box){
  box.append(make('div',paymentLabel(i),'sl-state'));
  if(i.status==='paid'){
   if(i.collectedAt)box.append(p('Bàn giao lúc '+when(i.collectedAt)));
-  else if(i.fulfillment==='stack')box.append(p('SCM giữ món này miễn phí tại cửa hàng. Bạn có thể nhận sau hoặc gom thêm hàng.'));
+  else if(i.fulfillment==='stack')box.append(link(i.stackShipment?'Xem yêu cầu gửi hàng':'Ship hàng Keep Stack','/dau-gia?kho=1'));
+  else if(i.fulfillment==='ship'&&i.deliveryStatus!=='sent')box.append(p(i.deliveryStatus==='ready'?'SCM đã gom đủ hàng, đang chuẩn bị gửi.':'SCM đang chuẩn bị đơn và sẽ gửi khi đủ hàng.'));
   return
  }
  if(i.status==='expired')return;
  if(review||pending)box.append(p('Nếu đã chuyển khoản, đừng chuyển lại. Kiểm tra trạng thái trong giỏ hàng.'));
  if(!payable(i))return;
- box.append(countdown('Thời gian thanh toán còn',i.deadline),p('Thanh toán trong '+paymentHours(i)+' giờ từ lúc thắng, trước '+when(i.deadline)+' (giờ Việt Nam)'),link(review||pending?'Xem giao dịch trong giỏ':'Thanh toán '+vnd(i.due??i.price)+' trong giỏ','/cart'))
+ box.append(countdown('Thời gian thanh toán còn',payBy(i)),p((i.checkoutGroup?'Hạn đơn gộp ':'Thanh toán trong '+paymentHours(i)+' giờ từ lúc thắng, trước ')+when(payBy(i))+' (giờ Việt Nam)'),link(review||pending?'Xem giao dịch trong giỏ':'Thanh toán '+vnd(i.due??i.price)+' trong giỏ','/cart'))
 }
 function actions(i,box){
  if(i.practice){
@@ -502,7 +506,7 @@ function actions(i,box){
  if(i.paused){if(filter==='wins')box.append(p(msg.review));return}
  if(i.winner){if(filter==='wins'&&logged&&state.verified)winnerInfo(i,box);return}
  if(i.status==='upcoming'){box.append(p('Bắt đầu lúc '+when(i.start)));return}
- if(i.ownListing){box.append(p(i.partnerSingle?'Phiên của bạn · Thẻ lẻ':'Phiên của bạn · Kho Supplies'));return}
+ if(i.ownListing){box.append(p(i.category==='single'?'Phiên của bạn · Thẻ lẻ':'Phiên của bạn · Kho Supplies'));return}
  if(!active(i)||state.auctionBanned||stale())return;
  const cta=en?'Place bid':'Đấu giá';
  if(state.manager){
@@ -596,7 +600,6 @@ function productInfo(i){
  fact(cards,'thẻ','Mỗi pack');
  if(packs&&cards)fact((boxes||1)*packs*cards,'thẻ','Tổng cộng');
  if(direct)block.append(make('h3',facts.childElementCount||notes||referencePrice?'Cấu hình sản phẩm':'Chi tiết sản phẩm'));
- if(i.partnerSingle||i.partnerSupply)block.append(p('Đơn có hàng từ nhiều kho được thanh toán một lần và giao riêng theo từng kho.'));
  if(facts.childElementCount)block.append(facts);
  if(referencePrice)block.append(pair('Giá tham khảo',vnd(referencePrice)));
  for(const text of [notes,i.description]){
@@ -635,7 +638,6 @@ function lot(i){
   }
  }else title.textContent=labelOf(i);
  info.append(head,title);
- if(i.sellerRating?.count)info.append(p('★ '+i.sellerRating.score+'/5 · '+i.sellerRating.count+(en?' seller ratings':' đánh giá người bán')));
  const amount=i.price??i.opening;
  const price=make('div',undefined,!direct&&amount>=1e7?'sl-price sl-long':'sl-price');
  price.append(p(stale()&&active(i)?'Giá gần nhất':!i.bids?'Giá khởi điểm':i.status==='open'?'Giá hiện tại':'Giá chốt'),make('strong',vnd(amount)));
@@ -657,7 +659,7 @@ function lot(i){
   if(active(i)&&!stale())info.append(pair('Bước giá hiện tại',vnd(i.step||stepFor(i.price))))
  }
  actions(i,info);
- if(direct&&(i.description||i.specs||i.partnerSupply||i.partnerSingle))info.append(productInfo(i));
+ if(direct&&(i.description||i.specs))info.append(productInfo(i));
  article.append(info);return article
 }
 const filters=[['all','Tất cả'],['open','Đang mở'],['mine','Của tôi'],['winning',en?'Winning':'Đang thắng'],['outbid',en?'Outbid':'Đang thua'],['wins','Đã thắng']];
@@ -923,7 +925,7 @@ async function reload(force=false){
 root.querySelector('[data-sl="close"]').onclick=()=>{if(!busy)modal.close()};
 modal.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
 modal.addEventListener('close',()=>{phoneScreen='';phoneSignature='';editing=null;body.replaceChildren();pick('error').textContent='';if(!busy&&Date.now()-lastReload>3000)reload()});
-if(params.get('doi-tac')==='1'){management(true);return}
+if(params.get('doi-tac')==='1'||params.get('kho')==='1'){management(true);return}
 if(params.get('quan-tri')==='1'){management();return}
 const lang=pick('lang');
 lang.value=en?'en':'vi';

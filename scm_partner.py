@@ -80,15 +80,11 @@ def decorate(tx,out,cid):
                  FROM scma_partner_lot p LEFT JOIN scma_partner_single s ON p.cid=s.cid
                  WHERE p.lot IN ("""+marks+")",*ids)
         assignments.update((a['lot'],a) for a in rows)
-    scores={}
     for item in out['lots']:
         assignment=assignments.get(item['id'])
-        if assignment:
+        if assignment and assignment['cid']==cid:
+            item['ownListing']=True
             item['partnerSingle' if assignment['singles'] else 'partnerSupply']=True
-            seller=assignment['cid']
-            if seller not in scores:scores[seller]=stack.rating(tx,seller)
-            if scores[seller]['count']:item['sellerRating']=scores[seller]
-            if cid==seller:item['ownListing']=True
 
 
 def _lots(tx,cid,now,lot=None):
@@ -192,6 +188,35 @@ def _create_lot(engine,cid,data):
         return dict(id=lot,shareCode=_lots(tx,cid,t,lot)[0]['shareCode'])
 
 
+def _categories(info,kind):
+    known=info.get('partners',{})
+    if kind=='single':
+        options=known.get('singles',catalog.SINGLE_CATEGORIES)
+        return [cat for cat in catalog.SINGLE_CATEGORIES if cat in options]
+    return known['available'] if known.get('state') in ('verified','partial') else catalog.CATEGORIES
+
+
+def _delegate(tx,owner,who):
+    require(type(who) is str and re.fullmatch('[1-9][0-9]{0,18}',who) and who!=owner,'invalid')
+    partner=active(tx,who)
+    require(partner and not scm_nonpayment.blocked(tx,who),'changed')
+    return partner
+
+
+def _record_delegate(tx,cid,who,data,t):
+    # Bind the manager's idempotency key to exactly one seller and payload.
+    # This is an intent, not evidence that a product was published in Sapo.
+    key=data.get('key')
+    require(type(key) is str and re.fullmatch('[0-9a-f-]{36}',key),'invalid')
+    values={k:v for k,v in data.items() if k!='proof'}
+    digest=hashlib.sha256(json.dumps(values,sort_keys=True).encode()).hexdigest()
+    old=tx.one('SELECT * FROM scma_staff_log WHERE opid=?',key)
+    if old:
+        require(old['action']=='catalogFor' and old['cid']==cid and old['digest']==digest,'duplicate')
+    else:
+        tx.do('INSERT INTO scma_staff_log VALUES(?,?,?,?,?,?)',key,cid,digest,t,'catalogFor',who)
+
+
 def handle(secret,engine,info,data):
     require(type(data) is dict and type(data.get('op')) is str,'invalid',400)
     require(type(data.get('proof')) is dict,'session',401)
@@ -201,7 +226,13 @@ def handle(secret,engine,info,data):
     throttle('supplies:'+cid,100)
     db=engine.db
     op=data['op']
-    import scm_stack_ship
+    import scm_stack_ship,scm_intake
+    if op in scm_intake.OPS:
+        require(owner,'forbidden',403)
+        if op!='intake':
+            require(scm_desk.ready(engine) and engine.provider is not None,'offline')
+            throttle('intake:'+cid,60)
+        return scm_intake.handle(engine,cid,owner,data)
     if op in scm_stack_ship.OPS:
         require(scm_desk.ready(engine) and engine.provider is not None,'offline')
         throttle('partner-update:'+cid,30)
@@ -228,14 +259,14 @@ def handle(secret,engine,info,data):
                             assignments=orders.owner_summary(tx))
             if not active(tx,cid):return dict(role='member')
             p=require_partner(tx,cid)
-            known=info.get('partners',{})
-            if p['kind']=='single':
-                options=known.get('singles',catalog.SINGLE_CATEGORIES)
-                options=[cat for cat in catalog.SINGLE_CATEGORIES if cat in options]
-            else:
-                options=known['available'] if known.get('state') in ('verified','partial') else catalog.CATEGORIES
+            options=_categories(info,p['kind'])
             return dict(role='partner',name=p['name'],kind=p['kind'],rating=stack.rating(tx,cid),wide=False,categories=options,
                         products=catalog.list_products(tx,cid),lots=_lots(tx,cid,t))
+        if op=='catalogFor':
+            require(owner,'forbidden',403)
+            who=data.get('id')
+            p=_delegate(tx,cid,who)
+            return dict(id=who,name=p['name'],kind=p['kind'],categories=_categories(info,p['kind']))
         if op=='pair':
             require(not owner,'forbidden',403)
             throttle('supplies-pair:'+cid,6)
@@ -245,6 +276,13 @@ def handle(secret,engine,info,data):
             if op!='inspect':return _permission(tx,cid,op,data,t)
             who=_target(tx,data,t)
             previous=_warehouse(tx,who)
+        elif op=='createProduct' and 'partnerId' in data:
+            require(owner and data.get('confirm')==op,'forbidden',403)
+            require(scm_desk.ready(engine) and engine.provider is not None,'offline')
+            throttle('supplies-create:'+cid,12)
+            who=data['partnerId']
+            _delegate(tx,cid,who)
+            _record_delegate(tx,cid,who,data,t)
         else:
             require(not owner,'forbidden',403)
             require_partner(tx,cid)
@@ -258,6 +296,8 @@ def handle(secret,engine,info,data):
     require(scm_desk.ready(engine) and engine.provider is not None,'offline')
     if op=='orderState':return orders.change(engine,cid,data)
     require(op in ('createLot','createProduct') and data.get('confirm')==op,'forbidden',403)
+    if owner:
+        return catalog.create(engine,who,{k:v for k,v in data.items() if k!='partnerId'})
     throttle('supplies-create:'+cid,12)
     if op=='createLot':return _create_lot(engine,cid,data)
     return catalog.create(engine,cid,data)

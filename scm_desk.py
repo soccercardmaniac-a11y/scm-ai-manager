@@ -343,9 +343,12 @@ def lots(tx,now,sale_mode=False):
                      ON c.lot=i.id LEFT JOIN scma_specs p ON p.lot=i.id ORDER BY i.updated DESC,i.id""")
     active={l['id']:l for l in tx.rows('SELECT * FROM scma_lot ORDER BY start DESC')}
     sales=scm_auctions.admin(tx,now) if sale_mode else {}
-    partners={r['lot']:r['name'] for r in tx.rows('SELECT p.lot,a.name FROM scma_partner_lot p JOIN scma_partner a ON a.cid=p.cid')}
+    partners={r['lot']:r for r in tx.rows("""SELECT p.lot,p.cid,a.name,s.code FROM scma_partner_lot p
+                JOIN scma_partner a ON a.cid=p.cid LEFT JOIN scma_partner_stock s ON s.lot=p.lot""")}
     for item in items:
-        if item['id'] in partners:item['partnerName']=partners[item['id']]
+        partner=partners.get(item['id'])
+        if partner:
+            item.update(partnerName=partner['name'],partnerId=partner['cid'],stockCode=partner['code'])
         specs=item.pop('specs')
         if specs:item['specs']=json.loads(specs)
         item['photos']=json.loads(item['photos'])
@@ -395,7 +398,60 @@ def revision(tx,data):
     return item
 
 
+def _assignable(tx):
+    return [p for p in tx.rows("""SELECT p.cid AS id,p.name,
+            CASE WHEN s.cid IS NULL THEN 'supplies' ELSE 'single' END AS kind
+            FROM scma_partner p LEFT JOIN scma_partner_single s ON p.cid=s.cid
+            WHERE p.active=1 ORDER BY p.name,p.cid""") if not scm_nonpayment.blocked(tx,p['id'])]
+
+
+def _check_assignment(tx,lot):
+    import scm_partner
+    row=tx.one("""SELECT p.cid,c.category FROM scma_partner_lot p
+                  LEFT JOIN scma_category c ON c.lot=p.lot WHERE p.lot=?""",lot)
+    if row:
+        partner=scm_partner.active(tx,row['cid'])
+        require(partner and not scm_nonpayment.blocked(tx,row['cid']),'partner_inactive')
+        require(row['category']==partner['kind'],'partner_category')
+
+
+def _assign(tx,data,t,cid):
+    """One owner command for unassigned drafts. No public ownership transfers."""
+    import scm_partner_stock
+    require(data.get('confirm')=='assignPartner','confirm')
+    require(data.keys()<={'op','proof','key','confirm','partnerId','items'},'invalid')
+    who=data.get('partnerId')
+    partner=next((p for p in _assignable(tx) if p['id']==who and who!=cid),None)
+    require(partner,'partner_inactive')
+    rows=data.get('items')
+    require(type(rows) is list and 1<=len(rows)<=50,'invalid')
+    lots=[]
+    for row in rows:
+        require(type(row) is dict and row.keys()<={'id','rev','stockCode'},'invalid')
+        item=revision(tx,row)
+        lot=item['id']
+        require(item['phase']=='draft' and not scm_nonpayment.source(tx,lot)
+                and not tx.one('SELECT 1 FROM scma_partner_lot WHERE lot=?',lot)
+                and not tx.one('SELECT 1 FROM scma_sale WHERE lot=?',lot),'locked')
+        category=tx.one('SELECT category FROM scma_category WHERE lot=?',lot)
+        kind=category['category'] if category else scm_categories.infer(item['title'])
+        require(partner['kind']==kind,'partner_category')
+        if not category:scm_categories.store(tx,lot,kind)
+        tx.do('INSERT INTO scma_partner_lot(lot,cid) VALUES(?,?)',lot,who)
+        if kind=='single':
+            scm_partner_stock.claim_lot(tx,who,lot,row.get('stockCode'))
+        else:
+            require('stockCode' not in row,'invalid')
+        require(tx.do("""UPDATE scma_item SET rev=rev+1,updated=?
+                       WHERE id=? AND rev=? AND phase='draft'""",t,lot,item['rev']).rowcount==1,'changed')
+        lots.append(lot)
+    return lots
+
+
 def save(db,tx,data,t):
+    # Partner linkage always needs a separate verified assignment or a
+    # partner-owned create command. Never consume owner fields on a stale edit.
+    require(not data.keys() & {'partnerId','partnerName','partnerKind','seller'},'invalid')
     old=revision(tx,data) if data.get('id') else None
     require(not old or old['phase']=='draft','locked')
     title=string(data.get('title'),155)
@@ -427,6 +483,10 @@ def save(db,tx,data,t):
         tx.do("UPDATE scma_item SET title=?,description=?,photos=?,start=?,stop=?,opening=?,step=?,rev=rev+1,updated=? WHERE id=?",
               *values,t,old['id'])
         if 'category' in data:scm_categories.store(tx,old['id'],data['category'])
+        if sale_mode:
+            import scm_partner_stock
+            _check_assignment(tx,old['id'])
+            scm_partner_stock.check_publish(tx,old['id'])
         if 'specs' in data:set_specs(tx,old['id'],data['specs'])
         return old['id']
     lot='SCM-'+secrets.token_hex(6).upper()
@@ -455,7 +515,7 @@ def overview(engine):
             withdrawals=tx.rows("SELECT id,cid,amount,at,status,payout FROM scma_withdrawal ORDER BY CASE WHEN status IN ('pending','approved') THEN 0 ELSE 1 END,at DESC"),
             review=tx.rows("SELECT lot,cid,oid,amount,code,kind,created FROM scma_intent WHERE status='review' ORDER BY created DESC"))
         if sale_mode:
-            out.update(housekeeping=engine.info.get('housekeeping'),maximum=scm_auctions.LIMIT,paymentHours=scm_auctions.PAYMENT_HOURS,phoneMode=scm_phone.mode(),
+            out.update(assignablePartners=_assignable(tx),housekeeping=engine.info.get('housekeeping'),maximum=scm_auctions.LIMIT,paymentHours=scm_auctions.PAYMENT_HOURS,phoneMode=scm_phone.mode(),
                        phones=[] if scm_phone.mode()=='contact' else scm_phone.queue(tx,t),
                        smsActive=scm_sms.ready(),smsLimit=scm_sms.daily_limit(),signupState=engine.info.get("store_signup"),
                        bands=(*scm_auctions.BANDS,(scm_auctions.LIMIT+1,scm_auctions.increment(scm_auctions.LIMIT))))
@@ -635,6 +695,7 @@ def write(engine,tx,data,t,op,checked,cid):
         require(item['phase'] in phases,'locked')
         if op in ('preview','publish','publishSale','publishNow'):
             import scm_partner_stock
+            _check_assignment(tx,id_)
             scm_partner_stock.check_publish(tx,id_)
             if sale_mode and scm_nonpayment.source(tx,id_):
                 require(checked==id_,'review')
@@ -699,7 +760,14 @@ def mutate(engine,cid,data):
         if old:return old
         t=db.now()
         db.advance(tx,t)
-        subject=write(engine,tx,data,t,op,checked,cid)
+        if op=='assignPartner':
+            require(getattr(db,'bid_mode',False),'offline')
+            subjects=_assign(tx,data,t,cid)
+            for n,lot in enumerate(subjects[1:],1):
+                tx.do('INSERT INTO scma_staff_log VALUES(?,?,?,?,?,?)',key+'/'+str(n),cid,digest,t,op,lot)
+            subject=subjects[0]
+        else:
+            subject=write(engine,tx,data,t,op,checked,cid)
         tx.do('INSERT INTO scma_staff_log VALUES(?,?,?,?,?,?)',key,cid,digest,t,op,subject)
         return {'id':subject,'saved':True}
 
@@ -785,19 +853,8 @@ def install(mcp,secret,engine,info):
 
     @mcp.custom_route('/scm/auction/partner/rating/{token}',methods=['GET'])
     async def public_seller_score(request):
-        key=request.path_params['token']
-        def aggregate():
-            if not re.fullmatch(r'(?:s-)?[0-9a-f]{20}',key) or not engine.ready():return
-            with engine.db.tx() as tx:
-                product=tx.one("SELECT token,stage,cid FROM scma_partner_product WHERE token=? AND stage='published'",key)
-                if product:
-                    return dict(scm_partner.stack.rating(tx,product['cid']),url=scm_partner.catalog._url(product))
-        try:
-            out=await run_in_threadpool(aggregate)
-            return JSONResponse(out or {},status_code=200 if out else 404,
-                                headers={**common,'Access-Control-Allow-Origin':HOST})
-        except Exception:
-            return Response(status_code=503,headers=common)
+        # Retired legacy links cannot be used to correlate stock by a seller's ratings.
+        return JSONResponse({},status_code=404,headers={**common,'Access-Control-Allow-Origin':HOST})
 
     @mcp.custom_route('/scm/auction/compact.js',methods=['GET'])
     async def compact_script(request):
