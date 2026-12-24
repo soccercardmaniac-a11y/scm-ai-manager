@@ -850,3 +850,144 @@ test('uncertain bulk outcome never retries or infers a successful position from 
  assert.equal(await filterTab(page,'mine').getAttribute('aria-pressed'),'true');
  assert.equal(await page.locator('.sl-cap strong').textContent(),'38.000₫')
 });
+
+async function startRebidTest(t,{ids=['box'],lots=ids.map(id=>({...lot,id,title:id})),width=360,path,change}={}){
+ const app=await shop(t,{lots,width,path,change:change||((req,s)=>{
+  const offerResults=req.items.map(({lot:id})=>{
+   const i=s.lots.find(row=>row.id===id);
+   Object.assign(i,{leading:false,myMax:req.price,price:req.price+5000,next:req.price+10000,bids:i.bids+1});
+   return {lot:id,accepted:true}
+  });
+  return {...s,offerResults}
+ })});
+ const {page}=app;
+ await page.locator('#sl-batch-toggle').click();
+ for(const id of ids)await pickLot(page,id).evaluate(el=>el.click());
+ await page.locator('#sl-batch-open').click();await batchReview(page,'50000');
+ await page.locator('#sl-batch-confirm').click();
+ await page.locator('#sl-batch-results').waitFor();
+ return {...app,rebid:page.locator('#sl-batch-rebid')}
+}
+
+test('rebid chooses only eligible outbid lots in this result, uses fresh prices and commits once after review',async t=>{
+ const ids=['lead','fallen','lost','prior','skipped','unknown','closed','paused','owner','changed','review','empty'];
+ const lots=[...ids,'elsewhere'].map(id=>({...lot,id,title:'Item '+id}));
+ const byId=Object.fromEntries(lots.map(i=>[i.id,i]));
+ for(const id of ['elsewhere','prior','skipped','unknown','review'])Object.assign(byId[id],{myMax:15000,leading:false});
+ byId.skipped.next=85000;byId.skipped.price=80000;
+ let round=0;
+ const {page,calls,rebid}=await startRebidTest(t,{ids,lots,width:320,change:(req,s)=>{
+  round++;
+  const offerResults=[];
+  for(const {lot:id} of req.items){
+   const i=byId[id];
+   if(id==='unknown')continue;
+   if(round===1&&['prior','review','empty'].includes(id)){
+    offerResults.push({lot:id,accepted:false,error:id==='review'?'review':'price'});
+    continue
+   }
+   const leading=['lead','fallen'].includes(id)||round>1;
+   Object.assign(i,{bids:i.bids+1,leading,myMax:req.price,price:leading?25000:55000,next:leading?req.price+1:60000});
+   offerResults.push({lot:id,accepted:true})
+  }
+  return {...s,offerResults}
+ }});
+ await rebid.waitFor();assert.ok(await mobileFits(page));
+ Object.assign(byId.lost,{bids:8,price:65000,next:70000});
+ Object.assign(byId.fallen,{bids:6,leading:false,price:80000,next:85000});
+ Object.assign(byId.closed,{status:'won',end:now-1});
+ Object.assign(byId.owner,{ownListing:true});
+ Object.assign(byId.paused,{paused:true});
+ Object.assign(byId.changed,{leading:true,myMax:100000,next:100001});
+ Object.assign(byId.prior,{bids:7,price:87000,next:92000});
+ const before=calls.length;
+ await rebid.evaluate(el=>{el.click();el.click()});
+ const input=page.locator('#sl-batch-max');await input.waitFor();
+ assert.equal(calls.slice(before).filter(c=>c.op==='view').length,1);
+ assert.equal(submitted(calls).length,1);
+ assert.equal(await input.inputValue(),'');
+ assert.equal(await page.locator('input.sl-batch-pick:visible,#sl-batch-open:visible').count(),0);
+ const names=await page.locator('#sl-body tbody tr th').allTextContents();
+ assert.deepEqual(names.sort(),['Item fallen','Item lost','Item prior','Item skipped']);
+ assert.match(await page.locator('#sl-body').innerText(),/92\.000/);
+ assert.ok(await mobileFits(page));
+ await batchReview(page,'100.000');await page.locator('#sl-batch-confirm').waitFor();
+ assert.match(await page.locator('#sl-body').innerText(),/400\.000/);
+ assert.equal(submitted(calls).length,1);assert.ok(await mobileFits(page));
+ await page.locator('#sl-batch-confirm').evaluate(el=>{el.click();el.click()});
+ await page.locator('#sl-batch-results').waitFor();
+ const bids=submitted(calls);assert.equal(bids.length,2);
+ const req=bids[1];assert.equal(req.op,'offerBatch');assert.notEqual(req.key,bids[0].key);
+ assert.equal(req.price,100000);assert.equal(req.terms,'responsibility-v1');
+ assert.deepEqual(req.items.slice().sort((a,b)=>a.lot.localeCompare(b.lot)),[
+  {lot:'fallen',version:6},{lot:'lost',version:8},{lot:'prior',version:7},{lot:'skipped',version:3}]);
+ assert.equal(await page.locator('#sl-batch-results tr[data-result-lot]').count(),4);
+ assert.equal(await page.locator('#sl-batch-rebid:enabled:visible').count(),0)
+});
+
+test('rebid is unavailable after the last outbid lot has closed and refresh never repeats an offer',async t=>{
+ const {page,state,calls,rebid}=await startRebidTest(t);
+ Object.assign(state.lots[0],{status:'won',end:now-10});
+ await rebid.click();
+ await page.locator('#sl-batch-rebid:enabled:visible').waitFor({state:'hidden'});
+ await page.locator('#sl-batch-results').getByText('Không thắng',{exact:true}).waitFor();
+ assert.equal(await page.locator('#sl-batch-max,#sl-batch-confirm').count(),0);
+ assert.equal(submitted(calls).length,1)
+});
+
+test('English rebid follows refresh on mobile, and cancelling the new price does not place a bid',async t=>{
+ const {page,state,calls,rebid,click}=await startRebidTest(t,{ids:['one','two'],width:320,path:'/dau-gia?lang=en'});
+ assert.match(await rebid.innerText(),/Bid again on all outbid items/i);
+ Object.assign(state.lots[0],{leading:true,myMax:90000,next:90001});
+ await click('Refresh results');
+ await page.locator('#sl-batch-results tr[data-result-lot="one"]').filter({hasText:/winning/i}).waitFor();
+ assert.ok(await mobileFits(page));
+ await rebid.click();await page.locator('#sl-batch-max').waitFor();
+ assert.deepEqual(await page.locator('#sl-body tbody tr th').allTextContents(),['two']);
+ await batchReview(page,'100000');await page.locator('#sl-batch-confirm').waitFor();
+ assert.ok(await mobileFits(page));
+ await page.locator('dialog').press('Escape');await page.locator('#sl-modal').waitFor({state:'hidden'});
+ assert.equal(await page.locator('input.sl-batch-pick:visible,#sl-batch-open:visible').count(),0);
+ assert.equal(submitted(calls).length,1)
+});
+
+test('rebid discards the previous account results if the session changes while reviewing',async t=>{
+ const {page,calls,session,rebid}=await startRebidTest(t);
+ session.account=345;
+ await rebid.click();await page.getByText(/Phiên đăng nhập đã hết/).first().waitFor();
+ assert.equal(await page.locator('#sl-batch-results,#sl-batch-max,#sl-batch-confirm,input.sl-batch-pick:checked').count(),0);
+ assert.equal(submitted(calls).length,1)
+});
+
+test('rebid never proceeds with stale positions when the fresh check fails',async t=>{
+ const {page,calls,session,rebid}=await startRebidTest(t);
+ session.fail=1;
+ await rebid.click();
+ await page.locator('#sl-error:not(:empty)').waitFor();
+ assert.equal(await page.locator('#sl-batch-max,#sl-batch-confirm').count(),0);
+ assert.equal(submitted(calls).length,1);
+ await rebid.click();await page.locator('#sl-batch-max').waitFor();
+ assert.equal(submitted(calls).length,1)
+});
+
+test('rebid can be repeated with a new maximum and never sends a below-minimum amount',async t=>{
+ const {page,calls,rebid}=await startRebidTest(t);
+ for(const [round,max] of [[1,80000],[2,110000]]){
+  await rebid.click();await page.locator('#sl-batch-max').waitFor();
+  assert.equal(await page.locator('#sl-batch-max').inputValue(),'');
+  if(round===1){
+   await batchReview(page,'50000');
+   assert.equal(await page.locator('#sl-batch-confirm:enabled').count(),0);
+   assert.equal(submitted(calls).length,1);
+   const edit=page.getByRole('button',{name:'Sửa giá và danh sách',exact:true});
+   if(await edit.isVisible())await edit.click()
+  }
+  await batchReview(page,String(max));await page.locator('#sl-batch-confirm').waitFor();
+  assert.equal(submitted(calls).length,round);
+  await page.locator('#sl-batch-confirm').click();await page.locator('#sl-batch-results').waitFor();
+  const bids=submitted(calls);assert.equal(bids.length,round+1);
+  assert.equal(bids.at(-1).price,max);
+  assert.deepEqual(bids.at(-1).items,[{lot:'box',version:3+round}]);
+  assert.equal(new Set(bids.map(r=>r.key)).size,bids.length)
+ }
+});

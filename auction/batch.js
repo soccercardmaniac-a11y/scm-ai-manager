@@ -77,30 +77,37 @@ export function mount({root,lots,modal,body,pick,make,p,pair,button,show,labelOf
   }
   el.createTBody();return el
  }
- function rowsNow(){
+ function rowsNow(picks){
   const byId=new Map(get().lots.map(i=>[i.id,i]));
-  return Array.from(selected,([lot,old])=>{
+  return Array.from(picks,([lot,old])=>{
    const current=byId.get(lot);
-   return {item:current||old,ready:!!current&&allowed(current)}
+   return {item:current||old,ready:!!current&&allowed(current)&&(picks===selected||positionOf(current)==='outbid')}
   })
  }
  const unavailable=T('Không còn nhận giá','Unavailable');
- function edit(seed=''){
-  if(!selecting||!selected.size||sending)return;
-  const rows=rowsNow();
+ function edit(seed='',picks=selected){
+  const again=picks!==selected;
+  if(!picks.size||sending||(again?!modal.open:!selecting))return;
+  const rows=rowsNow(picks);
   const form=make('form',undefined,'sb-form'),input=make('input'),label=make('label',T('Giá tối đa cho mỗi phiên (đồng)','Maximum per auction (VND)'));
   label.htmlFor=input.id='sl-batch-max';input.type='text';input.inputMode='numeric';input.maxLength=14;
   input.autocomplete='off';input.placeholder='100.000';input.value=seed;
   input.setAttribute('aria-describedby','sl-error sb-explain');
   const help=p(T('Mức này áp dụng riêng cho từng phiên. SCM tự tăng giá vừa đủ để dẫn đầu.','Each auction uses this limit independently. SCM bids just enough to keep you ahead.'));
+  if(again){
+   label.textContent=T('Giá tối đa mới cho mỗi phiên (đồng)','New maximum per auction (VND)');
+   help.textContent=T('Đã chọn '+rows.length+' phiên bạn đang thua trong bảng kết quả. Các phiên đang thắng được giữ nguyên.',
+    'Selected '+rows.length+' outbid '+(rows.length===1?'auction':'auctions')+' from these results. Your winning bids are unchanged.')
+  }
   help.id='sb-explain';
   const review=make('button',T('Xem lại giá','Review bids'),'sl-btn');review.type='submit';
   const preview=table([T('Phiên đã chọn','Selected auctions'),T('Đặt từ','Minimum'),T('Bỏ','Remove')]);
   for(const {item:i,ready} of rows){
    const row=preview.tBodies[0].insertRow(),cell=make('td');
    const remove=button('×',()=>{
-    selected.delete(i.id);display();
-    if(!selected.size)modal.close();else edit(input.value)
+    picks.delete(i.id);
+    if(!again)display();
+    if(!picks.size)modal.close();else edit(input.value,picks)
    },'sb-remove');
    remove.setAttribute('aria-label',T('Bỏ chọn ','Deselect ')+labelOf(i));
    cell.append(remove);row.append(titleCell(i),make('td',ready?vnd(i.next):unavailable),cell)
@@ -127,9 +134,9 @@ export function mount({root,lots,modal,body,pick,make,p,pair,button,show,labelOf
     pick('error').textContent=T('Nhập số tiền nguyên từ 1₫ đến ','Enter a whole amount from 1₫ to ')+vnd(cap)+'.';
     input.focus();return
    }
-   reviewBids(rows,n)
+   reviewBids(rows,n,picks)
   };
-  show(resetLabel,form);input.oninput();input.focus({preventScroll:true})
+  show(again?T('Đặt giá lại','Bid again'):resetLabel,form);input.oninput();input.focus({preventScroll:true})
  }
  function skip({item:i,ready},n){
   if(!ready||!allowed(i))return unavailable;
@@ -137,7 +144,7 @@ export function mount({root,lots,modal,body,pick,make,p,pair,button,show,labelOf
   if(i.next>n)return T('Cần ít nhất ','Minimum ')+vnd(i.next);
   return ''
  }
- function reviewBids(rows,n){
+ function reviewBids(rows,n,picks){
   const check=rows.map(r=>({...r,reason:skip(r,n)}));
   const items=check.filter(r=>!r.reason).map(({item:i})=>({lot:i.id,version:i.bids}));
   const k=items.length;
@@ -151,13 +158,13 @@ export function mount({root,lots,modal,body,pick,make,p,pair,button,show,labelOf
    if(i.myMax)current.append(make('small',T('Đã đặt ','Your max ')+vnd(i.myMax)));
    preview.tBodies[0].insertRow().append(titleCell(i),current,cell)
   }
-  const modify=button(T('Sửa giá và danh sách','Edit amount or selection'),()=>edit(n.toLocaleString('vi-VN')),'sl-btn sl-alt');
+  const modify=button(T('Sửa giá và danh sách','Edit amount or selection'),()=>edit(n.toLocaleString('vi-VN'),picks),'sl-btn sl-alt');
   if(!k){
    show(T('Chưa có phiên đủ điều kiện','No eligible auctions'),p(T('Chưa gửi lượt đặt nào. Hãy xem lại mức tối thiểu.','No bids sent. Review the minimum amounts.')),preview,modify);
    return
   }
   const confirm=button(T('Xác nhận đặt giá · '+k+' phiên','Confirm bids · '+k),()=>{
-   if(sending||!confirm.isConnected||!selecting)return;
+   if(sending||!confirm.isConnected||!modal.open||(picks===selected&&!selecting))return;
    const request={key:crypto.randomUUID(),terms:'responsibility-v1',items,price:n};
    send(request,check)
   });confirm.id='sl-batch-confirm';
@@ -188,7 +195,19 @@ export function mount({root,lots,modal,body,pick,make,p,pair,button,show,labelOf
   if(current==='outbid')return [current,T('Đang thua','Outbid')];
   return ['unknown',T('Đang cập nhật','Updating')]
  }
- function results(check,receipts,price){
+ // A price skip can still have an earlier bid. Never infer a successful
+ // submission from an unconfirmed result or include unrelated auctions.
+ function outbidRows(check,receipts,live){
+  const picks=new Map();
+  for(const {item,reason} of check){
+   const row=live.get(item.id),receipt=receipts.get(item.id);
+   const known=receipt?.accepted===true||(receipt?.accepted===false&&receipt.error==='price')||
+    (reason&&reason!==unavailable);
+   if(known&&row&&!row.winner&&allowed(row)&&positionOf(row)==='outbid')picks.set(row.id,row)
+  }
+  return picks
+ }
+ function results(check,receipts,price,emptyRetry=false){
   const live=new Map(get().lots.map(i=>[i.id,i]));
   const el=table([T('Sản phẩm','Auction'),T('Giá hiện tại','Price'),T('Kết quả','Result')]);
   el.id='sl-batch-results';
@@ -209,20 +228,36 @@ export function mount({root,lots,modal,body,pick,make,p,pair,button,show,labelOf
   }
   const summary=make('div',undefined,'sb-summary');
   for(const [text,n] of counts)summary.append(make('strong',text+' · '+n));
-  const refresh=button(T('Cập nhật kết quả','Refresh results'),async()=>{
-   if(sending)return;
+  const n=outbidRows(check,receipts,live).size;
+  const retry=button(T('Bid lại tất cả phiên đang thua','Bid again on all outbid items')+' ('+n+')',()=>update(true));
+  retry.id='sl-batch-rebid';
+  const refresh=button(T('Cập nhật kết quả','Refresh results'),()=>update(false),'sl-btn sl-alt');
+  const close=button(T('Xong','Done'),()=>modal.close(),n?'sl-btn sl-alt':'sl-btn');
+  async function update(rebid){
+   if(sending||!el.isConnected||!modal.open)return;
    const stamp=generation;
-   sending=true;lock(true);refresh.disabled=true;
+   sending=true;lock(true);retry.disabled=refresh.disabled=close.disabled=true;
+   const action=rebid?retry:refresh,original=action.textContent;
+   action.textContent=T('Đang kiểm tra các phiên…','Checking auctions…');
+   pick('error').textContent='';
    try{
     const s=await ask('view',{},true);
     if(generation!==stamp||!modal.open)return;
-    paint(s);results(check,receipts,price)
-   }catch(e){if(stamp===generation)problem(e)}
-   finally{sending=false;lock(false);refresh.disabled=false}
-  },'sl-btn sl-alt');
-  const close=button(T('Xong','Done'),()=>modal.close());
+    paint(s)
+   }catch(e){if(stamp===generation)problem(e);return}
+   finally{
+    sending=false;lock(false);action.textContent=original;
+    retry.disabled=refresh.disabled=close.disabled=false
+   }
+   if(rebid){
+    const picks=outbidRows(check,receipts,new Map(get().lots.map(i=>[i.id,i])));
+    if(picks.size)return edit('',picks)
+   }
+   results(check,receipts,price,rebid)
+  }
   show(T('Kết quả đặt giá','Bid results'),summary,
    p(T('Giá tối đa mỗi phiên ','Maximum per auction ')+vnd(price)+' · '+when(get().now)),
+   ...(n?[retry]:emptyRetry?[p(T('Không còn phiên đang thua đủ điều kiện đặt lại.','No outbid auctions are still eligible.'))]:[]),
    el,p(T('Thứ hạng có thể thay đổi đến khi chốt. Cập nhật kết quả chỉ kiểm tra lại, không đặt giá thêm.','Positions can change until closing. Refreshing never sends another bid.')),refresh,close);
   close.focus({preventScroll:true})
  }
