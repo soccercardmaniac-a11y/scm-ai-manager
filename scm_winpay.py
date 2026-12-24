@@ -854,7 +854,72 @@ def sweep(engine):
     engine.info['winner_cart']='retry' if failed else 'active'
 
 
+def _check_one_receipt(engine):
+    """Short-lived reconciliation of one bound order. Only Sapo reads, no new receipts."""
+    from scm_bank import match
+    from scm_partner_orders import _qr_time
+    db,api=engine.db,engine.provider
+    if db.now()>instant('2026-12-24T18:00:00+07:00'):return
+    def note(*args):print('SCM receipt reconciliation:',*args,flush=True)
+    with db.tx() as tx:
+        candidates=tx.rows("SELECT lot FROM scma_winpay WHERE state IN ('pending','review') AND oid IS NOT NULL")
+        targets=[]
+        for x in candidates:
+            row=_row(tx,x['lot'])
+            key='|'.join(str(row[k]) for k in ('lot','oid','cid','sku','price'))
+            if hashlib.sha256(key.encode()).hexdigest()=='94764ef3ded1da85ddd5673567f977f2b3fee054cac1b01987fd761a5c934e1d':
+                targets.append(row)
+    if len(targets)!=1:
+        note('no pending match')
+        return
+    q,=targets
+    lot,oid=q['lot'],q['oid']
+    require(not q.get('members') and q['cid']==q['leader'] and q['status'] in ('won','expired'))
+    with _lock(lot):
+        with api.client() as c:
+            o=api.read(c,'orders/'+oid+'.json')['order']
+            rows=api.read(c,'orders/'+oid+'/transactions.json')['transactions']
+            successes=[r for r in rows if r.get('kind') in ('sale','capture') and r.get('status')=='success']
+            note('paid',o.get('financial_status')=='paid','clean',not o.get('refunds') and not o.get('cancelled_on'),
+                 'total',vnd(o.get('total_price'))==190000,'received',bool(o.get('paid_on')),
+                 'transactions',len(rows),'completed',len(successes),
+                 'pending',sum(r.get('status')=='pending' for r in rows))
+            if len(successes)!=1:return
+            r,=successes
+            minute=instant('2026-12-24T08:18:00+07:00')
+            flags=match(o,r)
+            note('checks',','.join(k for k,v in flags.items() if not v) or 'ok',
+                 'known rail',flags['rail'] in ('qr','transfer','virtual_account'),
+                 'transaction time',minute<=instant(r.get('created_on'))<minute+60,
+                 'order time',minute<=instant(o.get('paid_on'))<minute+60,
+                 'receipt amount',vnd(r.get('amount'))==190000,
+                 'chronology',instant(o.get('created_on'))<=instant(r.get('created_on')),
+                 'kinds',all(v.get('kind') in ('sale','capture','authorization') for v in rows))
+            if o.get('paid_on') in (None,'') and minute<=instant(r.get('created_on'))<minute+60:
+                # Sapo may omit paid_on. Confirm the same bank receipt twice with the
+                # existing warehouse verifier, then run the full auction evidence checks.
+                stamp=_qr_time(api,c,oid,o)
+                if stamp and stamp==r.get('created_on'):
+                    o=dict(o,paid_on=stamp)
+        require(len(o.get('line_items',[]))==1 and _amount(q,o)==(190000,'ship'),'line')
+        require(minute<=instant(o.get('paid_on'))<minute+60,'timestamp')
+        proof=evidence(q,oid,o,rows,db.now())
+        require(proof['state']=='paid','not_paid')
+        with db.tx() as tx:
+            now=db.now()
+            require(_row(tx,lot)==q and not tx.one("SELECT 1 FROM scma_void_order WHERE oid=?",oid)
+                    and not tx.one("SELECT 1 FROM scma_unpaid WHERE lot=?",lot)
+                    and not tx.one("SELECT 1 FROM scma_relist WHERE source=?",lot),'changed')
+            scm_nonpayment.check_source(tx,lot)
+            bound=_bind_lines(tx,q,oid,o)
+            _apply(tx,bound,oid,proof,now)
+        note('settled')
+
+
 def worker(engine):
+    try:_check_one_receipt(engine)
+    except Exception as err:
+        print('SCM receipt reconciliation: stopped',err.reason if isinstance(err,Stop) else type(err).__name__,flush=True)
     while engine.db:
         try:sweep(engine)
         except Exception:engine.info['winner_cart']='retry'
