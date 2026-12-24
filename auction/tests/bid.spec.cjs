@@ -611,6 +611,26 @@ test('the bid call to action stays visible to visitors and owner previews on bot
  }
 });
 
+test('guide explains proxy bids and priority on a tie, on mobile and desktop',async t=>{
+ for(const [path,heading,reason] of [
+  ['/dau-gia','Bid 3 lần vẫn thua?',/vẫn dẫn vì đặt trước/],
+  ['/dau-gia?lang=en','Outbid after 3 bids?',/stay ahead because they bid first/]
+ ]){
+  const {page,calls}=await shop(t,{logged:false,path,width:320});
+  const example=page.locator('.sl-rules li:nth-child(2) .sl-example');
+  await example.getByText(heading,{exact:true}).waitFor();
+  const text=await example.innerText();
+  assert.match(text,/100k.*30k.*50k.*70k.*75k.*100k/s);
+  assert.match(text,reason);
+  for(const width of [320,390,1366]){
+   await page.setViewportSize({width,height:800});
+   assert.ok(await example.evaluate(e=>e.offsetHeight>0&&e.scrollWidth<=e.clientWidth&&e.getBoundingClientRect().right<=innerWidth+1));
+  }
+  assert.ok(await page.locator('#sl-steps').isVisible());
+  assert.ok(calls.every(c=>c.op==='view'));
+ }
+});
+
 test('the guide and confirmation explain automatic private cart, deadline and free combined storage',async t=>{
  for(const [path,bid,review,title,auto,locked,fee,stack] of [
   ['/dau-gia','Đấu giá','Xem lại giá','Thanh toán trong 12 giờ từ lúc chốt',/SCM tự thêm món bạn thắng vào Giỏ thắng đấu giá/,/không thể xóa/,/phí ship cho từng thẻ/,/một mã QR.*SCM sẽ gửi khi đủ hàng/s],

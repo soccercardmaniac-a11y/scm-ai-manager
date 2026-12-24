@@ -663,7 +663,7 @@ const batchToggle=button(en?'Bulk bid':'Đấu giá hàng loạt',async()=>{
 },'sl-tab');
 batchToggle.id='sl-batch-toggle';batchToggle.hidden=true;
 line.insertBefore(batchToggle,query);
-if(!direct)pick('steps').before(p(en?'Bulk bid sets one maximum per auction. Check the total before confirming.':'Dùng Đấu giá hàng loạt để đặt cùng một mức tối đa cho nhiều phiên. Kiểm tra tổng tiền trước khi xác nhận.'));
+if(!direct)pick('steps').before(p(en?'Bulk bid applies the same maximum to each item. Check the total before confirming.':'Đấu giá hàng loạt áp cùng mức tối đa cho mỗi món. Kiểm tra tổng tiền trước khi xác nhận.'));
 for(const [id,title] of filters){
  const b=button(title,()=>choose(id),'sl-tab');
  b.dataset.filter=id;b.setAttribute('aria-pressed',String(id===filter));pick('filters').append(b)

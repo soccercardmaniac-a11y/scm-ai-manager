@@ -77,6 +77,8 @@
 #scm-live .sl-rules li{margin-top:17px;list-style:none;position:relative;padding-left:36px;counter-increment:scm-rule}
 #scm-live .sl-rules li:before{content:counter(scm-rule);position:absolute;top:1px;left:0;color:var(--s-blue);background:#e7f0ff;width:25px;height:25px;line-height:25px;text-align:center;border-radius:50%;font-size:14px;font-weight:700}
 #scm-live .sl-rules p{font-size:14px;margin-top:3px}
+#scm-live .sl-rules .sl-example{margin:8px 0;padding:8px 10px;background:#f0f6ff;color:var(--s-ink);border-radius:8px}
+#scm-live .sl-example b{display:block;color:var(--s-blue);margin-bottom:2px}
 #sl-wins h2,#sl-legacy h2{margin-bottom:12px}
 #scm-live #sl-body p{font-size:15px;margin:10px 0}
 #sl-body table{width:100%;border-collapse:collapse;margin:12px 0;font-size:14px;color:var(--s-ink)}
