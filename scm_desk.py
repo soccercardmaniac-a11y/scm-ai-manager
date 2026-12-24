@@ -517,7 +517,7 @@ def payment_detail(engine, data):
             item['receiptCheck']='unavailable'
             pay.receipt_fields(o,rows)
             item['receiptCheck']='unverified'
-            if pay._find(api,c,dict(q,oid=None),db,strict=True)!={oid}:
+            if pay.receipt_orders(api,c,q,db)!={oid}:
                 return result
         with db.tx() as tx:
             fresh=pay._row(tx,lot)

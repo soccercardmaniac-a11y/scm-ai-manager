@@ -269,6 +269,23 @@ class Payment(TestCase):
         self.assertEqual(self.won()['checkoutStatus'],'pending')
         self.assertEqual(self.api.calls,1)
 
+    def test_receipt_uses_matching_projection_without_requiring_old_product_metadata(self):
+        import scm_desk
+        o,_=self.pending_order()
+        older=dict(id=901,created_on=iso(self.t-3600),line_items=[{'variant_id':None,'sku':''}])
+        self.api.orders.append(older)
+        read=self.api.read
+        def sapo(c,path,**args):
+            if path=='orders.json' and args.get('status')=='any':
+                raise ValueError('unsupported query')
+            return read(c,path,**args)
+        with patch.object(self.api,'read',side_effect=sapo):
+            self.assertEqual(self.call('222',self.request)['orderNumber'],'1028')
+            self.assertEqual(scm_desk.payment_detail(self.engine,dict(id=self.lot))['item']['receiptCheck'],'ready')
+            older['created_on']=o['created_on']
+            self.assertRaisesRegex(Stop,'review',self.call,'222',self.request)
+            self.assertEqual(self.api.calls,1)
+
     def test_receipt_reconciles_paid_and_does_not_return_link(self):
         o,rows=self.pending_order()
         o.update(financial_status='paid',paid_on=rows[0]['created_on'])

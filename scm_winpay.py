@@ -408,7 +408,7 @@ def record(db,lot,oid,o,rows,*,expected_pending=None):
             tx.do("UPDATE scma_winpay SET state='review' WHERE lot=?",lot)
 
 
-def _find(api,c,q,db,*,strict=False):
+def _find(api,c,q,db,*,strict=False,resuming=False):
     if q['oid']:return {q['oid']}
     with db.tx() as tx:skip={r['oid'] for r in tx.rows('SELECT oid FROM scma_void_order WHERE lot=?',q['lot'])}
     found,seen=set(),set()
@@ -420,19 +420,24 @@ def _find(api,c,q,db,*,strict=False):
             require(type(rows) is list and len(rows)<=100 and all(type(o) is dict for o in rows),'review')
         else:
             rows=api._find_orders(c,100,page,'id,line_items,created_on')
-        if not strict and page==1 and (not rows or not any(o.get('line_items') for o in rows)):
+        if not strict and (page==1 or resuming) and (not rows or not any(o.get('line_items') for o in rows)):
             # Sapo may accept the field projection but omit line items.
             rows=api.read(c,'orders.json',limit=100,page=page)['orders']
             require(isinstance(rows,list),'pending')
+        if resuming:
+            require(type(rows) is list and len(rows)<=100 and all(type(o) is dict for o in rows),'review')
         for o in rows:
             oid=canonical_id(o.get('id'))
-            if strict:
+            if strict or resuming:
                 require(oid and oid not in seen,'review')
                 seen.add(oid)
             if not oid or oid in skip:continue
-            if not o.get('line_items') and (strict or instant(o.get('created_on'))>=q['started'] or not o.get('created_on')):
+            # The dedicated SKU/variant did not exist before this win's
+            # checkout record. An old missing line cannot belong to it.
+            if resuming and 0<instant(o.get('created_on'))<q['started']:continue
+            if not o.get('line_items') and (strict or resuming or instant(o.get('created_on'))>=q['started'] or not o.get('created_on')):
                 o=api.read(c,'orders/'+oid+'.json')['order']
-            if strict:
+            if strict or resuming:
                 require(canonical_id(o.get('id'))==oid and type(o.get('line_items')) is list and o['line_items']
                         and all(isinstance(i,dict) and (i.get('sku') or canonical_id(i.get('variant_id')))
                                 for i in o['line_items']),'review')
@@ -441,8 +446,15 @@ def _find(api,c,q,db,*,strict=False):
         if len(rows)<100:break
         if all(0<instant(o.get('created_on'))<q['started'] for o in rows):break
     else:
-        require(not strict,'review')
+        require(not (strict or resuming),'review')
     return found
+
+
+def receipt_orders(api,c,q,db):
+    # Use the same Sapo-compatible order projection as the initial binding.
+    # A receipt is never opened without the matching ID AND fresh direct
+    # order and transaction reads. Penalties still require the full history.
+    return _find(api,c,dict(q,oid=None),db,resuming=True)
 
 
 def receipt_fields(o,rows):
@@ -493,7 +505,7 @@ def receipt(engine,cid,data):
         with api.client() as c:
             # Search by SKU too. A stored order ID alone cannot rule out a
             # second checkout from an earlier tab. Never pick between orders.
-            ids=_find(api,c,dict(q,oid=None),db,strict=True)
+            ids=receipt_orders(api,c,q,db)
             require(not (ids-{oid}),'review')
             o=api.read(c,'orders/'+oid+'.json')['order']
             rows=api.read(c,'orders/'+oid+'/transactions.json')['transactions']
