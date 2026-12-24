@@ -356,7 +356,8 @@ class CombinedWins(Portal, TestCase):
         self.assertEqual(orders.dispatch(self.engine),2)
         for cid,positions in [('44',[1,3]),('45',[2])]:
             task,=orders.inbox(self.engine,cid)['orders']
-            self.assertIsNone(task['recipient'])
+            self.assertTrue({'recipient','mixed','delivery'}.isdisjoint(task))
+            self.assertEqual(task['route'],'scm')
             self.assertEqual(task['id'],'501')
             self.assertCountEqual([l['name'] for l in task['lines']],
                                   [self.view()[self.ids[i]]['title'] for i in positions])
@@ -389,7 +390,7 @@ class CombinedWins(Portal, TestCase):
         self.assertEqual({w['deliveryStatus'] for w in self.view().values()},{'preparing'})
         self.assertNotIn('deliveryTracking',str(self.view()))
         for cid in ('44','45'):
-            for state in ('accepted','packed','sent'):
+            for state in ('packed','sent'):
                 orders.change(self.engine,cid,dict(id='501',state=state))
         self.assertEqual(handle('intake','44')['counts'],{'receive':2})
         first=handle('inspectIntake','44')
@@ -436,8 +437,7 @@ class CombinedWins(Portal, TestCase):
         self.sweep()
         self.assertSettled(ids)
         self.assertEqual(orders.dispatch(self.engine),2)
-        for state in ('accepted','packed'):
-            orders.change(self.engine,'44',dict(id='501',state=state))
+        orders.change(self.engine,'44',dict(id='501',state='packed'))
         request=dict(op='directAddress',id='501',confirm='directAddress')
         self.assertRaises(Stop,scm_direct.handle,self.engine,'45',request)
         preview=scm_direct.handle(self.engine,'44',request)
@@ -478,8 +478,7 @@ class CombinedWins(Portal, TestCase):
         self.assertSettled(ids,method='stack')
         self.assertEqual(o['total_price'],340000)
         self.assertEqual(orders.dispatch(self.engine),2)
-        for state in ('accepted','packed'):
-            orders.change(self.engine,'44',dict(id='501',state=state))
+        orders.change(self.engine,'44',dict(id='501',state='packed'))
         self.assertRaises(Stop,scm_direct.handle,self.engine,'44',dict(op='directAddress',
                           id='501',confirm='directAddress'))
         with self.db.tx() as tx:self.assertFalse(tx.one('SELECT 1 FROM scma_direct'))

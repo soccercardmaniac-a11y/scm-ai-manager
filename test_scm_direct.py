@@ -23,7 +23,6 @@ class Direct(unittest.TestCase):
 
     def pack(self):
         self.assertEqual(self.row()['route'],'direct')
-        self.move('accepted')
         self.move('packed')
 
     def label(self,cid='44',**changes):
@@ -40,8 +39,7 @@ class Direct(unittest.TestCase):
         with self.db.tx() as tx:
             self.assertEqual(orders.owner_summary(tx)[0]['route'],'direct')
         self.assertRaises(Stop,self.label)
-        self.move('accepted')
-        self.assertRaises(Stop,self.label)
+        self.assertRaisesRegex(Stop,'invalid',self.move,'accepted')
         self.move('packed')
         self.assertRaises(Stop,self.move,'sent')
         self.provider.calls.clear()
@@ -77,7 +75,7 @@ class Direct(unittest.TestCase):
         row=self.row()
         self.assertEqual(row['route'],'review')
         self.assertFalse(row['actionable'])
-        self.assertRaises(Stop,self.move,'accepted')
+        self.assertRaises(Stop,self.move,'packed')
         self.line.update(requires_shipping=True,fulfilled_quantity=1)
         self.assertFalse(self.row()['actionable'])
 
@@ -93,12 +91,12 @@ class Direct(unittest.TestCase):
     def test_mixed_order_two_warehouses_never_discloses_address(self):
         self.add_seller()
         self.order['line_items'].remove(self.other)
-        self.order['total_price']+=50000
+        self.order['total_price']=140000
         orders.dispatch(self.engine)
         for cid in ('44','45'):
             row=orders.inbox(self.engine,cid)['orders'][0]
-            self.assertEqual((row['route'],row['mixed']),('scm',True))
-            self.move('accepted',cid=cid)
+            self.assertEqual(row['route'],'scm')
+            self.assertNotIn('mixed',row)
             self.move('packed',cid=cid)
             self.assertRaises(Stop,self.label,cid)
             self.move('sent',cid=cid)
@@ -109,11 +107,10 @@ class Direct(unittest.TestCase):
     def test_stack_stays_central_even_when_only_one_seller(self):
         self.order.update(shipping_lines=[dict(title='Keep Stack tại SCM',price=0)],total_price=70000)
         self.assertEqual(self.row()['route'],'scm')
-        self.move('accepted')
         self.move('packed')
         self.assertRaises(Stop,self.label)
-        self.move('kept')
-        self.assertEqual(self.row()['state'],'kept')
+        self.move('sent')
+        self.assertEqual(self.row()['state'],'sent')
 
     def test_preexisting_transfer_keeps_its_scm_route(self):
         with self.db.tx() as tx:

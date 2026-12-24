@@ -151,3 +151,12 @@ form.spread,form[data-review]{align-items:end}
 .route-note svg{margin-top:2px}
 .route-note p{font-size:14px;color:inherit;margin-top:3px}
 .route-note .ship-tracking{display:block;margin-top:5px;color:inherit}
+.deadline{display:flex;align-items:center;flex-wrap:wrap;gap:6px 12px;font-size:14px;font-variant-numeric:tabular-nums}
+.deadline span{color:var(--faint)}
+.deadline strong{margin-left:auto;background:var(--soft);color:#174478;border-radius:8px;padding:4px 10px}
+.deadline strong.soon{background:#fff2d9;color:#844711}
+.deadline strong.late{background:#ffe8ed;color:#9a1030}
+@media(max-width:600px){
+ .deadline{display:grid;gap:3px}
+ .deadline strong{margin:4px 0 0;justify-self:start}
+}

@@ -180,13 +180,17 @@ def summary(tx,cid):
     return dict(_rate(tx,cid),totals=totals)
 
 
-def _statement(tx,cid,name,page):
+def _statement(tx,cid,name,page,*,owner=False):
     require(type(page) is int and 1<=page<=100000,'invalid')
     rows=tx.rows(_STATEMENT+' ORDER BY created DESC,d.oid DESC LIMIT ? OFFSET ?',
                  cid,PAGE+1,(page-1)*PAGE)
     for row in rows:
         row['paidAt']=row.pop('paid_at')
         del row['cid']
+        if not owner:
+            # Keep the custody marker for SCM's settlement checks only. Both
+            # forms of central handover look identical to the warehouse.
+            row['stage']=orders.partner_state(row['stage'])
     return dict(summary(tx,cid),name=name,rows=rows[:PAGE],page=page,more=len(rows)>PAGE)
 
 
@@ -249,7 +253,7 @@ def handle(engine,cid,owner,data):
     db=engine.db
     with db.tx() as tx:
         partner=_check(tx,target,owner)
-        if op=='finance':return _statement(tx,target,partner['name'],data.get('page',1))
+        if op=='finance':return _statement(tx,target,partner['name'],data.get('page',1),owner=owner)
         if op=='setCommission':return _configure(tx,cid,target,data,db.now())
         oid=canonical_id(data.get('orderId'))
         require(oid and orders._previous(tx,target,oid),'forbidden',403)

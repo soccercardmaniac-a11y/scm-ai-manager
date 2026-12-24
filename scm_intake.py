@@ -52,15 +52,17 @@ def delivery_status(tx,oid):
 
 def queue(tx,now,page=1,view='all'):
     """Only managers see this paginated work list. Timers never initiate payments."""
+    from scm_partner_orders import DIRECT_SECONDS,HUB_SECONDS
     require(type(page) is int and 1<=page<=100000)
     require(view in ('all','transfer','receive','send','review','received','direct','verify'))
     # Each seller contribution is separately counted at intake. Outbound is once per order.
-    sql="""WITH tasks AS (
+    sql="""WITH stages AS (
       SELECT d.cid,d.oid,d.number,d.state,d.delivery,d.changed,p.name,r.payment,
-             COALESCE(r.received,r.created,d.changed) AS since,i.at AS arrived,
+             COALESCE(r.received,r.created,d.changed) AS since,r.received AS paidAt,i.at AS arrived,
              COALESCE(x.shipped,b.at) AS shipped,x.carrier,x.tracking,x.verified,
              CASE WHEN x.oid IS NULL THEN 'scm' ELSE 'direct' END AS route,
-             CASE WHEN r.payment IS NULL OR r.payment='review' OR d.delivery='unknown' THEN 'review'
+             CASE WHEN r.payment IS NULL OR r.payment='review' OR d.delivery='unknown'
+                       OR r.received IS NULL OR r.received<=0 THEN 'review'
                   WHEN x.oid IS NOT NULL THEN CASE
                     WHEN x.cid<>d.cid OR d.mixed<>0 OR d.delivery<>'ship' OR x.fingerprint<>d.fingerprint
                       OR i.oid IS NOT NULL OR b.oid IS NOT NULL
@@ -87,24 +89,35 @@ def queue(tx,now,page=1,view='all'):
         LEFT JOIN scma_intake i ON i.cid=d.cid AND i.oid=d.oid AND i.fingerprint=d.fingerprint
         LEFT JOIN scma_outbound b ON b.oid=d.oid
         LEFT JOIN scma_direct x ON x.oid=d.oid
-        WHERE COALESCE(r.payment,'review') IN ('review','paid'))
+        WHERE COALESCE(r.payment,'review') IN ('review','paid')),
+        deadlines AS (
+          SELECT *,CASE WHEN task='direct' THEN paidAt+?
+                        WHEN task='transfer' THEN paidAt+? END AS dueAt
+          FROM stages
+        ), tasks AS (
+          SELECT *,CASE WHEN dueAt<=? THEN 1 ELSE 0 END AS overdue FROM deadlines
+        )
         """
+    # Only the partner's outstanding handoff is timed. A parcel waiting for
+    # inspection at SCM or for delivery verification is already with the carrier.
+    params=(DIRECT_SECONDS,HUB_SECONDS,now)
     sums=tx.rows(sql+"""SELECT task,COUNT(*) AS n,
-             SUM(CASE WHEN since<=? AND task<>'received' THEN 1 ELSE 0 END) overdue
-             FROM tasks GROUP BY task""",now-86400)
+             SUM(overdue) AS overdueCount FROM tasks GROUP BY task""",*params)
     counts={r['task']:r['n'] for r in sums}
     where="task<>'received'" if view=='all' else "task=?"
     rows=tx.rows(sql+'SELECT * FROM tasks WHERE '+where+
-       """ ORDER BY CASE task WHEN 'send' THEN 0 WHEN 'receive' THEN 1 WHEN 'review' THEN 2
+       """ ORDER BY overdue DESC,CASE WHEN overdue=1 THEN dueAt END,
+           CASE task WHEN 'send' THEN 0 WHEN 'receive' THEN 1 WHEN 'review' THEN 2
                 WHEN 'verify' THEN 3 ELSE 4 END,
-           CASE WHEN task='received' THEN -COALESCE(verified,arrived) ELSE since END,oid,cid LIMIT 31 OFFSET ?""",
-       *([] if view=='all' else [view]),(page-1)*30)
+           CASE WHEN task='received' THEN -COALESCE(verified,arrived) ELSE COALESCE(dueAt,since) END,oid,cid LIMIT 31 OFFSET ?""",
+       *params,*([] if view=='all' else [view]),(page-1)*30)
+    for row in rows:row['overdue']=bool(row['overdue'])
     shipments=tx.one("""SELECT COUNT(*) AS n,MIN(started) AS oldest FROM scma_shipment
                          WHERE state IN ('paid','accepted')""")
     pickups=tx.one("""SELECT COUNT(*) AS n FROM scma_partner_stack
                        WHERE state='requested' AND valid=1""")['n']
     return dict(rows=rows[:30],counts=counts,view=view,page=page,more=len(rows)>30,now=now,
-                ships=shipments['n'],pickups=pickups,overdue=sum(r['overdue'] for r in sums))
+                ships=shipments['n'],pickups=pickups,overdue=sum(r['overdueCount'] for r in sums))
 
 
 def _read(engine,oid):

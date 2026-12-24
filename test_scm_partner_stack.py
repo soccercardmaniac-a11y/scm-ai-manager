@@ -40,11 +40,11 @@ class Warehouse(Portal,unittest.TestCase):
     def setUp(self):
         self.setUpBase()
         self.order['customer']['id']=222
-        self.order['shipping_lines']=[dict(title='Keep Stack tại cửa hàng')]
+        self.order.update(shipping_lines=[dict(title='Keep Stack tại cửa hàng',price=0)],total_price=70000)
 
-    def complete(self,cid='44',target='kept'):
+    def complete(self,cid='44'):
         orders.dispatch(self.engine)
-        for state in ('accepted','packed',target):self.move(state,cid=cid)
+        for state in ('packed','sent'):self.move(state,cid=cid)
 
     def test_two_sellers_one_order_no_leakage(self):
         self.add_seller()
@@ -118,10 +118,11 @@ class Warehouse(Portal,unittest.TestCase):
         self.assertRaises(Stop,self.send,'44','rateSeller',row['id'],stars=5)
 
     def test_transfer_to_scm_is_not_a_shipment_to_the_buyer(self):
-        self.order['shipping_lines']=[dict(title='Giao hàng')]
+        self.order['shipping_lines']=[dict(title='Giao hàng',price=0)]
         # A line from SCM makes this an actual transfer rather than a direct parcel.
         self.order['line_items'].append(dict(self.other,sku='BOX',fulfillment_status=None))
-        self.complete(target='sent')
+        self.order['total_price']+=self.other['price']*self.other['quantity']
+        self.complete()
         self.assertEqual(self.mine(),[])
         self.assertEqual(self.warehouse('111','scm'),[])
         self.assertEqual(self.public()['count'],0)
@@ -140,6 +141,7 @@ class Warehouse(Portal,unittest.TestCase):
         self.line.update(title='Partner stock',requires_shipping=True)
         self.order['line_items'].append(dict(self.other,sku='BOX',title='Box',variant_title='Default Title',
                                               requires_shipping=True,fulfillment_status=None))
+        self.order['total_price']+=self.other['price']*self.other['quantity']
         self.complete()
         self.assertRaises(Stop,self.send,'44','syncStack','1401')
         self.assertRaises(Stop,self.send,'111','syncStack','#1012')
@@ -190,7 +192,7 @@ class Winners(Portal,unittest.TestCase):
         self.assertEqual(self.warehouse('111','scm'),[])
         self.engine.provider=inbox.OrderFeed([self.order])
         orders.dispatch(self.engine)
-        for state in ('accepted','packed','kept'):
+        for state in ('packed','sent'):
             orders.change(self.engine,'44',dict(id='501',state=state))
         self.assertFalse(self.mine()[0]['ready'])
         self.receive(oid='501')

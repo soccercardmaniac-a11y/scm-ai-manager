@@ -46,8 +46,28 @@ class Finance(unittest.TestCase):
         self.with_scm_stock()
         orders.dispatch(self.engine)
         self.rate(applyUnset=True)
-        for stage in ('accepted','packed','sent'):self.move(stage)
+        for stage in ('packed','sent'):self.move(stage)
         self.receive()
+
+    def test_seller_statement_does_not_distinguish_central_handover_reasons(self):
+        self.with_scm_stock()
+        self.provider.orders.append(dict(self.order,id=1402,name='#1013',line_items=[self.line],
+            shipping_lines=[dict(title='Keep Stack',price=0)],total_price=70000))
+        orders.dispatch(self.engine)
+        self.rate(applyUnset=True)
+        with self.db.tx() as tx:
+            tx.do("UPDATE scma_partner_dispatch SET state='accepted' WHERE oid='1402'")
+        self.assertEqual({r['stage'] for r in self.handle(who='44')['rows']},{'new'})
+        for oid in ('1401','1402'):
+            for stage in ('packed','sent'):self.move(stage,oid=oid)
+            self.receive(oid)
+        seller=self.handle(who='44')
+        self.assertEqual(seller['totals']['due'],122500)
+        self.assertEqual({(r['route'],r['stage']) for r in seller['rows']},{('scm','sent')})
+        self.assertNotRegex(str(seller),'kept|accepted|Keep Stack|SCM-INSERT|Buyer A')
+        for row in seller['rows']:
+            self.assertFalse({'delivery','mixed','recipient','customer','fulfillment','origin'} & row.keys())
+        self.assertEqual({r['stage'] for r in self.handle()['rows']},{'sent','kept'})
 
     def test_authorization_scoping_and_rate_conflicts(self):
         for who in ('44','45','46'):
@@ -117,7 +137,7 @@ class Finance(unittest.TestCase):
         orders.dispatch(self.engine)
         self.rate(applyUnset=True)
         self.assertRaisesRegex(Stop,'changed',self.pay)
-        for stage in ('accepted','packed','sent'):self.move(stage)
+        for stage in ('packed','sent'):self.move(stage)
         self.assertEqual(self.handle()['totals']['due'],0)
         self.assertRaisesRegex(Stop,'changed',self.pay)
         self.receive()
@@ -137,7 +157,7 @@ class Finance(unittest.TestCase):
         self.assertEqual(view['rows'][0]['paidAt'],self.t)
         self.provider.orders.append(dict(self.order,id=1402,paid_on=iso(self.t)))
         orders.dispatch(self.engine)
-        for stage in ('accepted','packed','sent'):self.move(stage,oid='1402')
+        for stage in ('packed','sent'):self.move(stage,oid='1402')
         self.receive('1402')
         self.assertRaisesRegex(Stop,'duplicate',self.pay,orderId='1402')
         with self.db.tx() as tx:
@@ -219,7 +239,7 @@ class Finance(unittest.TestCase):
         with patch.object(self.provider,'read',side_effect=receipt):
             orders.inbox(self.engine,self.cid)
             self.rate(applyUnset=True)
-            for stage in ('accepted','packed','sent'):self.move(stage)
+            for stage in ('packed','sent'):self.move(stage)
             self.receive()
             orders.dispatch(self.engine)
             self.assertEqual(self.handle()['totals']['due'],61250)
@@ -250,7 +270,7 @@ class Finance(unittest.TestCase):
         self.order.update(shipping_lines=[dict(title='Keep Stack',price=0)],total_price=70000)
         orders.inbox(self.engine,self.cid)
         self.rate(10000,applyUnset=True)
-        for stage in ('accepted','packed','kept'):self.move(stage)
+        for stage in ('packed','sent'):self.move(stage)
         self.assertEqual(self.handle()['rows'][0]['state'],'waiting')
         self.receive()
         view=self.handle()

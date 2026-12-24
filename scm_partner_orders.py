@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import time
 
 import httpx
 import scm_intake
@@ -26,6 +27,8 @@ FIELDS = ('id,name,order_number,created_on,source_name,test,currency,cancelled_o
 BATCH = 100
 PAGES = 3
 FOLLOW_UP = 6
+DIRECT_SECONDS = 24*3600
+HUB_SECONDS = 48*3600
 REQUIRED = frozenset(('id','line_items','created_on','source_name','currency','financial_status',
                       'cancelled_on','closed_on','fulfillment_status','shipping_lines'))
 
@@ -328,13 +331,43 @@ def dispatch(engine):
     return eligible
 
 
+def _clock(tx,cid,row,now):
+    """The verified payment starts the handoff clock. Packing never resets it."""
+    receipt=tx.one("""SELECT received FROM scma_revenue WHERE cid=? AND oid=? AND payment='paid'
+                      AND binding IS NOT NULL AND received>=created AND received<=?""",cid,row['id'],now)
+    paid=receipt['received'] if receipt and row.get('payment','paid')=='paid' else None
+    limit={'direct':DIRECT_SECONDS,'scm':HUB_SECONDS}.get(row['route'])
+    due=paid+limit if paid and limit else None
+    handed=row['state'] in ('sent','kept')
+    row.update(paidAt=paid,dueAt=due,overdue=bool(due and not handed and now>=due))
+    return row
+
+
+def partner_state(state):
+    return {'accepted':'new','kept':'sent'}.get(state,state)
+
+
+def _partner_row(tx,cid,row,fingerprint,now):
+    """Expose only this warehouse's work. Never disclose why SCM requested a transfer."""
+    task=scm_direct.decorate(tx,cid,dict(row),fingerprint)
+    _clock(tx,cid,task,now)
+    task['state']=partner_state(task['state'])
+    if not task['dueAt'] or (not task['actionable'] and task['state']!='sent'):
+        if task['payment']=='paid':task['payment']='review'
+        task.update(route='review',actionable=False,paidAt=None,dueAt=None,overdue=False)
+    task['received']=scm_intake.received(tx,cid,task['id'])
+    return {k:task[k] for k in ('id','number','created','lines','payment','state','actionable',
+                                'route','carrier','tracking','shipped','verified','received',
+                                'paidAt','dueAt','overdue')}
+
+
 def inbox(engine,cid,page=1,*,recipients=True):
     """One logical page scans up to three Sapo pages. Keep only opaque local task markers."""
     require(type(page) is int and 1<=page<=10000,'invalid')
     db,api=engine.db,engine.provider
     with db.tx() as tx:
         items=_owned(tx,cid)
-        if not items:return dict(orders=[],newCount=0,page=page,more=False)
+        if not items:return dict(orders=[],newCount=0,page=page,more=False,now=db.now())
         unfinished=tx.rows("""SELECT oid FROM scma_partner_dispatch
                               WHERE cid=? AND waiting=1 ORDER BY checked LIMIT ?""",cid,FOLLOW_UP)
     try:
@@ -360,11 +393,14 @@ def inbox(engine,cid,page=1,*,recipients=True):
             result=_project(order,items,now)
             if not result:continue
             row=_record(tx,cid,result,now,order)
-            row['received']=scm_intake.received(tx,cid,oid)
-            visible.append(scm_direct.decorate(tx,cid,row,result[1]))
-        count=tx.one("SELECT COUNT(*) n FROM scma_partner_dispatch WHERE cid=? AND state='new' AND waiting=1",cid)['n']
+            visible.append(_partner_row(tx,cid,row,result[1],now))
+        count=tx.one("""SELECT COUNT(*) n FROM scma_partner_dispatch d
+                     JOIN scma_revenue r ON r.cid=d.cid AND r.oid=d.oid
+                     WHERE d.cid=? AND d.state IN ('new','accepted') AND d.waiting=1
+                       AND d.delivery IN ('ship','stack') AND r.payment='paid'
+                       AND r.binding IS NOT NULL AND r.received>=r.created AND r.received<=?""",cid,now)['n']
     visible.sort(key=lambda o:(o['created'],int(o['id'])),reverse=True)
-    return dict(orders=visible,page=page,more=more,newCount=count)
+    return dict(orders=visible,page=page,more=more,newCount=count,now=now)
 
 
 def change(engine,cid,data):
@@ -372,43 +408,60 @@ def change(engine,cid,data):
     from scm_partner import require_partner
     db,api=engine.db,engine.provider
     oid,target=canonical_id(data.get('id')),data.get('state')
-    require(oid and target in ('accepted','packed','sent','kept'),'invalid')
-    answer=dict(saved=True,id=oid,state=target)
+    # A single public handoff action prevents inferring customer preferences by
+    # probing different targets. Only SCM needs the old internal custody codes.
+    require(oid and target in ('packed','sent'),'invalid')
+    def saved(tx,now):
+        task=tx.one("""SELECT oid AS id,state,delivery,mixed,fingerprint FROM scma_partner_dispatch
+                       WHERE cid=? AND oid=?""",cid,oid)
+        scm_direct.decorate(tx,cid,task,task.pop('fingerprint'))
+        _clock(tx,cid,task,now)
+        return dict(saved=True,id=oid,state=target,route=task['route'] if task['dueAt'] else 'review',
+                    paidAt=task['paidAt'],dueAt=task['dueAt'],overdue=task['overdue'])
+    def done(tx,old):
+        if target=='sent':require(not tx.one('SELECT 1 FROM scma_direct WHERE oid=?',oid),'changed')
+        return old['state']==target or (target=='sent' and old['state']=='kept')
     with db.tx() as tx:
         require_partner(tx,cid)
         old=_previous(tx,cid,oid)
         require(old,'forbidden',403)
-        if target in ('sent','kept'):require(not tx.one('SELECT 1 FROM scma_direct WHERE oid=?',oid),'changed')
-        if old['state']==target:return answer
+        if done(tx,old):return saved(tx,db.now())
     try:
         with api.client() as c:
-            order=_single(api,c,oid,buyer_id=target in ('sent','kept'))
+            order=_single(api,c,oid,buyer_id=True)
     except Exception:
         raise Stop('orders_unavailable',503) from None
     with db.tx() as tx:
         items=_owned(tx,cid)
         old=_previous(tx,cid,oid)
-        result=_project(order,items,db.now())
-        require(old and result,'changed')
-        if target in ('sent','kept'):require(not tx.one('SELECT 1 FROM scma_direct WHERE oid=?',oid),'changed')
-        if old['state']==target:return answer
-        row=_task(result,old)
-        next_state={'new':'accepted','accepted':'packed','packed':'kept' if row['delivery']=='stack' else 'sent'}
-        require(row['actionable'] and next_state.get(old['state'])==target,'changed')
         t=db.now()
+        result=_project(order,items,t)
+        require(old and result,'changed')
+        if done(tx,old):return saved(tx,t)
+        row=_record(tx,cid,result,t,order)
+        import scm_winpay
+        require(scm_winpay.paid_group_ok(tx,oid,order),'changed')
+        task=_partner_row(tx,cid,row,result[1],t)
+        require(task['actionable'] and {'new':'packed','packed':'sent'}.get(task['state'])==target,'changed')
+        state='kept' if target=='sent' and row['delivery']=='stack' else target
         tx.do("""UPDATE scma_partner_dispatch SET state=?,waiting=?,checked=?,changed=?
-                 WHERE cid=? AND oid=?""",target,int(target not in ('sent','kept')),t,t,cid,oid)
-        row['state']=target
-        _observe(tx,cid,order,result,t)
-        return answer
+                 WHERE cid=? AND oid=?""",state,int(target!='sent'),t,t,cid,oid)
+        if target=='sent':
+            import scm_partner_stack
+            row['state']=state
+            scm_partner_stack.record(tx,cid,order,result,t)
+        return saved(tx,t)
 
 
-def owner_summary(tx):
+def owner_summary(tx,now=None):
     """Owner-only index of partner assignments. No customer or receipt fields."""
     rows=tx.rows("""SELECT number,oid AS id,state,changed AS at,cid,mixed,delivery,fingerprint,
                      (SELECT i.at FROM scma_intake i WHERE i.cid=scma_partner_dispatch.cid AND i.oid=scma_partner_dispatch.oid) AS arrived
                     FROM scma_partner_dispatch ORDER BY changed DESC,oid DESC,cid LIMIT 50""")
+    if now is None:now=int(time.time())
     for row in rows:
         row['mixed']=bool(row['mixed'])
         scm_direct.decorate(tx,row['cid'],row,row.pop('fingerprint'))
+        _clock(tx,row['cid'],row,now)
+        if row['state']=='accepted':row['state']='new'
     return rows

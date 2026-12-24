@@ -54,7 +54,7 @@ class Shipping(Portal,unittest.TestCase):
         self.api.orders.append(self.partner_order)
         if prepared:
             orders.dispatch(self.engine)
-            for state in ('accepted','packed','kept'):
+            for state in ('packed','sent'):
                 orders.change(self.engine,'44',dict(id='1401',state=state))
         return next(r['id'] for r in self.signed(CUSTOMER,'myStack')['rows'] if r['number']=='#1401')
 
@@ -209,7 +209,7 @@ class Shipping(Portal,unittest.TestCase):
         self.assertEqual({r['warehouseKey'] for r in members},{'scm'})
         self.assertEqual({r['ship']['ready'] for r in members},{False})
         self.assertRaisesRegex(Stop,'ship_waiting',self.action,OWNER,'acceptShip',id=token)
-        for state in ('accepted','packed','kept'):
+        for state in ('packed','sent'):
             orders.change(self.engine,'44',dict(id='1401',state=state))
         self.assertRaisesRegex(Stop,'ship_waiting',self.action,OWNER,'acceptShip',id=token)
         self.receive()
@@ -557,7 +557,7 @@ class MixedShipments(Portal,unittest.TestCase):
         self.assertTrue(self.action(OWNER,'receiveStock',**args)['saved'])
 
     def transfer(self,seller):
-        for stage in ('accepted','packed','kept'):
+        for stage in ('packed','sent'):
             orders.change(self.engine,seller,dict(id='501',state=stage))
 
     def test_mixed_stack_custody_all_lines_received_once_then_one_fee(self):

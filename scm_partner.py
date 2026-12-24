@@ -227,6 +227,10 @@ def handle(secret,engine,info,data):
     db=engine.db
     op=data['op']
     import scm_stack_ship,scm_intake
+    # A warehouse account may still shop for itself. Only SCM can examine
+    # customer custody or act on a shipping request for someone else.
+    if op in ('stack','syncStack','releaseStack','acceptShip','shipAddress','sendShip'):
+        require(owner,'forbidden',403)
     if op in scm_intake.OPS:
         require(owner,'forbidden',403)
         if op!='intake':
@@ -256,7 +260,7 @@ def handle(secret,engine,info,data):
                                   ORDER BY p.active DESC,p.since DESC,p.cid""")
                 return dict(role='owner',capacity=_capacity(tx,db,t),partners=[dict(p,active=bool(p['active']),wide=False,
                             finance=finance.summary(tx,p['id']),rating=stack.rating(tx,p['id'])) for p in people],
-                            assignments=orders.owner_summary(tx))
+                            assignments=orders.owner_summary(tx,t))
             if not active(tx,cid):return dict(role='member')
             p=require_partner(tx,cid)
             options=_categories(info,p['kind'])

@@ -9,11 +9,14 @@ const js="const jpeg='data:image/jpeg;base64,';"+desk.slice(desk.indexOf('functi
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined})});
 after(async()=>{if(browser)await browser.close()});
+const paidAt=Date.parse('2030-01-03T16:32:21Z')/1000;
+const direct={route:'direct',paidAt,dueAt:paidAt+86400};
+const central={route:'scm',paidAt,dueAt:paidAt+172800};
 async function setup(t,role,settings={}){
  const page=await browser.newPage({viewport:{width:320,height:810}});
  page.setDefaultTimeout(4000);
  const calls=[],errors=[],view={role,partners:[],assignments:[],lots:[],products:[],...settings};
- const order={id:'101',number:'#101',payment:'paid',state:'new',actionable:true,route:'scm',delivery:'ship',mixed:true,created:1888800000,lines:[{name:'Sleeves',variant:'<script>unsafe</script>',price:85000,quantity:1}]};
+ const order={id:'101',number:'#101',payment:'paid',state:'new',actionable:true,...central,created:paidAt-999,lines:[{name:'Sleeves',variant:'<script>unsafe</script>',price:85000,quantity:1}]};
  const code='ABCD012345EF';
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',async r=>{
@@ -63,7 +66,7 @@ async function setup(t,role,settings={}){
    case 'inspect':return ok({code,id:'81',label:'ab**@test',kind:view.partners.find(p=>p.id==='81')?.kind||null});
    case 'grant':view.partners=[...view.partners.filter(p=>p.id!==d.id),{id:d.id,name:d.name,kind:d.kind,active:true}];return ok({saved:true});
    case 'revoke':view.partners.find(p=>p.id===d.id).active=false;return ok({saved:true});
-   case 'orders':return ok({orders:d.page===1?[order]:[],page:d.page,more:d.page===1,newCount:1});
+   case 'orders':return ok({orders:d.page===1?[order,...(settings.extra||[])]:[],page:d.page,more:d.page===1,newCount:1,now:settings.serverNow??paidAt});
    case 'directAddress':return ok({name:'Test',phone:'0900000123',address:'Private address <script>x</script>',binding:'e'.repeat(64)});
    case 'sendDirect':Object.assign(order,{state:'sent',actionable:false,carrier:d.carrier,tracking:d.tracking});return ok({saved:true});
    case 'verifyDirect':Object.assign(view.intake.rows[0],{task:'received',verified:99900});return ok({saved:true});
@@ -154,7 +157,7 @@ test('mixed order, pagination, escaped fields and local receipt',async t=>{
  await show('Đơn #101');await size();
  assert.equal(await page.locator('table script').count(),0);
  await click('Xem đơn cũ hơn');await show('Trang 2');await click('Đơn mới hơn');
- await click('Nhận đơn');await click('Xác nhận');await show('Đã nhận');assert.equal(await page.getByText('Address').count(),0);assert.equal(await page.getByText('0123').count(),0)
+ await click('Đã đóng gói');await click('Xác nhận');await show('Đã gửi về SCM');assert.equal(await page.getByText('Address').count(),0);assert.equal(await page.getByText('0123').count(),0)
 });
 test('retail variants, actual compressed photo, idempotent retry and confirmation',async t=>{
  const {page,click,show,photo,calls,size}=await setup(t,'partner');
@@ -185,7 +188,7 @@ test('supplies auction requires live opening confirmation and preserves VN time'
 });
 test('stale session fully clears assigned rows and prior recipient fields',async t=>{
  const {page,view,show,click}=await setup(t,'partner');
- await show('Đơn #101');await click('Nhận đơn');await click('Xác nhận');await show('Đã nhận');assert.equal(await page.getByText('Address').count(),0);
+ await show('Đơn #101');await click('Đã đóng gói');await click('Xác nhận');await show('Đã gửi về SCM');assert.equal(await page.getByText('Address').count(),0);
  view.error='session';await click('Làm mới');await show('Kiểm tra lại quyền');
  assert.equal(await page.getByText('Address').count(),0);assert.equal(await page.getByText('Đơn #101').count(),0)
 });
@@ -194,12 +197,12 @@ test('keep stack has no address, no shipping control, and unpaid orders cannot p
  order.delivery='stack';order.payment='pending';order.actionable=false;
  await click('Làm mới');await show('Chờ thanh toán');assert.equal(await page.getByText('Nhận đơn',{exact:true}).count(),0);
  order.payment='paid';order.actionable=true;order.state='packed';order.recipient={name:'Test',address:'Wrong address'};
- await click('Làm mới');await show('Đã chuyển về SCM');
+ await click('Làm mới');await show('Đã gửi về SCM');
  assert.equal(await page.getByText('Wrong address').count(),0);assert.equal(await page.getByText('Đã gửi hàng').count(),0)
 });
 function statement(){
  return {name:'Kho A',rate:null,version:0,page:1,more:false,totals:{gross:100000,commission:4500,net:95500,paid:0,waiting:0,due:95500,outstanding:95500,count:1,unset:0,review:0},
- rows:[{id:'101',number:'#101',rate:450,commission:4500,gross:100000,net:95500,state:'due',stage:'kept'}]}
+ rows:[{id:'101',number:'#101',rate:450,commission:4500,gross:100000,net:95500,state:'due',stage:'sent',route:'scm'}]}
 }
 function held(state='kept'){
  return {rows:[{id:'a'.repeat(32),customer:'12',warehouse:'Kho A',number:'#101',lines:[{name:'Messi <s>1',variant:'',quantity:1}],canRate:state==='kept',state}],page:1,more:false}
@@ -219,6 +222,7 @@ test('only owner sets a seller rate with two decimals, then records an external 
 test('partner sees their statement but cannot release customer stacks',async t=>{
  const {page,calls,click,show,size}=await setup(t,'partner',{name:'Kho A',finance:statement(),stack:held('requested')});
  await click('Doanh thu');await show('Đối soát từng đơn');await size();
+ assert.doesNotMatch(await page.locator('main').innerText(),/Keep Stack|nhiều kho|nhận đơn|chưa nhận|khách chọn/i);
  assert.equal(await page.locator('[name=rate],[name=reference]').count(),0);
  assert.equal(calls.find(x=>x.op==='finance').id,undefined);
  await click('Quay lại quản lý');await show('Đơn #101');
@@ -377,7 +381,7 @@ test('manager verifies incoming goods before the separate payout step',async t=>
  const intake={rows:[r],now:99900,counts:{receive:1},overdue:1,page:1,ships:0,pickups:1};
  const inspect={number:r.number,arrived:false,binding:'v01',lines:[{name:'Album A',quantity:2}]};
  const f=await setup(t,'owner',{intake,inspect});
- await f.click('Nhập kho & giao hàng');await f.show('1 việc từ 24 giờ');await f.size();
+ await f.click('Nhập kho & giao hàng');await f.show('1 đơn quá hạn gửi');await f.size();
  await f.click('Kiểm hàng nhập kho');await f.show('Album A');await f.size();
  await f.click('Xác nhận nhập kho');assert.ok(!f.calls.some(d=>d.op==='receiveStock'));
  await f.page.locator('[name=checked]').check();await f.click('Xác nhận nhập kho');
@@ -412,11 +416,11 @@ test('shipping can be requested during intake but staff cannot send prematurely'
 });
 test('paid direct orders expose a private packed-only address and confirm carrier handoff separately',async t=>{
  const {page,show,click,calls,size,order}=await setup(t,'partner');
- await show('Đơn #101');await show('Chuyển về kho SCM');
- Object.assign(order,{route:'direct',mixed:false});
- await click('Làm mới');await show('Giao thẳng cho khách');await size();
+ await show('Đơn #101');await show('2 · Giao về SCM');
+ Object.assign(order,direct);
+ await click('Làm mới');await show('1 · Giao thẳng cho khách');await size();
  assert.equal(await page.locator('[data-action=directAddress]').count(),0);
- await click('Nhận đơn');await click('Xác nhận');await show('Đã nhận');
+ assert.equal(await page.getByText('Nhận đơn').count(),0);
  await click('Đã đóng gói');await click('Xác nhận');await show('Xem địa chỉ giao hàng');
  assert.equal(calls.filter(x=>x.op==='directAddress').length,0);
  const recipient=page.getByText('0900000123');
@@ -432,10 +436,10 @@ test('paid direct orders expose a private packed-only address and confirm carrie
  await click('Xác nhận đã gửi khách');await show('Kiểm tra tên hãng và mã vận đơn.');
  await page.locator('[name=tracking]').fill('ABC-12');
  await click('Xác nhận đã gửi khách');await click('Quay lại');
- assert.ok(!calls.some(x=>x.op==='sendDirect'));assert.equal(calls.filter(x=>x.op==='orderState').length,2);
+ assert.ok(!calls.some(x=>x.op==='sendDirect'));assert.equal(calls.filter(x=>x.op==='orderState').length,1);
  await click('Xác nhận đã gửi khách');await click('Đã bàn giao');
  await show('Đã ghi nhận vận đơn giao thẳng.');await show('Express · ABC-12');await size();
- assert.equal(await recipient.count(),0);assert.equal(await page.getByText('Đã chuyển về SCM').count(),0);
+ assert.equal(await recipient.count(),0);assert.equal(await page.getByText('Đã gửi về SCM').count(),0);
  assert.deepEqual(calls.find(x=>x.op==='directAddress'),{op:'directAddress',id:'101',confirm:'directAddress',proof:{proof:true}});
  assert.deepEqual(calls.find(x=>x.op==='sendDirect'),{op:'sendDirect',id:'101',confirm:'sendDirect',binding:'e'.repeat(64),carrier:'Express',tracking:'ABC-12',proof:{proof:true}});
  assert.doesNotMatch(JSON.stringify(calls),/Private address|0900000123/);
@@ -445,12 +449,12 @@ test('paid direct orders expose a private packed-only address and confirm carrie
 test('mixed, Keep Stack, pending, review and cancelled orders do not expose direct shipping controls',async t=>{
  const {page,show,click,order,calls}=await setup(t,'partner');
  await show('Đơn #101');order.state='packed';
- await click('Làm mới');await show('Chuyển về kho SCM');
- await click('Đã chuyển về SCM');await click('Xác nhận');await show('Chờ SCM nhập kho');
+ await click('Làm mới');await show('2 · Giao về SCM');
+ await click('Đã gửi về SCM');await click('Xác nhận');await show('Chờ SCM nhập kho');
  assert.equal(calls.find(x=>x.op==='orderState').state,'sent');
- Object.assign(order,{state:'packed',route:'direct'});
- for(const [mixed,delivery,payment,label] of [[true,'ship','paid','Chờ SCM kiểm tra'],[false,'stack','paid','Chờ SCM kiểm tra'],[false,'ship','pending','Chưa gửi hàng'],[false,'ship','review','Chờ SCM kiểm tra'],[false,'ship','cancelled','Đơn đã hủy']]){
-  Object.assign(order,{mixed,delivery,payment});await click('Làm mới');await show(label);
+ Object.assign(order,{state:'packed',...direct});
+ for(const [route,payment,dueAt,label] of [['review','paid',null,'Chờ SCM kiểm tra'],['direct','paid',central.dueAt,'Chờ SCM kiểm tra'],['direct','pending',direct.dueAt,'Chưa gửi hàng'],['direct','review',direct.dueAt,'Chờ SCM kiểm tra'],['direct','cancelled',direct.dueAt,'Đơn đã hủy']]){
+  Object.assign(order,{route,payment,dueAt});await click('Làm mới');await show(label);
   assert.equal(await page.locator('[data-action=directAddress],[data-action=advance]').count(),0)
  }
  assert.ok(!calls.some(d=>['directAddress','sendDirect'].includes(d.op)))
@@ -479,16 +483,64 @@ test('direct finance shows tracking instead of warehouse receipt while awaiting 
  Object.assign(finance.rows[0],{state:'waiting',stage:'sent',route:'direct',carrier:'Express',tracking:'SCM-01'});
  const f=await setup(t,'partner',{name:'Kho A',finance});
  await f.click('Doanh thu');await f.show('Chờ xác minh giao hàng');await f.show('Express · SCM-01');await f.size();
- assert.equal(await f.page.getByText('Đã chuyển về SCM').count(),0);
+ assert.equal(await f.page.getByText('Đã gửi về SCM').count(),0);
  assert.equal(await f.page.locator('[name=reference]').count(),0)
 });
 test('background updates show the new paid order route without recipient lookups',async t=>{
  const f=await setup(t,'partner');
  await f.show('Đơn #101');
  const poll=()=>f.page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
- Object.assign(f.order,{route:'direct',mixed:false,id:'102',number:'#102'});
- await poll();await f.show('Đơn hàng mới · 1 đơn giao thẳng cho khách');await f.show('Giao thẳng cho khách');
- Object.assign(f.order,{route:'scm',delivery:'stack',id:'103',number:'#103'});
- await poll();await f.show('Đơn hàng mới · 1 đơn chuyển về SCM');await f.show('Chuyển về kho SCM');
+ Object.assign(f.order,{...direct,id:'102',number:'#102'});
+ await poll();await f.show('Đơn hàng mới · 1 đơn giao thẳng cho khách');await f.show('1 · Giao thẳng cho khách');
+ Object.assign(f.order,{...central,id:'103',number:'#103'});
+ await poll();await f.show('Đơn hàng mới · 1 đơn giao về SCM');await f.show('2 · Giao về SCM');
  assert.ok(!f.calls.some(d=>['directAddress','sendDirect'].includes(d.op)))
+});
+
+test('paid assignments move straight to packing and one hub action regardless of any legacy fulfillment metadata',async t=>{
+ const {page,calls,show,order,click,size}=await setup(t,'partner');
+ await show('Đơn #101');
+ for(const legacy of [{delivery:'stack',mixed:false},{delivery:'ship',mixed:true}]){
+  Object.assign(order,legacy,{state:'new',actionable:true});
+  await click('Làm mới');await show('2 · Giao về SCM');
+  await show('Hạn gửi · 48 giờ từ lúc thanh toán');await size();
+  const card=page.locator('article');
+  assert.match(await card.innerText(),/23:32:21.*05\/01\/2030/);
+  assert.match(await card.innerText(),/Ghi mã đơn trên từng túi, gửi trước hạn sớm nhất và xác nhận riêng từng đơn/);
+  assert.doesNotMatch(await card.innerText(),/Keep Stack|nhiều kho|nhận đơn|chưa nhận|khách chọn|Giao hàng tận nơi/i);
+  await click('Đã đóng gói');await click('Xác nhận');await show('Đã gửi về SCM');
+  assert.equal(await page.locator('[data-action=directAddress]').count(),0);
+  await click('Đã gửi về SCM');await click('Xác nhận');await show('Chờ SCM nhập kho');
+  assert.equal(await card.locator('.deadline').count(),0)
+ }
+ assert.deepEqual(calls.filter(x=>x.op==='orderState').map(x=>x.state),['packed','sent','packed','sent'])
+});
+test('server time controls urgency, local packing remains available after cutoff and never extends payment deadlines',async t=>{
+ const settings={serverNow:direct.dueAt-90,extra:[{...direct,id:'102',number:'#102',state:'new',actionable:true,payment:'paid',lines:[{name:'One',price:12000,quantity:1}]}]};
+ const {page,calls,show,size,order,click}=await setup(t,'partner',settings);
+ await show('1 · Giao thẳng cho khách');await show('2 · Giao về SCM');
+ const cards=page.locator('article');
+ assert.equal(await cards.first().locator('h2').innerText(),'Đơn #102');
+ await show('Còn 1 phút');await show('Hạn gửi · 24 giờ từ lúc thanh toán');await size();
+ assert.equal(await page.locator('.deadline strong.soon').count(),1);
+ assert.match(await cards.first().innerText(),/23:32:21.*04\/01\/2030/);
+ settings.extra=[];settings.serverNow=central.dueAt+300;order.overdue=true;
+ await click('Làm mới');await show('Quá hạn 5 phút');
+ assert.equal(await page.locator('.deadline strong.late').count(),1);
+ await click('Đã đóng gói');await click('Xác nhận');await show('Đã gửi về SCM');
+ await show('Quá hạn 5 phút');
+ assert.deepEqual(calls.filter(x=>x.op==='orderState').map(x=>x.state),['packed']);
+ await size()
+});
+test('owner sees both dispatch limits and no shipping countdown after the handoff',async t=>{
+ const base={name:'Kho',cid:'21',since:paidAt,state:'new',delivery:'ship'};
+ const rows=[{...base,...direct,task:'direct',number:'#100',oid:'100',overdue:true},
+  {...base,...central,task:'transfer',number:'#101',oid:'101',overdue:false},
+  {...base,...central,task:'receive',number:'#102',oid:'102',state:'kept',overdue:false}];
+ const intake={rows,now:direct.dueAt+900,counts:{direct:1,transfer:1,receive:1},overdue:1,page:1,ships:0,pickups:0};
+ const f=await setup(t,'owner',{intake});
+ await f.click('Nhập kho & giao hàng');await f.show('1 đơn quá hạn gửi');
+ await f.show('Hạn gửi · 24 giờ từ lúc thanh toán');await f.show('Hạn gửi · 48 giờ từ lúc thanh toán');
+ await f.show('Quá hạn 15 phút');await f.show('Còn 23 giờ 45 phút');await f.size();
+ assert.equal(await f.page.locator('.deadline').count(),2)
 });

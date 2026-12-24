@@ -29,12 +29,45 @@ class DirectFinance(unittest.TestCase):
         return intake.handle(self.engine,who,who=='9',data)
 
     def ship(self):
-        self.move('accepted')
         self.move('packed')
         label=direct.handle(self.engine,self.cid,dict(id='1401',op='directAddress',confirm='directAddress'))
         direct.handle(self.engine,self.cid,dict(id='1401',op='sendDirect',confirm='sendDirect',
                     carrier='SCM Test',tracking='SHIP-1401',binding=label['binding']))
         return self.warehouse()
+
+    def test_manager_deadlines_cover_both_routes_and_stop_at_handoff(self):
+        paid=self.t-10
+        self.provider.orders.extend([
+            dict(self.order,id=1402,name='#1402',total_price=70000,
+                 shipping_lines=[dict(title='Keep Stack tại SCM',price=0)]),
+            dict(self.order,id=1403,name='#1403',total_price=90000+493824,
+                 line_items=[self.line,dict(self.other,sku='BOX',fulfillment_status=None)])])
+        orders.dispatch(self.engine)
+        self.t=paid+86399
+        before=self.warehouse('intake')
+        self.assertEqual(before['overdue'],0)
+        self.assertEqual(before['counts'],dict(direct=1,transfer=2))
+        self.assertEqual({r['oid']:r['dueAt'] for r in before['rows']},
+                         {'1401':paid+86400,'1402':paid+172800,'1403':paid+172800})
+        self.t+=1
+        due=self.warehouse('intake')
+        self.assertEqual(due['overdue'],1)
+        self.assertEqual(due['rows'][0]['oid'],'1401')
+        self.assertEqual([r['overdue'] for r in due['rows']],[True,False,False])
+        self.ship()
+        self.assertEqual(self.warehouse('intake')['overdue'],0)
+        self.t=paid+172800
+        later=self.warehouse('intake')
+        self.assertEqual(later['overdue'],2)
+        self.assertEqual(later['rows'][-1]['task'],'verify')
+        self.assertIsNone(later['rows'][-1]['dueAt'])
+        for state in ('packed','sent'):
+            self.move(state,'1402')
+        orders.dispatch(self.engine)
+        final=self.warehouse('intake')
+        self.assertEqual(final['counts'],dict(verify=1,transfer=1,receive=1))
+        self.assertEqual(final['overdue'],1)
+        self.assertEqual(final['rows'][0]['oid'],'1403')
 
     def test_outbound_tracking_and_verification_separate_from_physical_intake(self):
         self.assertEqual(self.warehouse('intake')['counts'],{'direct':1})

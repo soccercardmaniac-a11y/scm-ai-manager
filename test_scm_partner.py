@@ -46,12 +46,28 @@ class Portal(unittest.TestCase):
 
     def test_intake_has_no_implicit_authority(self):
         self.grant()
-        for op in ('intake','inspectIntake','receiveStock','recordDispatch'):
+        for op in ('intake','inspectIntake','receiveStock','recordDispatch','verifyDirect'):
             for who in (self.cid,'8800009'):
                 with self.assertRaisesRegex(auth.Stop,'forbidden'):
                     self.call(who,op,confirm=op,id=self.cid,orderId='111',checked=True)
         self.assertEqual(self.call(OWNER,'intake')['rows'],[])
         with self.assertRaises(auth.Stop):self.call(OWNER,'intake',view='any')
+
+    def test_seller_warehouse_access_does_not_imply_access_to_customer_custody(self):
+        self.grant()
+        for op in ('stack','syncStack','releaseStack','acceptShip','shipAddress','sendShip'):
+            with self.assertRaisesRegex(auth.Stop,'forbidden'):
+                self.call(self.cid,op,id='a'*32,confirm=op,customer='555',owner=True)
+        with self.db.tx() as tx:
+            for oid,customer in (('91',self.cid),('92','555')):
+                row=dict(id=oid,number='#'+oid,created=self.t,
+                         lines=[dict(name='Item '+oid,variant='',quantity=1)])
+                portal.stack._insert(tx,'scm',customer,'retail',row,'UT','kept')
+        mine=self.call(self.cid,'myStack',customer='555',owner=True)
+        self.assertEqual([r['number'] for r in mine['rows']],['#91'])
+        self.assertNotIn('customer',mine['rows'][0])
+        all_rows=self.call(OWNER,'stack',id='scm')['rows']
+        self.assertEqual({r['number'] for r in all_rows},{'#91','#92'})
 
     def test_manager_capacity_only_and_scoped_tools(self):
         self.grant()

@@ -52,9 +52,9 @@ class PartnerInbox(unittest.TestCase):
         self.order=dict(id=1401,name='#1012',currency='VND',source_name='web',
                         financial_status='paid',created_on=iso(self.t-60),paid_on=iso(self.t-10),
                         closed_on=None,cancelled_on=None,fulfillment_status=None,
-                        line_items=[self.line],shipping_lines=[dict(title='Giao hàng')],
+                        line_items=[self.line],shipping_lines=[dict(title='Giao hàng',price=20000)],
                         note='PRIVATE NOTE',customer=dict(email='SECRET EMAIL'),
-                        total_price='824984',shipping_address=dict(name='Buyer A',phone='0900000000',
+                        total_price=90000,shipping_address=dict(name='Buyer A',phone='0900000000',
                         address1='2 Phố Mới',province='Hà Nội',email='SECRET ADDRESS'))
         self.provider=self.engine.provider=OrderFeed([self.order])
         with self.db.tx() as tx:
@@ -79,8 +79,9 @@ class PartnerInbox(unittest.TestCase):
                      50000,self.t-120,'published',json.dumps({'993':'SCM-5'}))
         self.order['line_items']+=[dict(product_id=1003,variant_id=993,sku='SCM-5',price=50000,quantity=1),
                                     self.other]
+        self.order['total_price']+=543824
 
-    def test_one_scan_for_mixed_checkout_independent_acceptance_and_shipping(self):
+    def test_one_scan_for_mixed_checkout_independent_packing_and_shipping(self):
         self.add_seller()
         self.assertEqual(dispatch.dispatch(self.engine),2)
         self.assertEqual(self.provider.scans,[1])
@@ -89,14 +90,14 @@ class PartnerInbox(unittest.TestCase):
             tasks=dispatch.owner_summary(tx)
             self.assertEqual([(r['cid'],r['id'],r['state'],r['mixed']) for r in tasks],
                              [('44','1401','new',True),('45','1401','new',True)])
-        self.move('accepted',cid='45')
-        self.assertIsNone(self.row()['recipient'])
+        self.move('packed',cid='45')
+        self.assertNotIn('recipient',self.row())
         self.assertNotIn('Thẻ số 5',str(self.row()))
         second=dispatch.inbox(self.engine,'45')['orders'][0]
         self.assertEqual(second['lines'],[dict(name='Thẻ số 5',price=50000,variant='',quantity=1)])
-        self.assertNotRegex(str(second),'PRIVATE|SECRET|Toploader|35000|824984')
-        self.assertIsNone(second['recipient'])
-        self.assertRaisesRegex(Stop,'changed',self.move,'packed')
+        self.assertNotRegex(str(second),'PRIVATE|SECRET|Toploader|35000|633824')
+        self.assertNotIn('recipient',second)
+        self.assertRaisesRegex(Stop,'changed',self.move,'sent')
         self.move('packed',cid='45')
         self.move('sent',cid='45')
         self.provider.calls.clear()
@@ -124,8 +125,8 @@ class PartnerInbox(unittest.TestCase):
         with self.db.tx() as tx:
             self.assertEqual([r['cid'] for r in dispatch.owner_summary(tx)],['45'])
         self.assertRaisesRegex(Stop,'forbidden',self.row)
-        self.assertRaisesRegex(Stop,'forbidden',self.move,'accepted')
-        self.move('accepted',cid='45')
+        self.assertRaisesRegex(Stop,'forbidden',self.move,'packed')
+        self.move('packed',cid='45')
         self.assertEqual(dispatch.dispatch(self.engine),1)
 
     def test_background_deduplicates_old_orders_and_does_not_need_addresses_or_bank_details(self):
@@ -136,8 +137,8 @@ class PartnerInbox(unittest.TestCase):
         with patch.object(self.provider,'_find_orders',return_value=[]):
             dispatch.dispatch(self.engine)
         self.assertEqual(self.provider.calls,[('orders/1401.json',dict(fields=dispatch.FIELDS))])
-        self.assertRaisesRegex(Stop,'changed',self.move,'accepted')
-        self.assertRaisesRegex(Stop,'changed',self.move,'accepted','1401','45')
+        self.assertRaisesRegex(Stop,'changed',self.move,'packed')
+        self.assertRaisesRegex(Stop,'changed',self.move,'packed','1401','45')
         # Disappearance of a previous order must not prevent the next dispatch.
         self.provider.orders=[dict(self.order,id=1402,name='#1013',paid_on=iso(self.t-5))]
         dispatch.dispatch(self.engine)
@@ -146,60 +147,60 @@ class PartnerInbox(unittest.TestCase):
 
     def test_split_dispatch_private_and_cannot_guess_or_skip(self):
         self.order['line_items'].append(self.other)
+        self.order['total_price']+=493824
         self.order['fulfillment_status']='partial'
-        self.assertRaisesRegex(Stop,'forbidden',self.move,'accepted')
+        self.assertRaisesRegex(Stop,'forbidden',self.move,'packed')
         self.assertFalse(self.provider.calls)
         row=self.row()
-        self.assertTrue(row['actionable'] and row['mixed'])
+        self.assertTrue(row['actionable'] and row['route']=='scm')
+        self.assertNotIn('mixed',row)
         self.assertEqual(row['lines'],[dict(name='Toploader',variant='Trắng',price=35000,quantity=2)])
-        self.assertNotRegex(json.dumps(row),'SECRET|PRIVATE|Buyer A|824984|123456')
+        self.assertNotRegex(json.dumps(row),'SECRET|PRIVATE|Buyer A|583824|123456')
         self.assertFalse(self.provider.calls)
         self.assertEqual(dispatch.inbox(self.engine,'45')['orders'],[])
-        self.assertRaisesRegex(Stop,'forbidden',self.move,'accepted','1401','45')
+        self.assertRaisesRegex(Stop,'forbidden',self.move,'packed','1401','45')
         self.assertRaisesRegex(Stop,'changed',self.move,'sent')
-        self.assertEqual(self.move('accepted'),self.move('accepted'))
+        self.assertEqual(self.move('packed'),self.move('packed'))
         self.provider.calls.clear()
         index=dispatch.inbox(self.engine,self.cid,recipients=False)
-        self.assertIsNone(index['orders'][0]['recipient'])
+        self.assertNotIn('recipient',index['orders'][0])
         self.assertNotRegex(json.dumps(index),'Buyer A|0900000000|SECRET|PRIVATE')
         self.assertFalse(self.provider.calls)
         row=self.row()
-        self.assertIsNone(row['recipient'])
+        self.assertNotIn('recipient',row)
         self.assertNotRegex(str(row),'Buyer A|0900000000|Phố Mới')
-        self.assertNotRegex(json.dumps(row),'SECRET|PRIVATE|824984|123456')
+        self.assertNotRegex(json.dumps(row),'SECRET|PRIVATE|583824|123456')
         self.move('packed')
-        self.assertRaisesRegex(Stop,'changed',self.move,'kept')
+        self.assertRaisesRegex(Stop,'invalid',self.move,'kept')
         self.move('sent')
-        self.assertIsNone(self.row()['recipient'])
+        self.assertNotIn('recipient',self.row())
         with self.db.tx() as tx:
             summary=dispatch.owner_summary(tx)
             self.assertEqual(summary[0]['state'],'sent')
             self.assertTrue(summary[0]['mixed'])
             self.assertNotRegex(json.dumps(tx.rows('SELECT * FROM scma_partner_dispatch')),
-                                'SECRET|PRIVATE|Buyer A|0900000000|824984')
+                                'SECRET|PRIVATE|Buyer A|0900000000|583824')
         self.assertEqual(dispatch.inbox(self.engine,self.cid)['newCount'],0)
 
     def test_stack_never_needs_customer_and_only_after_payment(self):
-        self.order.update(shipping_lines=[dict(title='Keep Stack tại cửa hàng')],paid_on=None,financial_status='pending')
+        self.order.update(shipping_lines=[dict(title='Keep Stack tại cửa hàng',price=0)],total_price=70000,paid_on=None,financial_status='pending')
         self.assertEqual(self.row()['payment'],'pending')
-        self.assertRaisesRegex(Stop,'changed',self.move,'accepted')
+        self.assertRaisesRegex(Stop,'changed',self.move,'packed')
         self.order.update(paid_on=iso(self.t),financial_status='paid')
-        self.move('accepted')
-        self.assertIsNone(self.row()['recipient'])
+        self.assertNotIn('recipient',self.row())
         self.move('packed')
-        self.assertRaisesRegex(Stop,'changed',self.move,'sent')
-        self.move('kept')
+        self.assertRaisesRegex(Stop,'invalid',self.move,'kept')
+        self.move('sent')
         self.assertFalse(self.row()['actionable'])
         self.assertTrue(all('shipping_address' not in q['fields'] for _,q in self.provider.calls))
 
     def test_missing_nested_list_projection_and_line_fulfilled(self):
         with patch.object(self.provider,'_find_orders',return_value=[dict(id=1401)]):
             self.assertEqual(self.row()['payment'],'paid')
-        self.move('accepted')
         self.line['fulfillment_status']='fulfilled'
         row=self.row()
         self.assertFalse(row['actionable'])
-        self.assertIsNone(row['recipient'])
+        self.assertNotIn('recipient',row)
         self.assertRaisesRegex(Stop,'changed',self.move,'packed')
 
     def test_missing_projection_time_requires_fresh_order_only_for_owned_items(self):
@@ -212,7 +213,7 @@ class PartnerInbox(unittest.TestCase):
         with patch.object(self.provider,'_find_orders',return_value=rows),patch.object(self.provider,'read',side_effect=omit):
             row=self.row()
             self.assertEqual(row['payment'],'paid')
-            self.assertIsNone(row['recipient'])
+            self.assertNotIn('recipient',row)
             self.assertEqual(self.provider.calls[-1],('orders/1401.json',{}))
             self.order.update(financial_status='pending',paid_on=None)
             self.assertEqual(self.row()['payment'],'pending')
@@ -227,14 +228,13 @@ class PartnerInbox(unittest.TestCase):
             return read(c,path,**kw)
         with patch.object(self.provider,'read',side_effect=receipt):
             self.assertTrue(self.row()['actionable'])
-            self.move('accepted')
-            self.assertIsNone(self.row()['recipient'])
+            self.assertNotIn('recipient',self.row())
             sale=rows[0]
             for delta in (dict(amount=1),dict(receipt={}),dict(user_id=12),dict(order_id=99),
                           dict(created_on=iso(self.t+60)),dict(kind='refund'),dict(test=True)):
                 rows[0]=dict(sale,**delta)
                 row=self.row()
-                self.assertIsNone(row['recipient'])
+                self.assertNotIn('recipient',row)
                 self.assertFalse(row['actionable'])
                 self.assertRaisesRegex(Stop,'changed',self.move,'packed')
 
@@ -251,14 +251,13 @@ class PartnerInbox(unittest.TestCase):
 
     def test_provider_revalidation_and_revocation_during_request(self):
         self.row()
-        self.move('accepted')
         for fields in (dict(refunds=[dict(id=1)]),dict(fulfillment_status='fulfilled'),
                        dict(cancelled_on=iso(self.t)),dict(closed_on=iso(self.t)),dict(paid_on=None),
                        dict(shipping_lines=[dict(title='unknown')]),dict(line_items=[dict(self.line,quantity=1)])):
             self.provider.orders=[dict(self.order,**fields)]
             row=self.row()
             self.assertFalse(row['actionable'])
-            self.assertIsNone(row['recipient'])
+            self.assertNotIn('recipient',row)
             self.assertRaisesRegex(Stop,'changed',self.move,'packed')
         self.provider.orders=[self.order]
         def revoke():
@@ -274,7 +273,7 @@ class PartnerInbox(unittest.TestCase):
             self.assertEqual(dispatch.inbox(self.engine,self.cid,2)['orders'][0]['id'],'1401')
             self.assertEqual(self.row()['id'],'1401')
         self.provider.orders=[]
-        self.assertRaisesRegex(Stop,'orders_unavailable',self.move,'accepted')
+        self.assertRaisesRegex(Stop,'orders_unavailable',self.move,'packed')
 
 
 class PartnerAuction(unittest.TestCase):
@@ -301,13 +300,14 @@ class PartnerAuction(unittest.TestCase):
             self.assertEqual(scan.call_count,1)
         with self.db.tx() as tx:
             self.assertEqual({a['cid'] for a in dispatch.owner_summary(tx)},{'44','45'})
-        dispatch.change(self.engine,'44',dict(id='501',state='accepted'))
-        for cid,name,state in [('44',self.fields['title'],'accepted'),('45','Card 5','new')]:
+        dispatch.change(self.engine,'44',dict(id='501',state='packed'))
+        for cid,name,state in [('44',self.fields['title'],'packed'),('45','Card 5','new')]:
             task=dispatch.inbox(self.engine,cid)['orders'][0]
             self.assertEqual([line['name'] for line in task['lines']],[name])
             self.assertEqual(task['state'],state)
-            self.assertTrue(task['actionable'] and task['mixed'])
-            self.assertIsNone(task['recipient'])
+            self.assertTrue(task['actionable'] and task['route']=='scm')
+            self.assertNotIn('mixed',task)
+            self.assertNotIn('recipient',task)
 
     def test_combined_retail_and_auction_wait_for_order_binding(self):
         test_scm_winpay.Payment.setUp(self)
@@ -330,11 +330,10 @@ class PartnerAuction(unittest.TestCase):
         item=dispatch.inbox(self.engine,'44')['orders'][0]
         self.assertTrue(item['actionable'])
         self.assertEqual(len(item['lines']),2)
-        self.assertFalse(item['mixed'])
+        self.assertNotIn('mixed',item)
         self.assertEqual(item['route'],'direct')
-        dispatch.change(self.engine,'44',dict(id='501',state='accepted'))
-        self.assertIsNone(dispatch.inbox(self.engine,'44',recipients=False)['orders'][0]['recipient'])
-        self.assertIsNone(dispatch.inbox(self.engine,'44')['orders'][0]['recipient'])
+        self.assertNotIn('recipient',dispatch.inbox(self.engine,'44',recipients=False)['orders'][0])
+        self.assertNotIn('recipient',dispatch.inbox(self.engine,'44')['orders'][0])
 
         import scm_direct
         dispatch.change(self.engine,'44',dict(id='501',state='packed'))
