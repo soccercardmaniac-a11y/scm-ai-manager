@@ -105,7 +105,7 @@ def _mirror(tx,viewer,warehouse):
                              WHERE k.seller='scm' AND k.oid=w.oid AND k.origin='winner')"""
               +('' if warehouse else ' AND w.cid=?'),*(() if warehouse else (viewer,)))
         for win in wins:
-            row=dict(id=win['oid'],number='#'+win['oid'],created=win['paid_at'],
+            row=dict(id=win['oid'],number='#'+scm_winpay.provider_id(win['oid']),created=win['paid_at'],
                      lines=[dict(name=win['title'],variant='',quantity=1)])
             _insert(tx,'scm',win['cid'],'winner',row,'','collected' if win['collected_at'] else 'kept',win['lot'])
     scope=' AND seller=?' if warehouse else ' AND customer=?'
@@ -226,12 +226,13 @@ def _authorize(tx,cid,owner,token,op):
 
 
 def _verify(tx,r,order,now,op):
-    if buyer(order)!=r['customer'] or canonical_id(order.get('id'))!=r['oid']:return False
+    oid=scm_winpay.provider_id(r['oid']) if r['origin']=='winner' else r['oid']
+    if buyer(order)!=r['customer'] or canonical_id(order.get('id'))!=oid:return False
     win=_win(tx,r['oid'],r['seller']) if r['lot'] else None
     if r['lot'] and (not win or win['cid']!=r['customer'] or win['lot']!=r['lot']
                       or win['state']!='paid' or win['status']!='paid'):return False
     if r['origin']=='retail':p=_retail(tx,order,now)
-    elif r['origin']=='winner':p=orders._project(order,{win['variant']:win},now)
+    elif r['origin']=='winner':p=orders._project(order,{win['variant']:dict(win,oid=oid)},now)
     else:
         p=orders._project(order,orders._owned(tx,r['seller'],owner=True),now)
         dispatch=orders._previous(tx,r['seller'],r['oid'])
@@ -261,7 +262,8 @@ def handle(engine,cid,owner,data):
     with engine.db.tx() as tx:
         row=_authorize(tx,cid,owner,token,op)
     # Nothing in the request can choose the Sapo order or supply its contents.
-    order=None if op=='cancelPickup' else _read(engine.provider,row['oid'])
+    oid=scm_winpay.provider_id(row['oid']) if row['origin']=='winner' else row['oid']
+    order=None if op=='cancelPickup' else _read(engine.provider,oid)
     with engine.db.tx() as tx:
         now=engine.db.now()
         if row['lot']:_mirror(tx,row['customer'],None)

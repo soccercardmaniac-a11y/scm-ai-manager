@@ -46,15 +46,44 @@ CREATE TABLE IF NOT EXISTS scma_win_display(
 );
 CREATE TABLE IF NOT EXISTS scma_void_order(
  oid TEXT PRIMARY KEY, lot TEXT NOT NULL REFERENCES scma_sale(lot), at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS scma_win_batch(
+ cid TEXT NOT NULL, selection TEXT NOT NULL, issued INTEGER NOT NULL, expires INTEGER NOT NULL,
+ PRIMARY KEY(cid,selection,issued)
+);
+CREATE INDEX IF NOT EXISTS scma_batch_expiry ON scma_win_batch(expires);
+CREATE TABLE IF NOT EXISTS scma_win_group(
+ oid TEXT NOT NULL, lot TEXT NOT NULL REFERENCES scma_winpay(lot),
+ master TEXT NOT NULL REFERENCES scma_winpay(lot), PRIMARY KEY(oid,lot)
 )
 """
+
+def provider_id(line_id):
+    # Keep the legacy UNIQUE constraints on both checkout and pickup lines.
+    # Only the first line stores the real Sapo ID, bank reference and receipt.
+    # Sibling identifiers are internal, never used as Sapo IDs.
+    return line_id.partition(':')[0] if line_id else None
+
+
+def _members(tx,oid):
+    return tx.rows("""SELECT g.master,p.lot,p.sku,p.variant,p.cid,p.started,p.oid,p.state,
+                      s.leader,s.price,s.stop,s.deadline,s.status
+                   FROM scma_win_group g JOIN scma_winpay p ON p.lot=g.lot
+                   JOIN scma_sale s ON s.lot=p.lot WHERE g.oid=? ORDER BY s.deadline,g.lot""",oid)
 
 
 def admin(tx,lot):
     row=tx.one('SELECT state,fulfillment,oid,collected_at FROM scma_winpay WHERE lot=?',lot) or {}
     state=row.get('state')
-    return dict(checkoutStatus=None if state=='hidden' else state, fulfillment=row.get('fulfillment'),
-                orderId=row.get('oid'),collectedAt=row.get('collected_at'))
+    oid=provider_id(row.get('oid'))
+    result=dict(checkoutStatus=None if state=='hidden' else state, fulfillment=row.get('fulfillment'),
+                orderId=oid,collectedAt=row.get('collected_at'))
+    if oid:
+        group=_members(tx,oid)
+        if group:
+            result.update(checkoutGroup=group[0]['master'],checkoutGroupSize=len(group),
+                          checkoutGroupDeadline=group[0]['deadline'])
+    return result
 
 
 def winner(tx,lot,cid):
@@ -78,9 +107,15 @@ def collected(tx,lot,t):
 
 
 def _row(tx,lot):
-    return tx.one("""SELECT p.*,s.price,s.stop,s.deadline,s.status,s.leader,i.title,i.photos
+    q=tx.one("""SELECT p.*,s.price,s.stop,s.deadline,s.status,s.leader,i.title,i.photos
         FROM scma_winpay p JOIN scma_sale s ON s.lot=p.lot
         JOIN scma_item i ON i.id=s.lot WHERE p.lot=?""",lot)
+    if q and q['oid']:
+        q['oid']=provider_id(q['oid'])
+        group=_members(tx,q['oid'])
+        if group:
+            q.update(members=group,deadline=group[0]['deadline'])
+    return q
 
 
 def _lock(lot):
@@ -309,23 +344,114 @@ def prepare(engine,cid,data):
             raise
 
 
+def _selection(lots):
+    return ','.join(sorted(lots))
+
+
+def _eligible(tx,cid,lot,t):
+    sale=tx.one("""SELECT * FROM scma_sale WHERE lot=? AND leader=? AND status='won'
+                    AND price>0 AND deadline>? AND NOT EXISTS
+                    (SELECT 1 FROM scma_partner_lot WHERE lot=?)""",lot,cid,t,lot)
+    require(sale,'closed')
+    scm_nonpayment.check_source(tx,lot)
+    q=_row(tx,lot)
+    if q:
+        require(q['cid']==cid and not q['oid'] and q['state'] in ('ready','hidden'),'pending')
+        if q['state']=='ready':require(q['until_ts']>t+2,'pending')
+        else:require(q['pid'] and not q['cleanup'],'pending')
+    return q
+
+
+def prepare_batch(engine,cid,data):
+    """Only lease individually checked SCM lines. Sapo still owns the one order and QR."""
+    lots=data.get('lots')
+    require(set(data)<={'op','lots','proof'} and type(lots) is list and 2<=len(lots)<=20
+            and all(type(lot) is str and re.fullmatch('[a-zA-Z0-9_-]{3,48}',lot) for lot in lots)
+            and len(set(lots))==len(lots),'invalid',400)
+    db=engine.db
+    require(canonical_id(cid) and db.live and norm(engine.provider.gateway)==norm(GATEWAY),'offline')
+    with db.tx() as tx:
+        t=db.now()
+        db.advance(tx,t)
+        for lot in lots:_eligible(tx,cid,lot,t)
+    # Do not hold any SQL transaction across provider calls. Failed attempts
+    # leave ordinary time-limited leases that can be reused or swept safely.
+    tickets=[dict(prepare(engine,cid,dict(lot=lot)),lot=lot) for lot in lots]
+    with db.tx() as tx:
+        t=db.now()
+        for ticket in tickets:
+            q=_eligible(tx,cid,ticket['lot'],t)
+            require(q and q['state']=='ready' and dict(_checkout(q),lot=q['lot'])==ticket,'changed')
+        expires=min(ticket['expires'] for ticket in tickets)
+        tx.do('DELETE FROM scma_win_batch WHERE expires<?',t-7*86400)
+        tx.do("""INSERT INTO scma_win_batch(cid,selection,issued,expires) VALUES(?,?,?,?)
+                 ON CONFLICT(cid,selection,issued) DO NOTHING""",cid,_selection(lots),t,expires)
+    return dict(verified=True,tickets=tickets,expires=expires)
+
+
+def _bind_lines(tx,q,oid,o):
+    """Require an exact batch intent for a first binding, then freeze the membership."""
+    if q.get('members'):
+        require(q['oid']==oid and all(provider_id(m['oid'])==oid for m in q['members']),'review')
+        # An edited receipt must not reclassify another winning line as retail.
+        variants={m['variant'] for m in q['members']}
+        for line in o.get('line_items') or []:
+            variant=canonical_id(line.get('variant_id'))
+            if variant and variant not in variants:
+                require(not tx.one('SELECT 1 FROM scma_winpay WHERE variant=?',variant),'review')
+        return q
+    require(not tx.one('SELECT 1 FROM scma_win_group WHERE oid=?',oid),'review')
+    lines=o.get('line_items')
+    require(type(lines) is list and lines,'review')
+    wins=[]
+    for line in lines:
+        sku=str(line.get('sku') or '')
+        variant=canonical_id(line.get('variant_id'))
+        if sku.upper().startswith('SCM-WIN-'):
+            item=tx.one('SELECT lot FROM scma_winpay WHERE sku=? AND variant=?',sku,variant)
+            require(item,'review')
+            wins.append(item['lot'])
+        elif variant:
+            require(not tx.one('SELECT 1 FROM scma_winpay WHERE variant=?',variant),'review')
+    if len(wins)<=1:return q
+    require(not q['oid'] and len(wins)<=20 and len(set(wins))==len(wins) and q['lot'] in wins,'review')
+    created=instant(o.get('created_on'))
+    require(tx.one("""SELECT 1 FROM scma_win_batch WHERE cid=? AND selection=?
+                      AND issued<=? AND expires>?""",q['cid'],_selection(wins),created,created),'review')
+    members=[]
+    for lot in wins:
+        member=_row(tx,lot)
+        require(member and member['cid']==q['cid']==member['leader'] and not member['oid']
+                and member['state'] in ('ready','hidden','review') and member['status'] in ('won','expired')
+                and not tx.one('SELECT 1 FROM scma_partner_lot WHERE lot=?',lot),'review')
+        scm_nonpayment.check_source(tx,lot)
+        members.append(member)
+    members.sort(key=lambda m:(m['deadline'],m['lot']))
+    return dict(q,members=members,deadline=members[0]['deadline'])
+
+
 def _amount(q,o):
     lines=o.get('line_items')
     require(type(lines) is list and lines,'review')
     subtotal=0
-    matched=0
+    members=q.get('members') or [q]
+    expected={m['variant']:m for m in members}
+    variants=set(expected)
+    require(None not in variants and len(variants)==len(members),'review')
     for line in lines:
         require(isinstance(line,dict) and type(line.get('quantity')) is int and line['quantity']>0
                 and vnd(line.get('price'))>=0 and vnd(line.get('total_discount') or 0)==0,'review')
         sku=str(line.get('sku') or '')
-        if canonical_id(line.get('variant_id'))==q['variant']:
-            require(sku==q['sku'] and line['quantity']==1 and line.get('requires_shipping') is True
-                    and vnd(line['price'])==q['price'],'review')
-            matched+=1
+        variant=canonical_id(line.get('variant_id'))
+        if variant in expected:
+            item=expected.pop(variant)
+            require(sku==item['sku'] and line['quantity']==1 and line.get('requires_shipping') is True
+                    and vnd(line['price'])==item['price'],'review')
         else:
-            require(not sku.upper().startswith(('SCM-WIN-','SCM-AUCTION-HOLD','SCMA-WIN-')),'review')
+            require(variant not in variants and not sku.upper().startswith(
+                ('SCM-WIN-','SCM-AUCTION-HOLD','SCMA-WIN-','SCM-TOPUP','SCM-DEPOSIT','SCM-HOLD')),'review')
         subtotal+=vnd(line['price'])*line['quantity']
-    require(matched==1 and not o.get('discount_codes') and vnd(o.get('total_discounts'))==0,'review')
+    require(not expected and not o.get('discount_codes') and vnd(o.get('total_discounts'))==0,'review')
     shipping=o.get('shipping_lines')
     require(isinstance(shipping,list) and len(shipping)==1 and isinstance(shipping[0],dict),'review')
     method=shipping[0]
@@ -346,7 +472,9 @@ def evidence(q,oid,o,rows,t):
     ids=[v for v in (o.get('customer_id'),customer.get('id') if isinstance(customer,dict) else None) if v is not None]
     require(ids and all(canonical_id(v)==q['cid'] for v in ids),'review')
     created=instant(o.get('created_on'))
-    require(q['stop']<=q['started']<=created<min(t+1,q['deadline']),'review')
+    for member in q.get('members') or [q]:
+        require(member['leader']==member['cid']==q['cid'] and
+                member['stop']<=member['started']<=created<min(t+1,member['deadline']),'review')
     amount,delivery=_amount(q,o)
     require(all(isinstance(r,dict) and canonical_id(r.get('order_id'))==oid and not r.get('test')
                 and canonical_id(r.get('id')) for r in rows),'review')
@@ -371,8 +499,46 @@ def evidence(q,oid,o,rows,t):
     return dict(state='paid',fulfillment=delivery,ref=ref,receipt=str(r['id']),paid_at=int(paid))
 
 
+def _apply(tx,q,oid,result,t):
+    members=q.get('members') or [q]
+    master=members[0]['lot']
+    state=result['state']
+    require(state in ('paid','pending','void'),'review')
+    require(not tx.one('SELECT 1 FROM scma_winpay WHERE oid=? AND lot<>?',oid,master)
+            and not tx.one('SELECT 1 FROM scma_intent WHERE oid=?',oid)
+            and not tx.one('SELECT 1 FROM scma_qr_test WHERE oid=?',oid),'review')
+    if state=='paid':
+        ref,receipt=result['ref'],result['receipt']
+        require(not tx.one('SELECT 1 FROM scma_bank WHERE reference_hash=?',ref)
+            and not tx.one('SELECT 1 FROM scma_intent WHERE receipt=?',receipt)
+            and not tx.one('SELECT 1 FROM scma_qr_test WHERE reference_hash=? OR receipt=?',ref,receipt)
+            and not tx.one('SELECT 1 FROM scma_winpay WHERE ref=? OR receipt=?',ref,receipt),'review')
+    for m in members:
+        lot=m['lot']
+        require(m['state']!='paid' and m['status'] in ('won','expired'),'review')
+        if len(members)>1:
+            scm_nonpayment.check_source(tx,lot)
+            if not q['oid']:
+                tx.do('INSERT INTO scma_win_group(oid,lot,master) VALUES(?,?,?)',oid,lot,master)
+        key=oid if lot==master else oid+':'+lot
+        if state=='paid':
+            require(tx.do("""UPDATE scma_sale SET status='paid' WHERE lot=? AND leader=? AND price=?
+                           AND status IN ('won','expired') AND deadline>?""",
+                           lot,q['cid'],m['price'],result['paid_at']).rowcount==1,'review')
+            # A single real bank reference and a single receipt remain globally
+            # unique. Dependent rows use local line keys outside both namespaces.
+            tx.do("""UPDATE scma_winpay SET state='paid',oid=?,ref=?,receipt=?,paid_at=?,fulfillment=?
+                     WHERE lot=?""",key,ref if lot==master else 'line:'+key,
+                     receipt if lot==master else 'line:'+key,result['paid_at'],result['fulfillment'],lot)
+        elif state=='void':
+            tx.do('INSERT INTO scma_void_order(oid,lot,at) VALUES(?,?,?)',key,lot,t)
+            tx.do("UPDATE scma_winpay SET state='hidden',oid=NULL,cleanup=1,until_ts=0 WHERE lot=?",lot)
+        else:
+            tx.do("UPDATE scma_winpay SET state='pending',oid=? WHERE lot=?",key,lot)
+
+
 def record(db,lot,oid,o,rows,*,expected_pending=None):
-    """Caller supplies only data read via the server's authenticated Sapo client."""
+    """One authenticated provider observation settles all its lines, or none."""
     with db.tx() as tx:
         t=db.now()
         q=_row(tx,lot)
@@ -380,37 +546,26 @@ def record(db,lot,oid,o,rows,*,expected_pending=None):
             require(q==expected_pending and q['state']=='pending' and q['oid']==oid,'changed')
             scm_nonpayment.check_source(tx,lot)
         if not q or q['state']=='paid' or tx.one('SELECT 1 FROM scma_void_order WHERE oid=?',oid):return
+        tx.do('SAVEPOINT win_lines')
         try:
+            q=_bind_lines(tx,q,oid,o)
             result=evidence(q,oid,o,rows,t)
-            if result['state']=='paid':
-                ref,receipt=result['ref'],result['receipt']
-                require(not tx.one('SELECT 1 FROM scma_bank WHERE reference_hash=?',ref)
-                    and not tx.one('SELECT 1 FROM scma_intent WHERE receipt=? OR oid=?',receipt,oid)
-                    and not tx.one('SELECT 1 FROM scma_qr_test WHERE reference_hash=? OR receipt=? OR oid=?',ref,receipt,oid)
-                    and not tx.one('SELECT 1 FROM scma_winpay WHERE ref=? OR receipt=? OR (oid=? AND lot<>?)',
-                                   ref,receipt,oid,lot),'review')
-                require(tx.do("""UPDATE scma_sale SET status='paid' WHERE lot=? AND leader=? AND price=?
-                               AND status IN ('won','expired') AND deadline>?""",
-                               lot,q['cid'],q['price'],result['paid_at']).rowcount==1,'review')
-                tx.do("""UPDATE scma_winpay SET state='paid',oid=?,ref=?,receipt=?,paid_at=?,fulfillment=?
-                         WHERE lot=?""",oid,ref,receipt,result['paid_at'],result['fulfillment'],lot)
-                return
-            if result['state']=='void':
-                tx.do('INSERT INTO scma_void_order(oid,lot,at) VALUES(?,?,?)',oid,lot,t)
-                tx.do("UPDATE scma_winpay SET state='hidden',oid=NULL,cleanup=1,until_ts=0 WHERE lot=?",lot)
-                return
+            _apply(tx,q,oid,result,t)
         except (Stop,TypeError,KeyError,ValueError,StopIteration,AttributeError):
-            result=dict(state='review')
-        # A foreign order must never appear as the winner's order.
-        if result['state']=='pending':
-            tx.do("UPDATE scma_winpay SET state='pending',oid=? WHERE lot=?",oid,lot)
-        else:
-            tx.do("UPDATE scma_winpay SET state='review' WHERE lot=?",lot)
+            tx.do('ROLLBACK TO win_lines')
+            for m in q.get('members') or [q]:
+                tx.do("UPDATE scma_winpay SET state='review' WHERE lot=? AND state<>'paid'",m['lot'])
+        tx.do('RELEASE win_lines')
 
 
 def _find(api,c,q,db,*,strict=False,resuming=False):
     if q['oid']:return {q['oid']}
-    with db.tx() as tx:skip={r['oid'] for r in tx.rows('SELECT oid FROM scma_void_order WHERE lot=?',q['lot'])}
+    members=q.get('members') or [q]
+    skus={m['sku'] for m in members}
+    variants={m['variant'] for m in members}
+    with db.tx() as tx:
+        skip={provider_id(r['oid']) for m in members
+              for r in tx.rows('SELECT oid FROM scma_void_order WHERE lot=?',m['lot'])}
     found,seen=set(),set()
     for page in range(1,6):
         if strict:
@@ -434,17 +589,17 @@ def _find(api,c,q,db,*,strict=False,resuming=False):
             if not oid or oid in skip:continue
             # The dedicated SKU/variant did not exist before this win's
             # checkout record. An old missing line cannot belong to it.
-            if resuming and 0<instant(o.get('created_on'))<q['started']:continue
+            if resuming and 0<instant(o.get('created_on'))<min(m['started'] for m in members):continue
             if not o.get('line_items') and (strict or resuming or instant(o.get('created_on'))>=q['started'] or not o.get('created_on')):
                 o=api.read(c,'orders/'+oid+'.json')['order']
             if strict or resuming:
                 require(canonical_id(o.get('id'))==oid and type(o.get('line_items')) is list and o['line_items']
                         and all(isinstance(i,dict) and (i.get('sku') or canonical_id(i.get('variant_id')))
                                 for i in o['line_items']),'review')
-            if any(isinstance(i,dict) and (i.get('sku')==q['sku'] or canonical_id(i.get('variant_id'))==q['variant'])
+            if any(isinstance(i,dict) and (i.get('sku') in skus or canonical_id(i.get('variant_id')) in variants)
                    for i in o.get('line_items') or []):found.add(oid)
         if len(rows)<100:break
-        if all(0<instant(o.get('created_on'))<q['started'] for o in rows):break
+        if all(0<instant(o.get('created_on'))<min(m['started'] for m in members) for o in rows):break
     else:
         require(not (strict or resuming),'review')
     return found
@@ -537,12 +692,14 @@ def verify_closed(engine,lot):
             require(_item(api,c,q)==(False,0),'review')
             found=_find(api,c,q,db,strict=True)
             for old in voids:
-                oid=old['oid']
+                oid=provider_id(old['oid'])
+                with db.tx() as tx:group=_members(tx,oid)
+                historical=dict(q,members=group) if group else q
                 order=api.read(c,'orders/'+oid+'.json')['order']
                 rows=api.read(c,'orders/'+oid+'/transactions.json')['transactions']
                 try:
                     require(not order.get('refunds') and
-                            evidence(q,oid,order,rows,db.now())['state']=='void','review')
+                            evidence(historical,oid,order,rows,db.now())['state']=='void','review')
                 except (Stop,TypeError,KeyError,ValueError,StopIteration,AttributeError):
                     with db.tx() as tx:
                         tx.do("UPDATE scma_winpay SET state='review' WHERE lot=? AND state='hidden'",lot)
@@ -571,6 +728,7 @@ def check(engine,lot):
         with api.client() as c:
             if q['cleanup'] and (q['state']!='ready' or q['until_ts']<=t):_hide(db,api,c,q)
             if q['state']=='paid' or not q['variant']:return
+            if q.get('members') and q['members'][0]['master']!=lot:return
             ids=_find(api,c,q,db)
             if len(ids)==1:
                 oid=next(iter(ids))

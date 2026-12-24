@@ -16,6 +16,20 @@ const line={sku,variant_id:Number(variant),quantity:1,price:win.price,line_price
 const retail={sku:'TOPLOADER',variant_id:58585,quantity:2,price:35000,line_price:70000};
 const cartOf=(...items)=>({currency:'VND',note:'Giữ nguyên ghi chú',item_count:items.reduce((n,l)=>n+l.quantity,0),
  total_price:items.reduce((n,l)=>n+l.line_price,0),items});
+const boxes=['Juventus','Croatia','AC Milan','Hà Lan'].map((name,k)=>{
+ const price=k===2?190000:170000;
+ return {...win,id:'SCM-'+String(100+k).padStart(12,'0'),title:'1 Box DAKA '+name,
+  end:win.end-360+120*k,deadline:win.deadline-360+120*k,price,due:price}
+});
+const batchOf=lots=>{
+ const tickets=lots.map(i=>({lot:i.id,sku:'SCM-WIN-'+i.id.slice(4).repeat(2),
+  variant:String(Number(i.id.slice(4))+100),amount:i.due,deadline:i.deadline,expires:i.deadline}));
+ return {verified:true,tickets,expires:Math.min(...tickets.map(t=>t.expires))}
+};
+const lotLine=i=>{
+ const t=batchOf([i]).tickets[0];
+ return {sku:t.sku,variant_id:Number(t.variant),quantity:1,price:t.amount,line_price:t.amount}
+};
 const pages=[123456789,709876543],challenge='c'.repeat(48);
 const signature=n=>'111.'+n+'.'+'a'.repeat(64);
 const html='<!doctype html><html lang="vi"><meta charset="UTF-8"><meta name="viewport" content="width=device-width,initial-scale=1">'+
@@ -26,7 +40,7 @@ before(async()=>{browser=await chromium.launch({executablePath:process.env.SCM_C
 after(async()=>{if(browser)await browser.close()});
 async function mount(t,options={}){
  const page=await browser.newPage({viewport:{width:340,height:720},serviceWorkers:'block'});
- const f={page,views:0,tickets:0,receipts:0,adds:0,reads:0,navigated:0,errors:[],confirm:[],cart:cartOf(),lots:[win],now,...options};
+ const f={page,views:0,tickets:0,receipts:0,adds:0,reads:0,navigated:0,errors:[],confirm:[],batches:[],cart:cartOf(),lots:[win],now,...options};
  page.setDefaultTimeout(3000);
  page.on('pageerror',err=>f.errors.push(String(err)));
  page.on('dialog',async d=>{f.confirm.push(d.message());if(f.accept)await d.accept();else await d.dismiss()});
@@ -42,6 +56,11 @@ async function mount(t,options={}){
     if(body.op==='challenge')return json({challenge,pages});
     assert.deepEqual(body.proof,{challenge,responses:pages.map(signature)});
     if(body.op==='view'){f.views++;return json({verified:true,lots:f.lots,now:f.now})}
+    if(body.op==='winBatch'){
+     assert.deepEqual(Object.keys(body).sort(),['lots','op','proof']);
+     f.batches.push(body.lots);
+     return json(f.batch||batchOf(body.lots.map(lot=>f.lots.find(i=>i.id===lot))))
+    }
     if(body.op==='winReceipt'){assert.equal(body.lot,id);f.receipts++;return json(f.receipt||receipt)}
     assert.equal(body.op,'winCheckout');assert.equal(body.lot,id);f.tickets++;
     return json(f.ticket||lease)
@@ -64,10 +83,13 @@ async function mount(t,options={}){
     }
    }
    if(req.method()==='POST'&&url.pathname==='/cart/add.js'){
-    assert.deepEqual(Object.fromEntries(new URLSearchParams(req.postData())),{variantId:variant,quantity:'1'});
+    const params=Object.fromEntries(new URLSearchParams(req.postData()));
+    const added=f.batches.length?f.lots.map(lotLine).find(l=>String(l.variant_id)===params.variantId):line;
+    assert.deepEqual(params,{variantId:String(added.variant_id),quantity:'1'});
     f.adds++;
-    f.cart=f.added||cartOf(...(f.cart.items||[]),line);
-    return json(line)
+    f.cart=f.added||cartOf(...(f.cart.items||[]),added);
+    if(f.failAt===f.adds)return route.abort();
+    return json(added)
    }
    throw Error('Unexpected '+req.method()+' '+url.pathname)
   }catch(e){f.errors.push(String(e));return route.abort()}
@@ -358,4 +380,116 @@ test('receipt requires a fresh account proof and refuses mismatched or unavailab
  await f.page.getByText('Tải lại trang',{exact:true}).waitFor();
  assert.equal(await resume.count(),0);
  assert.equal(f.receipts,6)
+});
+test('four DAKA boxes default to a 700k order, free shipping, one checkout, first deadline',async t=>{
+ const batch=batchOf(boxes);batch.tickets.reverse();
+ const f=await mount(t,{lots:boxes,batch,native:nativeEmpty});
+ const panel=f.page.locator('.sw-batch');
+ assert.equal(await f.page.getByRole('checkbox',{checked:true}).count(),4);
+ assert.equal(await f.page.locator('.sw-pay').count(),4);
+ assert.match(await panel.innerText(),/Đã chọn 4\/4/);
+ assert.match(await panel.innerText(),/700\.000/);
+ assert.match(await panel.innerText(),/Miễn phí giao hàng/);
+ assert.match(await panel.innerText(),/1 mã QR/);
+ assert.ok((await panel.innerText()).includes(new Intl.DateTimeFormat('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',dateStyle:'short',timeStyle:'medium'}).format(boxes[0].deadline*1000)));
+ for(const width of [320,390,768,1440]){
+  await f.page.setViewportSize({width,height:740});
+  assert.equal(await f.page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth),true)
+ }
+ assert.equal(f.adds,0);
+ await f.page.locator('.sw-submit').evaluate(b=>{b.click();b.click()});
+ await f.page.waitForURL(shop+'/checkout');
+ assert.deepEqual(f.batches,[boxes.map(i=>i.id)]);
+ assert.deepEqual([f.tickets,f.adds,f.navigated,f.cart.total_price,f.cart.item_count],[0,4,1,700000,4])
+});
+test('a pending 170k order and partner wins are excluded from the remaining 530k purchase',async t=>{
+ const lots=[...boxes.slice(0,3),{...boxes[3],checkoutStatus:'pending'},
+  {...win,partnerSingle:true},{...win,partnerSupply:true},{...win,paused:true},{...win,checkoutStatus:'review'}];
+ const f=await mount(t,{lots,cart:cartOf(lotLine(boxes[1]))});
+ assert.equal(await f.page.locator('.sw-resume').count(),1);
+ assert.equal(await f.page.getByRole('checkbox').count(),3);
+ const panel=await f.page.locator('.sw-batch').innerText();
+ assert.match(panel,/530\.000/);assert.match(panel,/đã có đơn/);assert.match(panel,/đối tác/);
+ await f.page.locator('.sw-submit').click();
+ await f.page.waitForURL(shop+'/checkout');
+ assert.deepEqual(f.batches,[boxes.slice(0,3).map(i=>i.id)]);
+ assert.deepEqual([f.adds,f.navigated,f.receipts,f.cart.total_price],[2,1,0,530000])
+});
+test('custom selection, under-threshold shipping and opt-in retail purchase keep the exact cart',async t=>{
+ const f=await mount(t,{lots:boxes,cart:cartOf(retail)});
+ await f.page.getByRole('button',{name:'Bỏ chọn tất cả'}).click();
+ const submit=f.page.locator('.sw-submit');
+ assert.equal(await submit.isDisabled(),true);
+ await f.page.getByRole('button',{name:'Chọn tất cả'}).click();
+ await f.page.getByRole('checkbox').nth(3).uncheck();
+ await f.page.getByRole('checkbox').nth(2).uncheck();
+ assert.match(await f.page.locator('.sw-batch').innerText(),/20\.000₫ cho cả đơn/);
+ assert.match(await submit.innerText(),/340\.000/);
+ await submit.click();await f.error();
+ assert.equal(f.adds,0);assert.match(f.confirm[0],/410\.000/);
+ f.accept=true;await submit.click();await f.page.waitForURL(shop+'/checkout');
+ assert.deepEqual(f.cart,cartOf(retail,...boxes.slice(0,2).map(lotLine)));
+ assert.equal(f.navigated,1)
+});
+test('one receipt per grouped pending order, using earliest expiry even if leader closed later',async t=>{
+ const early=boxes[0].deadline;
+ const lots=[pending,{...boxes[0],checkoutStatus:'pending'}].map(i=>({...i,checkoutGroup:id,checkoutGroupSize:2,checkoutGroupDeadline:early}));
+ const f=await mount(t,{lots,receipt:{...receipt,expires:early}});
+ assert.equal(await f.page.locator('.sw-resume').count(),1);
+ assert.equal(await f.page.locator('.sw-submit,.sw-pay').count(),0);
+ assert.deepEqual(await f.page.locator('time').evaluateAll(rows=>rows.map(row=>Number(row.dataset.end))),[early,early]);
+ await f.page.locator('.sw-resume').click();await f.page.waitForURL(receipt.receiptPage);
+ assert.deepEqual([f.adds,f.receipts,f.navigated],[0,1,1])
+});
+test('retry after a partial batch response reuses both existing lines and never adds twice',async t=>{
+ const f=await mount(t,{lots:boxes,failAt:2});
+ const submit=f.page.locator('.sw-submit');
+ await submit.click();await f.error();
+ assert.equal(f.navigated,0);assert.equal(f.cart.item_count,2);
+ await submit.click();await f.page.waitForURL(shop+'/checkout');
+ assert.equal(f.navigated,1);assert.equal(f.adds,4);
+ assert.deepEqual(f.cart,cartOf(...boxes.map(lotLine)))
+});
+test('rejects stale, mispriced, duplicate or incomplete batch tickets before writing',async t=>{
+ const f=await mount(t,{lots:boxes});
+ for(const change of [
+  b=>b.tickets.pop(),b=>b.tickets[0].amount++,b=>b.tickets[0].lot=id,b=>b.tickets[0].deadline++,
+  b=>b.tickets[0].sku=b.tickets[1].sku,b=>b.tickets[0].variant=b.tickets[1].variant,
+  b=>b.expires++,b=>b.expires=b.tickets[0].expires=now-1
+ ]){
+  f.batch=batchOf(boxes);change(f.batch);
+  await f.page.locator('.sw-submit').click();await f.error();
+  assert.equal(f.adds,0);assert.equal(f.navigated,0)
+ }
+});
+test('unexpected extra win, duplicate native line or changed cart blocks a batch checkout',async t=>{
+ const item=lotLine(boxes[0]);
+ const f=await mount(t,{lots:boxes,cart:cartOf(item,item)});
+ const submit=f.page.locator('.sw-submit');
+ await submit.click();await f.error();
+ f.cart=cartOf(line);await submit.click();await f.error();
+ assert.equal(f.adds,0);
+ f.cart=cartOf();f.added=cartOf({...item,quantity:2,line_price:item.price*2});
+ await submit.click();await f.error();assert.equal(f.adds,1);
+ assert.equal(f.navigated,0)
+});
+test('selects at most twenty SCM wins and updates the selected total',async t=>{
+ const lots=Array.from({length:21},(_,k)=>({...boxes[0],id:'SCM-'+String(201+k).padStart(12,'0')}));
+ const f=await mount(t,{lots});
+ assert.equal(await f.page.getByRole('checkbox',{checked:true}).count(),20);
+ const boxesUI=f.page.getByRole('checkbox');
+ assert.equal(await boxesUI.last().isDisabled(),true);
+ await boxesUI.first().uncheck();
+ assert.equal(await boxesUI.last().isEnabled(),true);
+ assert.match(await f.page.locator('.sw-submit').innerText(),/3\.230\.000/)
+});
+test('retail and previous winner lines survive partial batch retry',async t=>{
+ const f=await mount(t,{lots:boxes,cart:cartOf(retail,lotLine(boxes[2])),failAt:1,accept:true});
+ const submit=f.page.locator('.sw-submit');
+ await submit.click();await f.error();
+ assert.equal(f.navigated,0);assert.equal(f.cart.item_count,4);
+ await submit.click();await f.page.waitForURL(shop+'/checkout');
+ assert.equal(f.navigated,1);assert.equal(f.adds,3);assert.equal(f.cart.total_price,770000);
+ assert.equal(f.confirm.length,2);
+ assert.deepEqual(f.cart,cartOf(retail,...[2,0,1,3].map(k=>lotLine(boxes[k]))))
 });

@@ -630,12 +630,13 @@ class Engine:
         if getattr(self.db,'bid_mode',False):
             # Keep withdrawals and settlement for historical balances. Even a
             # cached storefront must never be able to start a new deposit.
-            require(op in ('view','withdraw','revoke','offer','winCheckout','winReceipt'),'offline')
+            require(op in ('view','withdraw','revoke','offer','winCheckout','winBatch','winReceipt'),'offline')
             if op=='view':return self.db.snapshot(cid)
-            if op in ('offer','winCheckout','winReceipt'):
+            if op in ('offer','winCheckout','winBatch','winReceipt'):
                 from scm_desk import ready
                 require(ready(self),'offline',503)
                 if op=='winCheckout':return scm_winpay.prepare(self,cid,data)
+                if op=='winBatch':return scm_winpay.prepare_batch(self,cid,data)
                 if op=='winReceipt':return scm_winpay.receipt(self,cid,data)
                 # Require both for every offer, including private ceiling
                 # increases from old clients. No HTTP inside the bid lock.

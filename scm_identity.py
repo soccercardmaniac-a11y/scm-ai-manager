@@ -149,7 +149,7 @@ def install(mcp,key,secret,info,engine):
             from scm_signup import action as signup
             require(engine and engine.ready() and getattr(engine.db,'bid_mode',False),'sms_unavailable',503)
             return signup(engine.db,secret,data)
-        require(type(action) is str and action in ('role','emailSave','phoneSave','phoneRequest','phoneConfirm','offer','winCheckout','winReceipt','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
+        require(type(action) is str and action in ('role','emailSave','phoneSave','phoneRequest','phoneConfirm','offer','winCheckout','winBatch','winReceipt','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
             return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))
@@ -161,7 +161,7 @@ def install(mcp,key,secret,info,engine):
         # Account navigation needs no bids, store contacts, or writes. Management
         # requests continue to verify identity and permissions independently.
         if action=='role':return dict(verified=True,manager=manager)
-        require(not manager or action not in ('emailSave','phoneSave','bid','offer','winCheckout','winReceipt'),'owner_bid',403)
+        require(not manager or action not in ('emailSave','phoneSave','bid','offer','winCheckout','winBatch','winReceipt'),'owner_bid',403)
         if engine and engine.ready():
             email=None
             if action in ('emailSave','phoneSave'):
@@ -180,7 +180,7 @@ def install(mcp,key,secret,info,engine):
                     require(mode()!='contact','changed')
                     if mode()=='sms':return auto_phone(engine.db,secret,data,cid)
                     return member(engine.db,secret,cid,data)
-                require(action in ('view','withdraw','revoke','offer','winCheckout','winReceipt'),'offline')
+                require(action in ('view','withdraw','revoke','offer','winCheckout','winBatch','winReceipt'),'offline')
                 if not manager and action in ('view','withdraw','revoke'):
                     from scm_contact import profile, with_sapo_phone
                     email,sapo_mask=profile(engine,cid)
