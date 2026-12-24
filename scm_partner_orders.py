@@ -5,6 +5,7 @@ import re
 
 import httpx
 import scm_intake
+import scm_direct
 
 from scm_bank import GATEWAY, match, norm
 from scm_evidence import canonical_id, instant, vnd
@@ -18,8 +19,8 @@ CREATE TABLE IF NOT EXISTS scma_partner_dispatch(
   number TEXT NOT NULL, mixed INTEGER NOT NULL, delivery TEXT NOT NULL,
   PRIMARY KEY(cid,oid));
 CREATE INDEX IF NOT EXISTS scma_partner_waiting ON scma_partner_dispatch(cid,waiting,checked);
-""" + scm_intake.SCHEMA
-# No address is requested or returned to a partner. Buyer IDs are used internally for custody only.
+""" + scm_intake.SCHEMA + scm_direct.SCHEMA
+# Inbox projections never include a recipient. Only scm_direct may release one packed label.
 FIELDS = ('id,name,order_number,created_on,source_name,test,currency,cancelled_on,closed_on,'
           'financial_status,paid_on,refunds,fulfillment_status,shipping_lines,line_items,total_price,total_discounts')
 BATCH = 100
@@ -112,7 +113,12 @@ def _project(order, items, now):
             if order.get('financial_status')=='paid' and not (
                     item['state']==item['status']=='paid' and item['fulfillment']==delivery):
                 review=True
+        # Published partner products are physical. Sapo may omit the flag on
+        # retail projections, but an explicit conflict must never authorize a parcel.
+        if line.get('requires_shipping',True) is not True or line.get('gift_card'):
+            review=True
         if (line.get('fulfillment_status') not in (None,'unfulfilled','not_fulfilled')
+                or line.get('fulfilled_quantity')
                 or line.get('fulfillable_quantity',qty)!=qty):
             open_lines=False
         if 'fulfillment_status' not in line and 'fulfillable_quantity' not in line:explicit=False
@@ -236,12 +242,14 @@ def _observe(tx,cid,order,result,now):
 def _record(tx,cid,result,now,order=None):
     """Task state and the original line fingerprint are independent for each seller."""
     oid=result[0]['id']
-    row=_task(result,_previous(tx,cid,oid))
+    old=_previous(tx,cid,oid)
+    row=_task(result,old)
     waiting=result[2] and row['payment']!='cancelled' and row['state'] not in ('sent','kept')
     tx.do("""INSERT INTO scma_partner_dispatch(cid,oid,fingerprint,state,waiting,checked,changed,number,mixed,delivery)
              VALUES(?,?,?,'new',?,?,?,?,?,?) ON CONFLICT(cid,oid) DO UPDATE
              SET waiting=excluded.waiting,checked=excluded.checked""",
              cid,oid,result[1],int(waiting),now,now,row['number'],int(row['mixed']),row['delivery'])
+    if not old and order is not None and result[2]:scm_direct.pin(tx,cid,row,result[1])
     if order is not None:_observe(tx,cid,order,result,now)
     return row
 
@@ -353,7 +361,7 @@ def inbox(engine,cid,page=1,*,recipients=True):
             if not result:continue
             row=_record(tx,cid,result,now,order)
             row['received']=scm_intake.received(tx,cid,oid)
-            visible.append(row)
+            visible.append(scm_direct.decorate(tx,cid,row,result[1]))
         count=tx.one("SELECT COUNT(*) n FROM scma_partner_dispatch WHERE cid=? AND state='new' AND waiting=1",cid)['n']
     visible.sort(key=lambda o:(o['created'],int(o['id'])),reverse=True)
     return dict(orders=visible,page=page,more=more,newCount=count)
@@ -370,6 +378,7 @@ def change(engine,cid,data):
         require_partner(tx,cid)
         old=_previous(tx,cid,oid)
         require(old,'forbidden',403)
+        if target in ('sent','kept'):require(not tx.one('SELECT 1 FROM scma_direct WHERE oid=?',oid),'changed')
         if old['state']==target:return answer
     try:
         with api.client() as c:
@@ -381,6 +390,7 @@ def change(engine,cid,data):
         old=_previous(tx,cid,oid)
         result=_project(order,items,db.now())
         require(old and result,'changed')
+        if target in ('sent','kept'):require(not tx.one('SELECT 1 FROM scma_direct WHERE oid=?',oid),'changed')
         if old['state']==target:return answer
         row=_task(result,old)
         next_state={'new':'accepted','accepted':'packed','packed':'kept' if row['delivery']=='stack' else 'sent'}
@@ -395,8 +405,10 @@ def change(engine,cid,data):
 
 def owner_summary(tx):
     """Owner-only index of partner assignments. No customer or receipt fields."""
-    rows=tx.rows("""SELECT number,oid AS id,state,changed AS at,cid,mixed,delivery,
+    rows=tx.rows("""SELECT number,oid AS id,state,changed AS at,cid,mixed,delivery,fingerprint,
                      (SELECT i.at FROM scma_intake i WHERE i.cid=scma_partner_dispatch.cid AND i.oid=scma_partner_dispatch.oid) AS arrived
                     FROM scma_partner_dispatch ORDER BY changed DESC,oid DESC,cid LIMIT 50""")
-    for row in rows:row['mixed']=bool(row['mixed'])
+    for row in rows:
+        row['mixed']=bool(row['mixed'])
+        scm_direct.decorate(tx,row['cid'],row,row.pop('fingerprint'))
     return rows

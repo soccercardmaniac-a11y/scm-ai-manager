@@ -145,3 +145,9 @@ form.spread,form[data-review]{align-items:end}
  .ship-offer .primary,.ship-summary .primary{width:100%}
  .ship-summary{padding:12px}
 }
+.route-note{display:flex;gap:10px;padding:12px 14px;border-radius:10px;background:#ecf5ff;color:#174478}
+.route-note.direct{background:#e8f9f4;color:#076154}
+.route-note.hold{background:#fff4df;color:#814709}
+.route-note svg{margin-top:2px}
+.route-note p{font-size:14px;color:inherit;margin-top:3px}
+.route-note .ship-tracking{display:block;margin-top:5px;color:inherit}

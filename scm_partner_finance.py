@@ -34,16 +34,29 @@ _STATEMENT = """
  SELECT d.cid,d.oid AS id,d.number,COALESCE(r.created,d.changed) AS created,r.gross,c.rate,r.commission,
         (r.gross-r.commission) AS net,d.state AS stage,p.reference,p.at AS paid_at,
         p.amount AS transferred,r.checked,r.received,i.at AS intakeAt,
+        CASE WHEN x.oid IS NULL THEN 'scm' ELSE 'direct' END AS route,
+        x.carrier,x.tracking,x.shipped,x.verified,
         CASE WHEN r.oid IS NULL THEN 'review'
              WHEN r.payment<>'paid' THEN r.payment
+             WHEN x.oid IS NOT NULL AND (x.fingerprint<>d.fingerprint OR d.mixed<>0
+                  OR d.delivery<>'ship' OR i.oid IS NOT NULL
+                  OR EXISTS(SELECT 1 FROM scma_outbound b WHERE b.oid=d.oid)
+                  OR EXISTS(SELECT 1 FROM scma_partner_dispatch y WHERE y.oid=d.oid AND y.cid<>d.cid))
+                THEN 'review'
+             WHEN x.oid IS NULL AND EXISTS(SELECT 1 FROM scma_direct y WHERE y.oid=d.oid)
+                THEN 'review'
              WHEN r.version IS NULL THEN 'unset'
              WHEN p.amount IS NOT NULL THEN 'paid'
-             WHEN i.oid IS NULL THEN 'waiting'
+             WHEN x.oid IS NOT NULL AND (x.verified IS NULL OR x.verified_by IS NULL
+                  OR x.verified_by=d.cid OR x.shipped IS NULL OR x.verified<x.shipped
+                  OR x.tracking IS NULL OR x.carrier IS NULL) THEN 'waiting'
+             WHEN x.oid IS NULL AND i.oid IS NULL THEN 'waiting'
              WHEN NOT ((d.state='sent' AND d.delivery='ship')
                     OR (d.state='kept' AND d.delivery='stack')) THEN 'waiting'
              WHEN r.gross=r.commission THEN 'paid'
              ELSE 'due' END AS state
  FROM scma_partner_dispatch d LEFT JOIN scma_revenue r ON d.cid=r.cid AND d.oid=r.oid
+ LEFT JOIN scma_direct x ON x.cid=d.cid AND x.oid=d.oid
  LEFT JOIN scma_intake i ON i.cid=d.cid AND i.oid=d.oid AND i.fingerprint=d.fingerprint
  LEFT JOIN scma_commission c ON c.cid=r.cid AND c.version=r.version
  LEFT JOIN scma_partner_payout p ON p.cid=r.cid AND p.oid=r.oid

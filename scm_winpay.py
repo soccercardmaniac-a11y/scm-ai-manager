@@ -121,9 +121,20 @@ def winner(tx,lot,cid):
         oid=result['orderId']
         result['deliveryStatus']=delivery_status(tx,oid) or 'preparing'
         if result['deliveryStatus']=='sent':
-            tracking=tx.one("""SELECT d.tracking FROM scma_outbound d JOIN scma_winpay w ON d.oid=w.oid
-                       JOIN scma_sale s ON w.lot=s.lot WHERE d.oid=? AND w.cid=? AND s.leader=w.cid
-                       AND w.state='paid' AND s.status='paid' AND w.fulfillment='ship'""",oid,cid)
+            # Resolve sibling wins to the same Sapo parcel. Never expose a warehouse
+            # identity, address, internal verification status or route to the buyer.
+            tracking=tx.one("""SELECT d.tracking FROM (
+                        SELECT oid,tracking FROM scma_outbound WHERE oid=?
+                        UNION ALL
+                        SELECT a.oid,a.tracking FROM scma_direct a
+                        JOIN scma_partner_dispatch p ON p.oid=a.oid AND p.cid=a.cid
+                         AND p.fingerprint=a.fingerprint AND p.state='sent' AND p.mixed=0 AND p.delivery='ship'
+                        JOIN scma_revenue r ON r.oid=a.oid AND r.cid=a.cid AND r.payment='paid'
+                        WHERE a.oid=? AND a.shipped IS NOT NULL AND a.tracking IS NOT NULL
+                         AND EXISTS(SELECT 1 FROM scma_partner_lot l WHERE l.lot=? AND l.cid=a.cid)
+                    ) d JOIN scma_winpay w ON d.oid=w.oid
+                       JOIN scma_sale s ON w.lot=s.lot WHERE w.cid=? AND s.leader=w.cid
+                       AND w.state='paid' AND s.status='paid' AND w.fulfillment='ship'""",oid,oid,lot,cid)
             if tracking:result['deliveryTracking']=tracking['tracking']
     row=tx.one("""SELECT p.sku,p.variant FROM scma_winpay p JOIN scma_sale s ON p.lot=s.lot
                   LEFT JOIN scma_win_display d ON d.lot=p.lot

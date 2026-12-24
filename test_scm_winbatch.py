@@ -423,14 +423,82 @@ class CombinedWins(Portal, TestCase):
             self.assertEqual(tx.one('SELECT COUNT(*) AS n FROM scma_outbound')['n'],1)
             self.assertEqual(tx.one('SELECT SUM(commission) AS total FROM scma_revenue')['total'],36000)
 
+    def test_two_wins_same_partner_one_direct_parcel_only_buyer_sees_tracking(self):
+        import scm_partner_orders as orders
+        import scm_direct
+        import scm_intake as intake
+        self.assigned()
+        ids=self.ids[1::2]
+        o,receipts=self.order(self.batch(ids))
+        o.update(shipping_address=dict(name='Buyer Test',phone='0900000222',address1='12 Phố Huế',
+            ward='Hai Bà Trưng',province='Hà Nội'),refunds=[])
+        self.assertEqual((o['total_price'],len(receipts)),(360000,1))
+        self.sweep()
+        self.assertSettled(ids)
+        self.assertEqual(orders.dispatch(self.engine),2)
+        for state in ('accepted','packed'):
+            orders.change(self.engine,'44',dict(id='501',state=state))
+        request=dict(op='directAddress',id='501',confirm='directAddress')
+        self.assertRaises(Stop,scm_direct.handle,self.engine,'45',request)
+        preview=scm_direct.handle(self.engine,'44',request)
+        self.assertIn('12 Phố Huế',preview['address'])
+        self.assertNotIn('12 Phố Huế',str(orders.inbox(self.engine,'44')))
+        shipment=dict(op='sendDirect',id='501',confirm='sendDirect',carrier='Hãng thử',
+                      tracking='TRACK-501',binding=preview['binding'])
+        scm_direct.handle(self.engine,'44',shipment)
+        self.assertRaises(Stop,scm_direct.handle,self.engine,'44',request)
+        view=self.view()
+        for lot in self.ids:
+            if lot in ids:
+                self.assertEqual((view[lot]['deliveryStatus'],view[lot]['deliveryTracking']),('sent','TRACK-501'))
+            else:self.assertNotIn('deliveryTracking',view[lot])
+        for needle in ('Private 44','12 Phố Huế','Hãng thử','directAddress'):
+            self.assertNotIn(needle,str(view))
+        for cid in (None,'44','45','333'):
+            self.assertNotIn('TRACK-501',str(self.db.snapshot(cid)))
+        def manage(op,**kw):
+            return intake.handle(self.engine,seller.OWNER,True,dict(id='44',orderId='501',checked=True,
+                               op=op,confirm=op,**kw))
+        proof=manage('inspectIntake')['binding']
+        self.assertRaises(Stop,manage,'receiveStock',binding=proof)
+        manage('verifyDirect',binding=proof)
+        with self.db.tx() as tx:
+            self.assertEqual(tx.one("SELECT count(*) AS n FROM scma_direct WHERE verified IS NOT NULL")['n'],1)
+            self.assertFalse(tx.one("SELECT 1 FROM scma_intake"))
+            self.assertFalse(tx.one("SELECT 1 FROM scma_outbound"))
+            self.assertFalse(tx.one("SELECT 1 FROM scma_partner_payout"))
+
+    def test_two_wins_same_partner_keep_stack_still_go_to_scm(self):
+        import scm_partner_orders as orders
+        import scm_direct
+        self.assigned()
+        ids=self.ids[1::2]
+        o,_=self.order(self.batch(ids),stack=True)
+        self.sweep()
+        self.assertSettled(ids,method='stack')
+        self.assertEqual(o['total_price'],340000)
+        self.assertEqual(orders.dispatch(self.engine),2)
+        for state in ('accepted','packed'):
+            orders.change(self.engine,'44',dict(id='501',state=state))
+        self.assertRaises(Stop,scm_direct.handle,self.engine,'44',dict(op='directAddress',
+                          id='501',confirm='directAddress'))
+        with self.db.tx() as tx:self.assertFalse(tx.one('SELECT 1 FROM scma_direct'))
+
     def test_partner_only_batch_charges_one_shipping_fee_and_rejects_self_assignment(self):
+        import scm_partner_orders as orders
+        import scm_direct
         self.assigned()
         ids=self.ids[1:3]
         o,_=self.order(self.batch(ids))
         self.assertEqual(o['total_price'],380000)
         self.sweep()
         self.assertSettled(ids)
+        self.assertEqual(orders.dispatch(self.engine),2)
+        for cid in ('44','45'):
+            self.assertRaises(Stop,scm_direct.handle,self.engine,cid,dict(op='directAddress',
+                              id='501',confirm='directAddress'))
         with self.db.tx() as tx:
+            self.assertFalse(tx.one('SELECT 1 FROM scma_direct'))
             self.assertTrue(pay.paid_group_ok(tx,'501',o))
             tx.do("INSERT INTO scma_partner(cid,active) VALUES('222',1)")
             tx.do("INSERT INTO scma_partner_lot(lot,cid) VALUES(?,'222')",self.ids[0])

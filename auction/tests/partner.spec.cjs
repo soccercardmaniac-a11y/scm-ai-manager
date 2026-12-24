@@ -13,7 +13,7 @@ async function setup(t,role,settings={}){
  const page=await browser.newPage({viewport:{width:320,height:810}});
  page.setDefaultTimeout(4000);
  const calls=[],errors=[],view={role,partners:[],assignments:[],lots:[],products:[],...settings};
- const order={id:'101',number:'#101',payment:'paid',state:'new',actionable:true,delivery:'ship',mixed:true,created:1888800000,lines:[{name:'Sleeves',variant:'<script>unsafe</script>',price:85000,quantity:1}]};
+ const order={id:'101',number:'#101',payment:'paid',state:'new',actionable:true,route:'scm',delivery:'ship',mixed:true,created:1888800000,lines:[{name:'Sleeves',variant:'<script>unsafe</script>',price:85000,quantity:1}]};
  const code='ABCD012345EF';
  page.on('pageerror',e=>errors.push(e.message));
  await page.route('**/*',async r=>{
@@ -64,6 +64,9 @@ async function setup(t,role,settings={}){
    case 'grant':view.partners=[...view.partners.filter(p=>p.id!==d.id),{id:d.id,name:d.name,kind:d.kind,active:true}];return ok({saved:true});
    case 'revoke':view.partners.find(p=>p.id===d.id).active=false;return ok({saved:true});
    case 'orders':return ok({orders:d.page===1?[order]:[],page:d.page,more:d.page===1,newCount:1});
+   case 'directAddress':return ok({name:'Test',phone:'0900000123',address:'Private address <script>x</script>',binding:'e'.repeat(64)});
+   case 'sendDirect':Object.assign(order,{state:'sent',actionable:false,carrier:d.carrier,tracking:d.tracking});return ok({saved:true});
+   case 'verifyDirect':Object.assign(view.intake.rows[0],{task:'received',verified:99900});return ok({saved:true});
    case 'orderState':order.state=d.state;order.recipient={name:'Test',phone:'0123',address:'Address'};return ok({saved:true});
    case 'createLot':return ok({id:'S1',shareCode:10015});
    case 'createProduct':return calls.filter(x=>x.op==='createProduct').length===1?ok({error:'service'}):ok({id:'91',published:true,url:'https://scmhobbystore.com/supplies-9'});
@@ -406,4 +409,86 @@ test('shipping can be requested during intake but staff cannot send prematurely'
  const m=await setup(t,'owner',{stack:paid,warehouse:'scm'});
  await m.show('Đã nhận yêu cầu. SCM sẽ gửi chung một kiện khi đủ hàng.');
  assert.equal(await m.page.locator('[data-action=acceptShip],[data-action=shipAddress]').count(),0)
+});
+test('paid direct orders expose a private packed-only address and confirm carrier handoff separately',async t=>{
+ const {page,show,click,calls,size,order}=await setup(t,'partner');
+ await show('Đơn #101');await show('Chuyển về kho SCM');
+ Object.assign(order,{route:'direct',mixed:false});
+ await click('Làm mới');await show('Giao thẳng cho khách');await size();
+ assert.equal(await page.locator('[data-action=directAddress]').count(),0);
+ await click('Nhận đơn');await click('Xác nhận');await show('Đã nhận');
+ await click('Đã đóng gói');await click('Xác nhận');await show('Xem địa chỉ giao hàng');
+ assert.equal(calls.filter(x=>x.op==='directAddress').length,0);
+ const recipient=page.getByText('0900000123');
+ await click('Xem địa chỉ giao hàng');await recipient.waitFor();await size();
+ assert.equal(await page.locator('.address script').count(),0);
+ await click('Về đơn hàng');await show('Đơn #101');assert.equal(await recipient.count(),0);
+ await click('Xem địa chỉ giao hàng');await recipient.waitFor();
+ await page.evaluate(()=>{Object.defineProperty(document,'hidden',{value:true,configurable:true});document.dispatchEvent(new Event('visibilitychange'));delete document.hidden});
+ await show('Đơn #101');assert.equal(await recipient.count(),0);
+ await click('Xem địa chỉ giao hàng');await recipient.waitFor();
+ await page.locator('[name=carrier]').fill('Express');
+ await page.locator('[name=tracking]').fill('ABC 12');
+ await click('Xác nhận đã gửi khách');await show('Kiểm tra tên hãng và mã vận đơn.');
+ await page.locator('[name=tracking]').fill('ABC-12');
+ await click('Xác nhận đã gửi khách');await click('Quay lại');
+ assert.ok(!calls.some(x=>x.op==='sendDirect'));assert.equal(calls.filter(x=>x.op==='orderState').length,2);
+ await click('Xác nhận đã gửi khách');await click('Đã bàn giao');
+ await show('Đã ghi nhận vận đơn giao thẳng.');await show('Express · ABC-12');await size();
+ assert.equal(await recipient.count(),0);assert.equal(await page.getByText('Đã chuyển về SCM').count(),0);
+ assert.deepEqual(calls.find(x=>x.op==='directAddress'),{op:'directAddress',id:'101',confirm:'directAddress',proof:{proof:true}});
+ assert.deepEqual(calls.find(x=>x.op==='sendDirect'),{op:'sendDirect',id:'101',confirm:'sendDirect',binding:'e'.repeat(64),carrier:'Express',tracking:'ABC-12',proof:{proof:true}});
+ assert.doesNotMatch(JSON.stringify(calls),/Private address|0900000123/);
+ order.verified=99900;
+ await click('Làm mới');await show('Đã xác minh giao hàng')
+});
+test('mixed, Keep Stack, pending, review and cancelled orders do not expose direct shipping controls',async t=>{
+ const {page,show,click,order,calls}=await setup(t,'partner');
+ await show('Đơn #101');order.state='packed';
+ await click('Làm mới');await show('Chuyển về kho SCM');
+ await click('Đã chuyển về SCM');await click('Xác nhận');await show('Chờ SCM nhập kho');
+ assert.equal(calls.find(x=>x.op==='orderState').state,'sent');
+ Object.assign(order,{state:'packed',route:'direct'});
+ for(const [mixed,delivery,payment,label] of [[true,'ship','paid','Chờ SCM kiểm tra'],[false,'stack','paid','Chờ SCM kiểm tra'],[false,'ship','pending','Chưa gửi hàng'],[false,'ship','review','Chờ SCM kiểm tra'],[false,'ship','cancelled','Đơn đã hủy']]){
+  Object.assign(order,{mixed,delivery,payment});await click('Làm mới');await show(label);
+  assert.equal(await page.locator('[data-action=directAddress],[data-action=advance]').count(),0)
+ }
+ assert.ok(!calls.some(d=>['directAddress','sendDirect'].includes(d.op)))
+});
+test('owner verifies successful direct delivery against a fresh binding without intake or payout',async t=>{
+ const row={route:'direct',number:'#201',name:'Kho A',cid:'21',oid:'201',task:'direct',since:51,delivery:'ship',state:'packed'};
+ const intake={rows:[row],now:99900,counts:{direct:1},overdue:0,page:1,ships:0,pickups:0};
+ const inspect={number:row.number,route:'direct',binding:'v02',lines:[{name:'Album A',quantity:2}]};
+ const f=await setup(t,'owner',{intake,inspect});
+ await f.click('Nhập kho & giao hàng');await f.show('Chờ đối tác giao thẳng');await f.size();
+ await f.click('Xem mặt hàng');await f.show('Chờ đối tác cập nhật vận đơn giao thẳng.');
+ assert.equal(await f.page.locator('#receive-stock').count(),0);
+ Object.assign(row,{task:'verify',state:'sent',shipped:99800,tracking:'TRACK-42',carrier:'Express'});
+ Object.assign(inspect,{shipped:row.shipped,tracking:row.tracking,carrier:row.carrier});
+ intake.counts={verify:1};
+ await f.click('Quay lại danh sách');await f.click('Kiểm tra vận đơn');
+ await f.show('Express · TRACK-42');await f.size();
+ await f.click('Xác nhận giao thành công');assert.ok(!f.calls.some(d=>d.op==='verifyDirect'));
+ await f.page.locator('[name=checked]').check();await f.click('Xác nhận giao thành công');
+ await f.page.locator('dialog [value=yes]').click();await f.show('Đã xác minh giao hàng.');
+ assert.deepEqual(f.calls.filter(d=>d.op==='verifyDirect'),[{id:'21',orderId:'201',checked:true,op:'verifyDirect',confirm:'verifyDirect',binding:'v02',proof:{proof:true}}]);
+ assert.ok(!f.calls.some(d=>['recordDispatch','receiveStock','recordPayout'].includes(d.op)))
+});
+test('direct finance shows tracking instead of warehouse receipt while awaiting SCM verification',async t=>{
+ const finance=statement();
+ Object.assign(finance.rows[0],{state:'waiting',stage:'sent',route:'direct',carrier:'Express',tracking:'SCM-01'});
+ const f=await setup(t,'partner',{name:'Kho A',finance});
+ await f.click('Doanh thu');await f.show('Chờ xác minh giao hàng');await f.show('Express · SCM-01');await f.size();
+ assert.equal(await f.page.getByText('Đã chuyển về SCM').count(),0);
+ assert.equal(await f.page.locator('[name=reference]').count(),0)
+});
+test('background updates show the new paid order route without recipient lookups',async t=>{
+ const f=await setup(t,'partner');
+ await f.show('Đơn #101');
+ const poll=()=>f.page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ Object.assign(f.order,{route:'direct',mixed:false,id:'102',number:'#102'});
+ await poll();await f.show('Đơn hàng mới · 1 đơn giao thẳng cho khách');await f.show('Giao thẳng cho khách');
+ Object.assign(f.order,{route:'scm',delivery:'stack',id:'103',number:'#103'});
+ await poll();await f.show('Đơn hàng mới · 1 đơn chuyển về SCM');await f.show('Chuyển về kho SCM');
+ assert.ok(!f.calls.some(d=>['directAddress','sendDirect'].includes(d.op)))
 });

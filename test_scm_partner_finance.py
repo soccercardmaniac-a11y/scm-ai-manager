@@ -37,7 +37,13 @@ class Finance(unittest.TestCase):
         req=dict(data,binding=proof['binding'],op='receiveStock',confirm='receiveStock',checked=True)
         intake.handle(self.engine,'9',True,req)
 
+    def with_scm_stock(self):
+        # A centrally consolidated shipment with an SCM insert, unchanged accounting.
+        self.order['line_items'].append(dict(product_id=1122,variant_id=992,sku='SCM-INSERT',
+                                             price=0,quantity=1,fulfillment_status=None))
+
     def sent(self):
+        self.with_scm_stock()
         orders.dispatch(self.engine)
         self.rate(applyUnset=True)
         for stage in ('accepted','packed','sent'):self.move(stage)
@@ -107,6 +113,7 @@ class Finance(unittest.TestCase):
         self.assertRaisesRegex(Stop,'forbidden',self.handle,'reconcile',who='44',id='45',orderId='1401')
 
     def test_payout_only_when_ready_once_and_full_amount(self):
+        self.with_scm_stock()
         orders.dispatch(self.engine)
         self.rate(applyUnset=True)
         self.assertRaisesRegex(Stop,'changed',self.pay)
@@ -201,6 +208,7 @@ class Finance(unittest.TestCase):
             self.assertEqual(tx.one('SELECT customer FROM scma_partner_stack')['customer'],'77')
 
     def test_qr_receipt_missing_timestamp_requires_reverification(self):
+        self.with_scm_stock()
         _,_,o,sales=emit('test',order='1401',t=self.t-60)
         self.order.update(gateway=o['gateway'],paid_on=None)
         sales[0]['amount']=90000

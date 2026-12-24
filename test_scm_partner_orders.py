@@ -331,9 +331,17 @@ class PartnerAuction(unittest.TestCase):
         self.assertTrue(item['actionable'])
         self.assertEqual(len(item['lines']),2)
         self.assertFalse(item['mixed'])
+        self.assertEqual(item['route'],'direct')
         dispatch.change(self.engine,'44',dict(id='501',state='accepted'))
         self.assertIsNone(dispatch.inbox(self.engine,'44',recipients=False)['orders'][0]['recipient'])
         self.assertIsNone(dispatch.inbox(self.engine,'44')['orders'][0]['recipient'])
+
+        import scm_direct
+        dispatch.change(self.engine,'44',dict(id='501',state='packed'))
+        data=dict(op='directAddress',id='501',confirm='directAddress')
+        self.assertEqual(scm_direct.handle(self.engine,'44',data)['name'],'Buyer A')
+        self.api.orders=[dict(o,customer_id=1337)]
+        self.assertRaises(Stop,scm_direct.handle,self.engine,'44',data)
 
     def test_no_winner_details_until_verified_and_bound_to_same_order(self):
         test_scm_winpay.Payment.setUp(self)

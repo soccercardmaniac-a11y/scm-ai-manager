@@ -294,6 +294,10 @@ def handle(secret,engine,info,data):
         throttle('supplies-orders:'+cid,18)
         return orders.inbox(engine,cid,data.get('page',1))
     require(scm_desk.ready(engine) and engine.provider is not None,'offline')
+    if op in ('directAddress','sendDirect'):
+        import scm_direct
+        throttle('partner-update:'+cid,30)
+        return scm_direct.handle(engine,cid,data)
     if op=='orderState':return orders.change(engine,cid,data)
     require(op in ('createLot','createProduct') and data.get('confirm')==op,'forbidden',403)
     if owner:

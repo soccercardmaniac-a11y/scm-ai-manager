@@ -14,6 +14,7 @@ const roleOf=p=>p.kind===undefined?'supplies':p.kind;
 const stockRule='Dùng một mã cố định cho mỗi thẻ hoặc lô. SCM chặn mã đang bán, đang đấu giá hoặc đã bán ở kho này. Nếu có thẻ giống nhau, dùng ảnh và mã riêng.';
 const states={draft:'Bản nháp',archived:'Đã lưu trữ',upcoming:'Sắp mở',open:'Đang mở',won:'Đã chốt',paid:'Đã thanh toán',empty:'Không có lượt đặt',cancelled:'Đã hủy',expired:'Quá hạn',closed:'Đã kết thúc',published:'Đang bán',publishing:'Đang đăng',reserved:'Chờ đăng',creating:'Đang tạo',uploading:'Đang tải ảnh',pending:'Chờ thanh toán',review:'Chờ đối soát',new:'Chưa nhận',accepted:'Đã nhận',packed:'Đã đóng gói',kept:'Đã chuyển về SCM',sent:'Đã chuyển về SCM'};
 const err={
+ direct_missing:'Chưa đủ thông tin giao hàng. Tạm dừng gửi và báo SCM kèm mã đơn.',
  ship_address:'Hãy điền đầy đủ tên người nhận và địa chỉ giao hàng.',ship_phone:'Kiểm tra lại số di động Việt Nam.',
  ship_waiting:'SCM đang gom đủ hàng cho kiện này.',ship_warehouse:'Hãy cập nhật danh sách Keep Stack.',ship_busy:'Một yêu cầu khác đang xử lý. Vui lòng cập nhật Keep Stack.',
  ship_tracking:'Kiểm tra tên hãng và mã vận đơn.',pending:'Đang kiểm tra thanh toán. Nếu đã chuyển tiền, đừng chuyển lại.',
@@ -51,7 +52,7 @@ const paths={
  const empty=(symbol,title,body,act='')=>`<div class="empty"><span class="symbol">${icon(symbol)}</span><h3>${esc(title)}</h3><p>${esc(body)}</p>${act}</div>`;
  const header=(title,desc,actions='')=>`<header><div class="detail"><h1>${esc(title)}</h1><p>${esc(desc)}</p></div><div class="actions">${actions}</div></header>`;
  const back='<a class="back" href="/dau-gia">'+icon('back')+'Trang đấu giá</a>';
- const scope='Đối tác được đăng bán và mở đấu giá trong nhóm hàng được duyệt, chỉ xử lý phần hàng của kho mình. Đối tác chuyển hàng về SCM và không thấy thông tin người nhận.';
+ const scope='Đối tác được đăng bán và mở đấu giá trong nhóm hàng được duyệt, chỉ xử lý phần hàng của kho mình. Chỉ đơn giao thẳng đủ điều kiện mới cho phép xem thông tin người nhận sau khi đóng gói. Đơn nhiều kho và Keep Stack chuyển về SCM.';
  function publicLink(url){
   try{
    const u=new URL(url,'https://scmhobbystore.com');
@@ -67,7 +68,7 @@ const paths={
   $('style').textContent=css;
   const main=$('main'),dialog=$('dialog'),notice=$('#notice');
   let data,tab='orders',page=1,photos=[],pending,dirty=false,ended=false,busy=false,polling=false,rows=[],noticeTimer,pairTimer,refreshTimer,serial=0;
-  let known=null,waiting=0;
+  let known=null,waiting=0,moreOrders=false;
   function tell(message,cls='bad',duration=10000){
    clearTimeout(noticeTimer);notice.className=cls;notice.textContent=message;notice.hidden=false;
    noticeTimer=setTimeout(()=>notice.hidden=true,duration)
@@ -126,24 +127,27 @@ const paths={
    $('[data-action=pair]').textContent='Tạo mã mới';
    pairTimer=setTimeout(()=>{if($('#pair'))$('#pair').textContent='Mã đã hết hạn. Bạn có thể tạo mã mới.'},Math.min(600000,Math.max(0,value.expires*1000-Date.now())))
   }
-  const buckets={all:'Cần xử lý',transfer:'Chờ chuyển',receive:'Kiểm nhận',send:'Giao ngay',review:'Kiểm tra',received:'Đã nhận'};
+  const buckets={all:'Cần xử lý',direct:'Chờ đối tác giao thẳng',verify:'Xác minh giao thẳng',transfer:'Chờ chuyển',receive:'Kiểm nhận',send:'Giao ngay',review:'Kiểm tra',received:'Đã xử lý'};
+  const trackingLine=r=>r.route==='direct'&&r.tracking?`<small class="ship-tracking">${esc(r.carrier)} · ${esc(r.tracking)}</small>`:'';
+  const dispatchState=(r,s)=>r.route==='review'?pill('Cần kiểm tra','amber'):r.route==='direct'&&s==='sent'?pill(r.verified?'Đã xác minh giao hàng':'Đã gửi khách',r.verified?'green':'blue')
+   :r.received===true||r.arrived||r.intakeAt?pill('SCM đã nhận','green'):state(s);
   async function intake(view='all',n=1){
    const s=await api('intake',{view,page:n},true);
    tab='tools';tool={op:'intake',n,view,s};
-   const total=['send','receive','review','transfer'].reduce((a,k)=>a+(s.counts[k]||0),0);
+   const total=['send','receive','review','transfer','direct','verify'].reduce((a,k)=>a+(s.counts[k]||0),0);
    const list=s.rows.map((r,i)=>{
     const age=Math.max(0,Math.floor((s.now-r.since)/3600));
-    const status=r.shipped?'Đã gửi khách':buckets[r.task];
-    const action=r.task==='send'?'Kiểm tra để giao':r.task==='receive'?'Kiểm hàng nhập kho':r.task==='review'?'Mở đối soát':'Xem mặt hàng';
-    return `<article class="panel stack"><div class="spread"><div class="detail tight"><h3>${esc(r.number)} · ${r.task==='send'?'Gửi chung từ SCM':esc(r.name)}</h3><small>${r.delivery==='stack'?'Keep Stack':'Giao hàng'} · ${vn(r.since)}${r.arrived?' · Nhập kho '+vn(r.arrived):''}</small></div>${pill(status,r.task==='review'?'amber':'blue')}</div>
-     <div class="spread"><div class="row">${r.task==='transfer'?state(r.state):''}${r.task!=='received'?pill(age?age+' giờ':'Dưới 1 giờ',age>=24?'amber':''):''}</div>
-     ${btn('checkIntake',action,['send','receive'].includes(r.task)?'primary':'',i)}</div></article>`
+    const status=r.task==='review'?buckets.review:r.route==='direct'?(r.verified?'Đã xác minh giao hàng':buckets[r.task]):r.shipped?'Đã gửi khách':buckets[r.task];
+    const action=r.task==='verify'?'Kiểm tra vận đơn':r.task==='send'?'Kiểm tra để giao':r.task==='receive'?'Kiểm hàng nhập kho':r.task==='review'?'Mở đối soát':'Xem mặt hàng';
+    return `<article class="panel stack"><div class="spread"><div class="detail tight"><h3>${esc(r.number)} · ${r.task==='send'?'Gửi chung từ SCM':esc(r.name)}</h3><small>${r.route==='direct'?'Giao thẳng cho khách':r.delivery==='stack'?'Keep Stack':'Giao hàng'} · ${vn(r.since)}${r.arrived?' · Nhập kho '+vn(r.arrived):''}</small>${trackingLine(r)}</div>${pill(status,r.task==='review'?'amber':'blue')}</div>
+     <div class="spread"><div class="row">${['transfer','direct'].includes(r.task)?state(r.state):''}${r.task!=='received'?pill(age?age+' giờ':'Dưới 1 giờ',age>=24?'amber':''):''}</div>
+     ${btn('checkIntake',action,['send','receive','verify'].includes(r.task)?'primary':'',i)}</div></article>`
    }).join('');
-   paint(`${toMain()}${header('Nhập kho & giao hàng','SCM kiểm nhận theo từng phần đơn. Chỉ gửi khi đã đủ hàng.',btn('intake','Cập nhật','',view,'refresh'))}
+   paint(`${toMain()}${header('Nhập kho & giao hàng','Đơn giao thẳng cần kiểm tra vận đơn. Đơn gom tại SCM chỉ gửi khi đã đủ hàng.',btn('intake','Cập nhật','',view,'refresh'))}
    <div class="stack"><section class="panel stack"><div class="spread"><h2>Việc cần làm · ${total}</h2>${pill(s.overdue+' việc từ 24 giờ',s.overdue?'amber':'green')}</div>
     <div class="row">${Object.entries(buckets).map(([k,v])=>btn('intake',v+' · '+(k==='all'?total:s.counts[k]||0),view===k?'primary':'',k)).join('')}</div>
     <div class="spread rule"><span class="detail">Keep Stack · ${s.ships} kiện chờ gửi · ${s.pickups} lượt hẹn lấy</span>${btn('stack','Mở Keep Stack','','scm','box')}</div>
-    <small>Phí trung chuyển do đối tác chịu. SCM chỉ ghi nhận đã trả sau khi kiểm đủ và thực hiện chuyển tiền.</small></section>
+    <small>Xác nhận nhập kho hoặc xác minh giao thẳng trước khi đối soát. Chỉ ghi nhận đã trả sau khi chuyển tiền.</small></section>
    ${list||empty('box','Chưa có việc ở mục này','Cập nhật khi có đơn mới.')}
    <div class="pager">${n>1?btn('intakePage','Trang trước','',n-1):''}<small>Trang ${n}</small>${s.more?btn('intakePage','Trang sau','',n+1):''}</div></div>`)
   }
@@ -153,27 +157,32 @@ const paths={
    if(!r)return;
    if(r.task==='review')return showTool('finance',r.cid);
    const ids={orderId:r.oid,id:r.cid},info=await api('inspectIntake',ids,true);
-   const send=r.task==='send'&&info.stage==='ready'&&info.allLines?.length;
-   const receive=r.task==='receive'&&!info.arrived;
+   const direct=info.route==='direct';
+   if((r.route==='direct')!==direct||info.route==='review')throw Error('changed');
+   if(direct&&r.task==='verify'&&(!info.tracking||!info.carrier||!info.shipped||!info.binding))throw Error('changed');
+   const verify=direct&&r.task==='verify'&&!info.verified;
+   const send=!direct&&r.task==='send'&&info.stage==='ready'&&info.allLines?.length;
+   const receive=!direct&&r.task==='receive'&&!info.arrived;
    const lines=send?info.allLines:info.lines;
-   const label=send?'Ghi nhận đã gửi khách':'Xác nhận nhập kho';
+   const label=verify?'Xác nhận giao thành công':send?'Ghi nhận đã gửi khách':'Xác nhận nhập kho';
    paint(`${btn('intakePage','Quay lại danh sách','back',n,'back')}
     <section class="center panel stack"><h2>${esc(info.number)} · ${send?'SCM giao hàng':esc(r.name)}</h2>
+    ${direct?`<div class="route-note direct"><div><b>Giao thẳng cho khách</b>${trackingLine(info)}${info.shipped?`<small>Đã gửi ${vn(info.shipped)}</small>`:''}</div></div>`:''}
     ${linesHtml(lines)}
-    ${send||receive?`<form id="receive-stock" class="stack rule">
-    ${send?'<p>Kiểm tra cả hàng SCM trong đơn gốc trên Sapo, tạo vận đơn tại Sapo và chỉ ghi nhận sau khi bàn giao. Thao tác này không tạo thêm vận đơn.</p><label>Mã vận đơn<input name="tracking" required maxlength="64" minlength="3" autocomplete="off"></label>':'<p>Đối chiếu từng mặt hàng, số lượng và tình trạng. Nếu thiếu hoặc hỏng, quay lại và giữ nguyên trạng thái chờ.</p>'}
-    <label class="row"><input type="checkbox" style="width:20px" name="checked" required>${send?'Đã bàn giao đủ hàng cho đơn vị vận chuyển':'Đã nhận đủ và kiểm tra hàng tại SCM'}</label><button class="primary">${label}</button></form>`:
-    `<p class="info">${info.arrived?'SCM đã xác nhận nhập kho.':'Chờ đối tác xác nhận đã chuyển hàng về SCM.'}</p>`}</section>`);
+    ${send||receive||verify?`<form id="receive-stock" class="stack rule">
+    ${verify?'<p>Tra cứu mã vận đơn trên hệ thống của hãng. Chỉ xác nhận khi đơn đã giao thành công. Nếu hàng đang đi, hoàn về hoặc có khiếu nại, tạm dừng đối soát. Đối tác trả toàn bộ phí giao thẳng. SCM không hoàn phí.</p>':send?'<p>Kiểm tra cả hàng SCM trong đơn gốc trên Sapo, tạo vận đơn tại Sapo và chỉ ghi nhận sau khi bàn giao. Thao tác này không tạo thêm vận đơn.</p><label>Mã vận đơn<input name="tracking" required maxlength="64" minlength="3" autocomplete="off"></label>':'<p>Đối chiếu từng mặt hàng, số lượng và tình trạng. Nếu thiếu hoặc hỏng, quay lại và giữ nguyên trạng thái chờ.</p>'}
+    <label class="row"><input type="checkbox" style="width:20px" name="checked" required>${verify?'Đã tra cứu vận đơn và xác minh giao hàng thành công':send?'Đã bàn giao đủ hàng cho đơn vị vận chuyển':'Đã nhận đủ và kiểm tra hàng tại SCM'}</label><button class="primary">${label}</button></form>`:
+    `<p class="info">${direct?(info.verified?'Đã xác minh giao hàng lúc '+vn(info.verified):'Chờ đối tác cập nhật vận đơn giao thẳng.'):info.arrived?'SCM đã xác nhận nhập kho.':'Chờ đối tác xác nhận đã chuyển hàng về SCM.'}</p>`}</section>`);
    const form=$('#receive-stock');
    if(form)form.onsubmit=e=>{
     e.preventDefault();
     if(!form.reportValidity()||!form.elements.namedItem('checked').checked)return;
     const tracking=send?form.elements.tracking.value.trim():null;
     run(async()=>{
-     const op=send?'recordDispatch':'receiveStock';
-     if(!await ask(label+'?',`<b>${esc(info.number)} · ${send?esc(tracking):esc(r.name)}</b><p>${send?'Đã gửi đầy đủ các món trong đơn.':'Thao tác này mở bước đối soát khi đủ điều kiện. Chưa chuyển tiền cho đối tác.'}</p>`,label))return;
+     const op=verify?'verifyDirect':send?'recordDispatch':'receiveStock';
+     if(!await ask(label+'?',`<b>${esc(info.number)} · ${verify?esc(info.tracking):send?esc(tracking):esc(r.name)}</b><p>${send?'Đã gửi đầy đủ các món trong đơn.':'Thao tác này mở bước đối soát khi đủ điều kiện. Chưa chuyển tiền cho đối tác.'}</p>`,label))return;
      await api(op,{...ids,confirm:op,binding:info.binding,checked:true,...(send?{tracking}:{})},true);
-     await intake(view,n);tell(send?'Đã ghi nhận mã vận đơn.':'Đã nhận hàng tại SCM.','good')
+     await intake(view,n);tell(verify?'Đã xác minh giao hàng.':send?'Đã ghi nhận mã vận đơn.':'Đã nhận hàng tại SCM.','good')
     })
    }
   }
@@ -197,7 +206,7 @@ const paths={
      <small>${rating(i.rating)} · Hoa hồng SCM · ${percent(i.finance?.rate)} · Cần trả ${money(i.finance?.totals.due)}</small>
      <div class="row">${btn('finance','Doanh thu & hoa hồng','',i.id)}${i.active?btn('delegate','Đăng sản phẩm hộ','',i.id):''}</div></div>${i.active?btn('revoke','Thu hồi quyền','danger',i.id):''}</article>`).join(''):empty('shop','Chưa có đối tác','Sử dụng mã từ tài khoản của đối tác để bắt đầu.')}</section>
     <section class="panel stack"><h2>Đơn của đối tác</h2><p>Mở Nhập kho & giao hàng để kiểm nhận và theo dõi các đơn cần xử lý.</p>
-    ${(data.assignments||[]).map(a=>`<div class="rule spread"><div class="tight detail"><b>${esc(a.number||a.id)} · ${esc(names.get(String(a.cid))||'Kho đối tác')}</b><small>Tài khoản #${esc(a.cid)} · ${vn(a.at)}${a.mixed?' · Đơn nhiều kho':''}</small></div>${a.arrived?pill('SCM đã nhận','green'):state(a.state)}</div>`).join('')||'<small>Chưa có lượt nhận đơn.</small>'}</section></div>
+    ${(data.assignments||[]).map(a=>`<div class="rule spread"><div class="tight detail"><b>${esc(a.number||a.id)} · ${esc(names.get(String(a.cid))||'Kho đối tác')}</b><small>Tài khoản #${esc(a.cid)} · ${vn(a.at)}${a.route==='direct'?' · Giao thẳng cho khách':a.route==='review'?' · Cần kiểm tra':a.mixed?' · Đơn nhiều kho':' · Chuyển về kho SCM'}</small>${trackingLine(a)}</div>${dispatchState(a,a.state)}</div>`).join('')||'<small>Chưa có lượt nhận đơn.</small>'}</section></div>
     <section class="panel stack invite"><div class="title"><span class="symbol">${icon('plus')}</span><h2>Thêm đối tác</h2></div>
     <p>Gửi riêng đường dẫn này để đối tác đăng nhập và chọn “Tạo mã ghép nối”. Bạn có thể duyệt nhiều kho Thẻ lẻ và một kho Supplies.</p>
     <label>Trang ghép nối<input id="invite" readonly value="https://scmhobbystore.com/dau-gia?doi-tac=1"></label>
@@ -244,38 +253,119 @@ const paths={
    if(!person||!await ask('Thu hồi quyền đối tác?',`<b>${esc(person.name)} · #${esc(id)}</b><p>Tài khoản sẽ mất quyền vào kho và nhận đơn. Hãy bàn giao các đơn đang xử lý cho SCM.</p>`,'Xác nhận thu hồi',true))return;
    await api('revoke',{id,confirm:'revoke'},true);await reload();tell('Đã thu hồi quyền truy cập.','good')
   }
+  // The route comes from the signed order response. Never infer permission to
+  // fetch an address from a seller's visible lines or the selected delivery name.
+  const isDirect=o=>o.route==='direct'&&o.delivery==='ship'&&o.mixed===false;
+  const hasRoute=o=>isDirect(o)||o.route==='scm'&&['stack','ship'].includes(o.delivery);
+  const canAdvance=o=>hasRoute(o)&&o.actionable&&o.payment==='paid'&&!o.received&&!o.verified;
+  function orderStep(o){
+   if(!canAdvance(o))return;
+   if(o.state==='new')return 'accepted';
+   if(o.state==='accepted')return 'packed';
+   if(o.state==='packed')return isDirect(o)?'address':o.delivery==='stack'?'kept':'sent'
+  }
+  function routeNote(o){
+   if(o.payment==='cancelled')return ['Đơn đã hủy','Dừng xử lý. Nếu hàng đã đi, báo SCM kèm mã đơn.','hold'];
+   if(o.payment==='pending')return ['Chưa gửi hàng','Chờ hệ thống xác nhận thanh toán.','hold'];
+   if(o.payment!=='paid'||!hasRoute(o))return ['Chờ SCM kiểm tra','Tạm dừng gửi hàng. Liên hệ SCM kèm mã đơn.','hold'];
+   if(isDirect(o)){
+    if(o.state==='sent')return ['Đã gửi thẳng cho khách',o.verified?'SCM đã xác nhận giao thành công. Xem đối soát trong Doanh thu.':'Chờ SCM xác minh giao hàng qua vận đơn. Không gửi lại.','direct'];
+    if(canAdvance(o))return ['Giao thẳng cho khách','Đơn giao ngay chỉ có hàng của kho bạn. Ghi mã đơn và tên người gửi SCM Hobby Store. Bạn trả toàn bộ phí giao hàng. Không thu hộ hoặc yêu cầu khách chuyển thêm tiền.','direct']
+   }else{
+    if(o.received)return ['SCM đã kiểm nhận','Xem khoản đối soát trong Doanh thu.',''];
+    if(['kept','sent'].includes(o.state))return ['Chờ SCM nhập kho','Đã chuyển hàng về kho tổng. Không gửi lại.',''];
+    if(canAdvance(o)){
+     const reason=o.delivery==='stack'?'Khách chọn Keep Stack. ':o.mixed?'Đơn có hàng từ nhiều kho. ':'';
+     return ['Chuyển về kho SCM',reason+'Chỉ soạn các món bên dưới, ghi mã đơn lên từng túi và tự trả phí chuyển về SCM.','']
+    }
+   }
+   return ['Chưa thể tiếp tục','Kiểm tra trạng thái đơn với SCM trước khi gửi hàng.','hold']
+  }
   function orderCard(o){
-   const next={new:'accepted',accepted:'packed',packed:o.delivery==='stack'?'kept':'sent'}[o.state];
+   const next=orderStep(o),[title,body,tone]=routeNote(o);
    const labels={accepted:'Nhận đơn',packed:'Đã đóng gói',sent:'Đã chuyển về SCM',kept:'Đã chuyển về SCM'};
-   const act=o.payment==='paid'&&o.actionable&&next&&['ship','stack'].includes(o.delivery);
+   const action=next==='address'?btn('directAddress','Xem địa chỉ giao hàng','primary',o.id,'ship'):next?btn('advance',labels[next],'primary',o.id):'';
+   const hint={accepted:'Đối chiếu mã đơn và số lượng trước khi nhận.',packed:'Đóng gói đủ hàng rồi cập nhật trạng thái.',address:'Tạo vận đơn và ghi mã sau khi bàn giao cho hãng.',sent:'Chỉ xác nhận sau khi gửi hàng về kho tổng.',kept:'Chỉ xác nhận sau khi gửi hàng về kho tổng.'};
    return `<article class="stack panel">
-    <div class="spread"><div class="tight detail"><h2>Đơn ${esc(o.number)}</h2><small>${vn(o.created)} · ${o.delivery==='stack'?'Keep Stack':o.delivery==='ship'?'Giao hàng':'Cần kiểm tra cách nhận hàng'}</small></div><div class="row">${state(o.payment)}${o.received?pill('SCM đã nhận','green'):state(o.state)}</div></div>
-    ${o.mixed?'<p class="info">Chỉ chuẩn bị các mặt hàng bên dưới. Ghi mã đơn lên từng túi và gửi về SCM.</p>':''}
+    <div class="spread"><div class="tight detail"><h2>Đơn ${esc(o.number)}</h2><small>${vn(o.created)} · ${o.delivery==='stack'?'Keep Stack':o.delivery==='ship'?'Giao hàng':'Cần kiểm tra cách nhận hàng'}</small></div><div class="row">${state(o.payment)}${dispatchState(o,o.state)}</div></div>
+    <div class="route-note ${tone}">${icon(tone==='direct'?'ship':'box')}<div><b>${title}</b><p>${body}</p>${trackingLine(o)}</div></div>
     <table><thead><tr><th>Mặt hàng</th><th>SL</th><th>Đơn giá</th></tr></thead><tbody>${o.lines.map(l=>`<tr><td><b>${esc(l.name)}</b>${l.variant?`<br><small>${esc(l.variant)}</small>`:''}</td><td>${esc(l.quantity)}</td><td>${vnd(l.price)}</td></tr>`).join('')}</tbody></table>
-    <div class="spread"><p class="detail muted">${o.payment!=='paid'?'Chỉ xử lý đơn khi đã xác nhận thanh toán.':o.received?'SCM đã kiểm nhận. Xem khoản đối soát tại Doanh thu.':'Chuyển hàng về kho tổng SCM, tự trả phí trung chuyển. SCM giao cho khách.'}</p>
-    ${act?btn('advance',labels[next],'primary',o.id):''}</div></article>`
+    ${action?`<div class="spread"><p class="detail muted">${hint[next]}</p>${action}</div>`:''}</article>`
+  }
+  let addressEpoch=0;
+  function closeDirect(){
+   addressEpoch++;
+   if(tab!=='direct')return;
+   dialog.close('no');tab='orders';dashboard();
+   orderList({orders:rows,page,more:moreOrders})
+  }
+  async function directAddress(id){
+   const o=rows.find(x=>String(x.id)===id),epoch=addressEpoch;
+   if(data?.role!=='partner'||tab!=='orders'||!o||orderStep(o)!=='address'||document.hidden)throw Error('changed');
+   let details;
+   try{details=await api('directAddress',{id,confirm:'directAddress'},true)}
+   catch(e){throw ['ship_address','ship_phone'].includes(e.message)?Error('direct_missing'):e}
+   if(ended||document.hidden||epoch!==addressEpoch||!host.isConnected||!details.name||!details.phone||!details.address||!details.binding)throw Error('changed');
+   tab='direct';
+   paint(`<div class="center stack">${btn('directClose','Về đơn hàng','back','','back')}
+    <section class="panel stack"><h2>Giao thẳng cho khách · ${esc(o.number)}</h2>
+    <p class="info">Người gửi là SCM Hobby Store. Bạn trả toàn bộ phí giao hàng, SCM không hoàn phí. Khách đã thanh toán, không thu hộ. Chỉ dùng thông tin này để tạo vận đơn.</p>
+    <div class="address"><b>${esc(details.name)} · ${esc(details.phone)}</b><p class="ship-address">${esc(details.address)}</p></div>
+    <div class="tight rule">${linesHtml(o.lines)}</div>
+    <form class="stack rule" id="send-direct" autocomplete="off">
+     <label>Đơn vị vận chuyển<input required name="carrier" minlength="2" maxlength="60" autocomplete="off"></label>
+     <label>Mã vận đơn<input required name="tracking" minlength="3" maxlength="64" autocomplete="off"></label>
+     <p class="muted">Tạo vận đơn với hãng vận chuyển. Chỉ xác nhận sau khi bàn giao đủ hàng cho hãng.</p>
+     <button type="submit" class="primary">Xác nhận đã gửi khách</button>
+    </form></section></div>`);
+   directForm(id,o.number,details.binding)
+  }
+  function directForm(id,number,binding){
+   const form=$('#send-direct');
+   form.onsubmit=e=>{
+    e.preventDefault();
+    const carrier=form.elements.carrier.value.trim(),tracking=form.elements.tracking.value.trim();
+    if(carrier.length<2||/[<>]/.test(carrier)||!/^[A-Za-z0-9][A-Za-z0-9._/-]{2,63}$/.test(tracking))return tell(err.ship_tracking);
+    run(async()=>{
+     if(!await ask('Đã bàn giao cho hãng vận chuyển?',`<b>Đơn ${esc(number)}</b><p>${esc(carrier)} · ${esc(tracking)}</p><p>Kiểm tra mã vận đơn trước khi gửi SCM xác minh.</p>`,'Đã bàn giao'))return;
+     if(form!==$('#send-direct')||document.hidden)throw Error('changed');
+     closeDirect();
+     try{
+      const result=await api('sendDirect',{id,binding,carrier,tracking,confirm:'sendDirect'},true);
+      if(!result.saved)throw Error('changed')
+     }catch(e){
+      if(!['forbidden','session'].includes(e.message))await orders(page);
+      throw e
+     }
+     await orders(page);tell('Đã ghi nhận vận đơn giao thẳng.','good')
+    })
+   }
   }
   function orderList(s){
-   rows=s.orders||[];page=s.page||1;
+   rows=s.orders||[];page=s.page||1;moreOrders=!!s.more;
    $('#pane').innerHTML=`<div class="stack"><div class="spread"><div class="detail"><h2>Đơn của kho</h2><p class="muted">Cập nhật ${vn(Date.now()/1000)} · Trạng thái đóng gói và gửi hàng chỉ dùng trong SCM.</p></div>${btn('refresh','Cập nhật','','','refresh')}</div>
     ${rows.map(orderCard).join('')||`<div class="panel">${empty('box','Chưa có đơn trên trang này',s.more?'Bạn có thể kiểm tra đơn ở các trang trước.':'Đơn chứa sản phẩm của kho sẽ xuất hiện tại đây.')}</div>`}
     <div class="pager">${page>1?btn('page','Đơn mới hơn','',page-1):''}<small>Trang ${page}</small>${s.more?btn('page','Xem đơn cũ hơn','',page+1):''}</div></div>`
   }
   async function orders(n,background=false){
-   if(background&&(document.hidden||polling||busy||ended||data?.role!=='partner'))return;
+   if(background&&(document.hidden||polling||busy||ended||tab==='direct'||data?.role!=='partner'))return;
    const req=serial;
    if(background)polling=true;
    try{
     const result=await api('orders',{page:n});
     if(ended||req!==serial)return;
     if(n===1){
-     const fresh=result.orders.filter(o=>o.state==='new'&&o.actionable);
-     const added=known&&fresh.some(i=>!known.has(i.id));
+     const fresh=result.orders.filter(o=>o.state==='new'&&canAdvance(o));
+     const added=known?fresh.filter(i=>!known.has(i.id)):[];
      known=new Set(fresh.map(i=>i.id));
      const badge=$('#new');
      waiting=result.newCount||fresh.length;
      if(badge){badge.textContent=waiting;badge.hidden=!waiting}
-     if(added)tell('Có đơn mới cần xử lý trong mục Đơn hàng.','good')
+     if(added.length){
+      const direct=added.filter(isDirect).length,central=added.filter(o=>o.route==='scm').length;
+      const notice=[direct&&direct+' đơn giao thẳng cho khách',central&&central+' đơn chuyển về SCM'].filter(Boolean).join(' · ');
+      if(notice)tell('Đơn hàng mới · '+notice,'good')
+     }
     }
     if(tab==='orders'&&(!background||page===n)){
      if(background&&$('#pane .pager')&&JSON.stringify(rows)===JSON.stringify(result.orders)&&!!$('[data-action=page][data-id="2"]')===!!result.more){
@@ -292,8 +382,8 @@ const paths={
   }
   async function advance(id){
    const o=rows.find(x=>String(x.id)===id);
-   if(!o||!o.actionable||o.payment!=='paid')return;
-   const next={new:'accepted',accepted:'packed',packed:o.delivery==='stack'?'kept':'sent'}[o.state];
+   const next=o&&orderStep(o);
+   if(!next||next==='address')return;
    const verb={accepted:'nhận xử lý',packed:'đóng gói xong',kept:'chuyển về SCM',sent:'chuyển về SCM'}[next];
    if(!next||!await ask('Cập nhật đơn '+o.number+'?',`<p>Bạn xác nhận đã ${verb} phần hàng của kho mình. Thao tác này chỉ ghi nhận trong SCM, không tạo vận đơn hoặc thay đổi thanh toán trên Sapo.</p>`,'Xác nhận'))return;
    await api('orderState',{id:o.id,state:next},true);
@@ -399,7 +489,7 @@ const paths={
    <label class="drop">${icon('photo')}Chọn ảnh sản phẩm<small>Từ 1 đến 4 ảnh JPG, PNG hoặc WebP</small><input type="file" accept="image/*" multiple></label>
    <small>${single?'Nên chụp rõ hai mặt thẻ và các khuyết điểm. ':''}Ảnh đầu tiên là ảnh bìa. Bạn có thể đổi vị trí trước khi đăng.</small></div>
    <div class="panel stack">
-   <p class="info">${lot?'Phiên sẽ nhận giá thật. Hãy dành riêng hàng cho phiên này và không tự đặt giá.':'SCM thu tiền và giao cho khách. Sau khi thanh toán, chuẩn bị hàng theo mã đơn và chuyển về SCM.'}</p>
+   <p class="info">${lot?'Phiên sẽ nhận giá thật. Hãy dành riêng hàng cho phiên này và không tự đặt giá.':'SCM thu tiền và chỉ định cách gửi cho từng đơn. Xem hướng dẫn trong mục Đơn hàng trước khi gửi.'}</p>
    <button type="submit" class="primary">Xem lại trước khi đăng</button><p id="progress" role="status"></p>
    </div></div></div></form>`);
    if(!lot)variant();
@@ -484,7 +574,7 @@ const paths={
   const financeStates={pending:'Chờ khách trả tiền',cancelled:'Đơn đã hủy',review:'Cần kiểm tra',unset:'Chưa đặt tỷ lệ',waiting:'Chờ SCM nhập kho',due:'Cần trả đối tác',paid:'Đã quyết toán'};
   function financePage(s){
    const owner=data.role==='owner',t=s.totals;
-   const cells=[['Tiền hàng đã thu',t.gross],['Hoa hồng SCM',t.commission],['Đối tác được nhận',t.net],['Chờ SCM nhập kho',t.waiting],['Cần trả đối tác',t.due],['Đã trả đối tác',t.paid]];
+   const cells=[['Tiền hàng đã thu',t.gross],['Hoa hồng SCM',t.commission],['Đối tác được nhận',t.net],['Chờ xác nhận',t.waiting],['Cần trả đối tác',t.due],['Đã trả đối tác',t.paid]];
    const setRate=`<form id="commission" class="panel stack"><h2>Hoa hồng của SCM</h2>
     <div class="spread"><label class="detail">Tỷ lệ riêng cho ${esc(s.name)} (%)<input name="rate" required inputmode="decimal" autocomplete="off" maxlength="6" placeholder="Nhập từ 0 đến 100" value="${s.rate==null?'':String(s.rate/100).replace('.',',')}"></label><button class="primary">Lưu tỷ lệ</button></div>
     ${t.unset?`<label class="choice"><input type="checkbox" name="applyUnset" ${!s.version?'required':''}><span>Áp dụng cho cả ${t.unset} đơn đã thu tiền chưa có tỷ lệ (${vnd(t.unsetGross)})</span></label>`:''}
@@ -495,9 +585,9 @@ const paths={
     ${t.unset?`<p class="info">${t.unset} đơn (${vnd(t.unsetGross)}) chưa có tỷ lệ. Tiền hàng đã tính vào doanh thu, chưa tính hoa hồng và công nợ.</p>`:''}
     ${t.review?`<p class="info">${t.review} đơn cần kiểm tra lại trên Sapo. Các đơn này tạm tách khỏi doanh thu và công nợ. Lịch sử chi tiền vẫn được giữ.</p>`:''}
     ${owner?setRate:''}
-    <section class="panel stack"><h2>Đối soát từng đơn</h2><p>Chỉ quyết toán khi đã xác nhận thu tiền và SCM kiểm nhận đủ hàng. Phí chuyển về SCM do đối tác thanh toán. Các khoản chuyển cho đối tác được thực hiện ngoài website.</p>
-    ${s.rows.map(r=>`<article class="rule tight"><div class="spread"><h3>${esc(r.number)} · ${vn(r.created)}</h3><div class="row">${state(r.stage)}${pill(financeStates[r.state],r.state==='paid'?'green':r.state==='due'?'blue':'amber')}</div></div>
-     <div class="three"><div>Tiền hàng <b>${money(r.gross)}</b></div><div>SCM (${percent(r.rate)}) <b>${money(r.commission)}</b></div><div>Đối tác <b>${money(r.net)}</b></div></div>
+    <section class="panel stack"><h2>Đối soát từng đơn</h2><p>Chỉ quyết toán sau khi đã thu tiền và SCM xác nhận nhập kho hoặc xác minh giao thẳng thành công. Đối tác trả toàn bộ phí giao thẳng hoặc chuyển về SCM. Các khoản chuyển cho đối tác được thực hiện ngoài website.</p>
+    ${s.rows.map(r=>`<article class="rule tight"><div class="spread"><h3>${esc(r.number)} · ${vn(r.created)}</h3><div class="row">${dispatchState(r,r.stage)}${pill(r.route==='direct'&&r.state==='waiting'?(r.stage==='sent'?'Chờ xác minh giao hàng':'Chờ giao thẳng'):financeStates[r.state],r.state==='paid'?'green':r.state==='due'?'blue':'amber')}</div></div>
+     ${trackingLine(r)}<div class="three"><div>Tiền hàng <b>${money(r.gross)}</b></div><div>SCM (${percent(r.rate)}) <b>${money(r.commission)}</b></div><div>Đối tác <b>${money(r.net)}</b></div></div>
      <div class="spread"><small>Đã kiểm tra lúc ${vn(r.checked)}</small>${btn('reconcile','Đối chiếu Sapo','back',r.id)}</div>
      ${r.reference?`<p>Đã ghi nhận trả ${money(r.transferred)} · ${vn(r.paidAt)} · Mã ${esc(r.reference)}</p>`:''}
      ${owner&&r.state==='due'?`<form class="spread" data-payout="${esc(r.id)}"><label class="detail">Mã đối soát riêng cho đơn<input required minlength="3" maxlength="80" name="reference" autocomplete="off" placeholder="Không nhập thông tin tài khoản"></label><button>Ghi nhận đã trả</button></form>`:''}</article>`).join('')||empty('shop','Chưa có giao dịch','Đơn của kho sẽ hiển thị sau khi đồng bộ từ Sapo.')}
@@ -811,6 +901,8 @@ const paths={
      case 'tab':tab=id;page=1;return reload();
      case 'page':return orders(Number(id));
      case 'advance':return advance(id);
+     case 'directAddress':return directAddress(id);
+     case 'directClose':closeDirect();return orders(page);
      case 'add':compose();break;
      case 'back':
       if(dirty&&!await ask('Rời trang đăng sản phẩm?','<p>Ảnh và thông tin chưa đăng sẽ không được lưu.</p>','Rời trang',true))return;
@@ -827,12 +919,13 @@ const paths={
   window.addEventListener('pagehide',clear);
   window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
   document.addEventListener('visibilitychange',()=>{
+   if(document.hidden)closeDirect();
    if(document.hidden&&$('#send-ship')){
     dialog.close('no');stackPage(tool.s)
    }
    if(document.hidden||ended||busy)return;
    if(tab==='tools')api('view',{},true).catch(fail);
-   else if(data?.role==='partner')orders(1,true).catch(fail);
+   else if(data?.role==='partner')orders(tab==='orders'?page:1,true).catch(fail);
    else if(data?.role==='owner')api('view',{},true).catch(fail)
   });
   const publicKey=new URLSearchParams(location.search).get('uy-tin');

@@ -1,4 +1,7 @@
-"""SCM receives the goods. Seller ownership is never replaced by physical custody."""
+"""SCM intake and direct-delivery verification. Direct parcels never enter SCM custody."""
+import hashlib
+import json
+
 from scm_evidence import canonical_id
 from scm_identity import require, Stop
 
@@ -12,18 +15,20 @@ CREATE TABLE IF NOT EXISTS scma_outbound(
 CREATE INDEX IF NOT EXISTS scma_dispatch_order ON scma_partner_dispatch(oid);
 """
 
-OPS = ('intake','inspectIntake','receiveStock','recordDispatch')
+OPS = ('intake','inspectIntake','receiveStock','recordDispatch','verifyDirect')
 
 
 def received(tx,seller,oid):
     if seller=='scm':return True
     return bool(tx.one("""SELECT 1 FROM scma_intake i JOIN scma_partner_dispatch d
        ON i.cid=d.cid AND i.oid=d.oid AND i.fingerprint=d.fingerprint
-       WHERE i.cid=? AND i.oid=? AND d.state IN ('sent','kept')""",seller,oid))
+       WHERE i.cid=? AND i.oid=? AND d.state IN ('sent','kept')
+         AND NOT EXISTS(SELECT 1 FROM scma_direct WHERE oid=i.oid)""",seller,oid))
 
 
 def _insert(tx,seller,oid,actor,now):
-    record=tx.one("""SELECT fingerprint FROM scma_partner_dispatch WHERE cid=? AND oid=?
+    record=tx.one("""SELECT fingerprint FROM scma_partner_dispatch d WHERE cid=? AND oid=?
+         AND NOT EXISTS(SELECT 1 FROM scma_direct WHERE oid=d.oid)
          AND ((delivery='ship' AND state='sent') OR (delivery='stack' AND state='kept'))""",seller,oid)
     require(record and seller!=actor,'changed')
     tx.do("""INSERT INTO scma_intake VALUES(?,?,?,?,?) ON CONFLICT(cid,oid) DO NOTHING""",
@@ -32,6 +37,12 @@ def _insert(tx,seller,oid,actor,now):
 
 
 def delivery_status(tx,oid):
+    direct=tx.one("""SELECT x.shipped,x.tracking,x.carrier,d.state FROM scma_direct x
+        LEFT JOIN scma_partner_dispatch d ON x.oid=d.oid AND d.cid=x.cid AND d.fingerprint=x.fingerprint
+        AND d.delivery='ship' AND d.mixed=0 WHERE x.oid=?""",oid)
+    if direct:
+        return ('sent' if direct['state']=='sent' and direct['shipped'] and direct['tracking']
+                and direct['carrier'] else 'preparing')
     if tx.one('SELECT 1 FROM scma_outbound WHERE oid=?',oid):return 'sent'
     rows=tx.rows("""SELECT d.cid,r.payment FROM scma_partner_dispatch d LEFT JOIN scma_revenue r
             ON d.cid=r.cid AND d.oid=r.oid WHERE d.oid=? AND d.delivery='ship'""",oid)
@@ -42,13 +53,25 @@ def delivery_status(tx,oid):
 def queue(tx,now,page=1,view='all'):
     """Only managers see this paginated work list. Timers never initiate payments."""
     require(type(page) is int and 1<=page<=100000)
-    require(view in ('all','transfer','receive','send','review','received'))
+    require(view in ('all','transfer','receive','send','review','received','direct','verify'))
     # Each seller contribution is separately counted at intake. Outbound is once per order.
     sql="""WITH tasks AS (
       SELECT d.cid,d.oid,d.number,d.state,d.delivery,d.changed,p.name,r.payment,
              COALESCE(r.received,r.created,d.changed) AS since,i.at AS arrived,
-             b.at AS shipped,
+             COALESCE(x.shipped,b.at) AS shipped,x.carrier,x.tracking,x.verified,
+             CASE WHEN x.oid IS NULL THEN 'scm' ELSE 'direct' END AS route,
              CASE WHEN r.payment IS NULL OR r.payment='review' OR d.delivery='unknown' THEN 'review'
+                  WHEN x.oid IS NOT NULL THEN CASE
+                    WHEN x.cid<>d.cid OR d.mixed<>0 OR d.delivery<>'ship' OR x.fingerprint<>d.fingerprint
+                      OR i.oid IS NOT NULL OR b.oid IS NOT NULL
+                      OR EXISTS(SELECT 1 FROM scma_partner_dispatch d2 WHERE d2.oid=d.oid AND d2.cid<>d.cid)
+                      THEN 'review'
+                    WHEN x.shipped IS NULL AND x.verified IS NULL AND d.state IN ('new','accepted','packed')
+                      THEN 'direct'
+                    WHEN x.shipped IS NULL OR d.state<>'sent' OR x.tracking IS NULL OR x.carrier IS NULL
+                      THEN 'review'
+                    WHEN x.verified IS NULL THEN 'verify'
+                    ELSE 'received' END
                   WHEN i.oid IS NULL AND d.state IN ('sent','kept') THEN 'receive'
                   WHEN i.oid IS NULL THEN 'transfer'
                   WHEN d.delivery='ship' AND b.oid IS NULL AND NOT EXISTS (
@@ -63,6 +86,7 @@ def queue(tx,now,page=1,view='all'):
         LEFT JOIN scma_revenue r ON d.cid=r.cid AND d.oid=r.oid
         LEFT JOIN scma_intake i ON i.cid=d.cid AND i.oid=d.oid AND i.fingerprint=d.fingerprint
         LEFT JOIN scma_outbound b ON b.oid=d.oid
+        LEFT JOIN scma_direct x ON x.oid=d.oid
         WHERE COALESCE(r.payment,'review') IN ('review','paid'))
         """
     sums=tx.rows(sql+"""SELECT task,COUNT(*) AS n,
@@ -71,8 +95,9 @@ def queue(tx,now,page=1,view='all'):
     counts={r['task']:r['n'] for r in sums}
     where="task<>'received'" if view=='all' else "task=?"
     rows=tx.rows(sql+'SELECT * FROM tasks WHERE '+where+
-       """ ORDER BY CASE task WHEN 'send' THEN 0 WHEN 'receive' THEN 1 WHEN 'review' THEN 2 ELSE 3 END,
-           CASE WHEN task='received' THEN -arrived ELSE since END,oid,cid LIMIT 31 OFFSET ?""",
+       """ ORDER BY CASE task WHEN 'send' THEN 0 WHEN 'receive' THEN 1 WHEN 'review' THEN 2
+                WHEN 'verify' THEN 3 ELSE 4 END,
+           CASE WHEN task='received' THEN -COALESCE(verified,arrived) ELSE since END,oid,cid LIMIT 31 OFFSET ?""",
        *([] if view=='all' else [view]),(page-1)*30)
     shipments=tx.one("""SELECT COUNT(*) AS n,MIN(started) AS oldest FROM scma_shipment
                          WHERE state IN ('paid','accepted')""")
@@ -113,6 +138,7 @@ def _validate(tx,seller,oid,order,now):
 def _outbound(tx,oid,order,now):
     """Resolve the complete seller set from current Sapo lines, not just the visible task."""
     import scm_partner_orders as orders
+    require(not tx.one('SELECT 1 FROM scma_direct WHERE oid=?',oid),'changed')
     rows=tx.rows('SELECT cid FROM scma_partner_dispatch WHERE oid=?',oid)
     sellers={r['cid'] for r in rows}
     require(sellers and delivery_status(tx,oid)=='ready','ship_waiting')
@@ -136,6 +162,21 @@ def _outbound(tx,oid,order,now):
                  variant=orders._text(l.get('variant_title')),quantity=l['quantity']) for l in order['line_items']]
 
 
+def _direct(tx,seller,oid,row,binding):
+    """Bind the manager's confirmation to the exact shipment shown in the preview."""
+    direct=tx.one("""SELECT x.cid,x.carrier,x.tracking,x.shipped,x.verified,d.fingerprint
+        FROM scma_direct x LEFT JOIN scma_partner_dispatch d
+          ON d.oid=x.oid AND d.cid=x.cid AND d.fingerprint=x.fingerprint
+        WHERE x.oid=?""",oid)
+    if not direct:return None,binding
+    require(direct['cid']==seller and direct['fingerprint'] and not row['mixed'] and row['delivery']=='ship'
+            and not tx.one('SELECT 1 FROM scma_partner_dispatch WHERE oid=? AND cid<>?',oid,seller)
+            and not tx.one('SELECT 1 FROM scma_intake WHERE oid=?',oid)
+            and not tx.one('SELECT 1 FROM scma_outbound WHERE oid=?',oid),'review')
+    proof=['direct',seller,oid,binding,direct['carrier'],direct['tracking'],direct['shipped']]
+    return direct,hashlib.sha256(json.dumps(proof).encode()).hexdigest()
+
+
 def handle(engine,cid,owner,data):
     """Read Sapo before preview and again before accepting the explicit physical check."""
     require(owner,'forbidden',403)
@@ -151,14 +192,25 @@ def handle(engine,cid,owner,data):
     with db.tx() as tx:
         now=db.now()
         row,binding=_validate(tx,seller,oid,order,now)
+        direct,binding=_direct(tx,seller,oid,row,binding)
         if op=='inspectIntake':
             stage=delivery_status(tx,oid)
             result=dict(number=row['number'],lines=row['lines'],binding=binding,stage=stage,
-                        arrived=received(tx,seller,oid))
+                        arrived=received(tx,seller,oid),route='direct' if direct else 'scm',
+                        **{key:(direct or {}).get(key) for key in ('carrier','tracking','shipped','verified')})
             if stage=='ready':
                 result['allLines']=_outbound(tx,oid,order,now)
             return result
         require(data.get('binding')==binding,'changed')
+        if op=='verifyDirect':
+            require(direct and row['state']=='sent' and direct['shipped'] and direct['shipped']<=now
+                    and direct['carrier'] and direct['tracking'] and cid!=seller,'changed')
+            if not direct['verified']:
+                require(tx.do("""UPDATE scma_direct SET verified=?,verified_by=?
+                    WHERE cid=? AND oid=? AND fingerprint=? AND verified IS NULL""",
+                    now,cid,seller,oid,direct['fingerprint']).rowcount==1,'changed')
+            return dict(saved=True)
+        require(not direct,'changed')
         if op=='receiveStock':
             require(row['state'] in ('kept','sent'),'changed')
             _insert(tx,seller,oid,cid,now)

@@ -119,6 +119,8 @@ class Warehouse(Portal,unittest.TestCase):
 
     def test_transfer_to_scm_is_not_a_shipment_to_the_buyer(self):
         self.order['shipping_lines']=[dict(title='Giao hàng')]
+        # A line from SCM makes this an actual transfer rather than a direct parcel.
+        self.order['line_items'].append(dict(self.other,sku='BOX',fulfillment_status=None))
         self.complete(target='sent')
         self.assertEqual(self.mine(),[])
         self.assertEqual(self.warehouse('111','scm'),[])

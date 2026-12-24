@@ -184,7 +184,13 @@ Chủ cửa hàng mở **Quản lý phiên → Quản lý đối tác**, nhập 
 
 - **Sản phẩm** dùng để đăng bán sẵn qua Sapo. Chọn danh mục, nhập giá, cân nặng, số lượng và ảnh thực tế. Thẻ lẻ được đưa vào Single Cards cùng danh mục đã chọn. Hai kho có thể bán thẻ cùng tên, mỗi kho có mã hàng riêng.
 - **Đấu giá** cho phép mở ngay hoặc lên lịch theo giờ Việt Nam. Đối tác chỉ đăng trong nhóm được cấp và không được trả giá cho phiên của mình. Mỗi thẻ hoặc lô thẻ cần một mã kho riêng, dùng lại đúng mã này khi đổi hình thức bán. Mã chỉ dùng trong nội bộ kho. SCM bỏ qua hoa thường và các dấu phân cách khi kiểm tra trùng. Các tin bán sẵn đã đăng, phiên đang mở, đang chờ thanh toán hoặc đã bán đều khóa mã. Phiên hủy hoặc không có người đặt sẽ giải phóng mã. Với người thắng quá hạn, hãy dùng quy trình xác nhận chưa thanh toán và đăng lại. Không tạo mã mới cho cùng thẻ. Gỡ sản phẩm trực tiếp trên Sapo sẽ không tự giải phóng mã. Các mặt hàng đăng ngoài cổng đối tác cần được kiểm tra thủ công.
-- **Đơn hàng** chỉ hiện phần hàng của đối tác. Khi SCM đã xác nhận thanh toán, đối tác chọn **Nhận đơn**, **Đã đóng gói** rồi **Đã chuyển về SCM** sau khi gửi. Ghi mã đơn lên mỗi túi. Đối tác tự trả toàn bộ phí trung chuyển, không liên hệ khách, không được xem địa chỉ hoặc trực tiếp đóng đơn cho khách.
+- **Đơn hàng** chỉ hiện phần hàng của đối tác. Với đơn **Đã thanh toán**, đối chiếu mã đơn và số lượng rồi chọn **Nhận đơn**. Ghi mã đơn lên từng túi, đóng gói xong bấm **Đã đóng gói**. Hệ thống xét toàn bộ đơn và hiện hướng dẫn tương ứng. Nếu đơn bị hủy, chờ thanh toán, thiếu thông tin hoặc cần kiểm tra, dừng gửi và báo SCM.
+
+### Hướng dẫn giao hàng cho đối tác
+
+- **Giao thẳng cho khách** áp dụng khi khách chọn giao ngay và mọi món trong đơn đều thuộc kho bạn. Bấm **Xem địa chỉ giao hàng** sau khi đã đóng gói. Chỉ dùng thông tin người nhận để tạo vận đơn cho kiện này với hãng vận chuyển. Gửi dưới tên SCM Hobby Store, không thu hộ. Sau khi giao kiện cho hãng, nhập tên hãng và mã vận đơn, chọn **Xác nhận đã gửi khách** rồi **Đã bàn giao**. Nếu thông tin thay đổi hoặc kiện đã bàn giao nhưng chưa lưu được, báo SCM kiểm tra trước khi thao tác lại. Không gửi thêm kiện.
+- **Chuyển về kho SCM** áp dụng khi đơn có hàng từ nhiều kho, gồm cả hàng SCM và hàng đối tác, hoặc khách chọn Keep Stack dù toàn bộ hàng thuộc kho bạn. Soạn đúng phần hàng được giao, gửi về SCM rồi bấm **Đã chuyển về SCM**. Kho tổng nhận hàng và xử lý yêu cầu của khách.
+- Đối tác tự trả toàn bộ phí giao thẳng hoặc phí chuyển về SCM. SCM là đầu mối hỗ trợ khách. Không thu thêm tiền. Đơn đang xử lý theo hướng dẫn cũ vẫn tiếp tục về SCM, tránh giao trùng.
 
 ### Đăng hộ và gán đối tác
 
@@ -194,16 +200,17 @@ Chủ cửa hàng mở **Quản lý phiên → Quản lý đối tác**, nhập 
 
 ### Công việc tại kho SCM
 
-- Chủ cửa hàng mở [Nhập kho & giao hàng](https://scmhobbystore.com/dau-gia?doi-tac=1&stack=intake). Các mục gồm chờ chuyển, kiểm nhận, giao ngay, kiểm tra và đã nhận. Với đơn nhiều nguồn, mỗi bên có một phần hàng để nhận. Mỗi đơn giao ngay đủ hàng chỉ cần một lượt gửi. Mốc 24 giờ trên bảng dùng để nhắc xử lý, không tự hủy đơn.
-- Chọn **Kiểm hàng nhập kho**. Kiểm thực tế từng món và số lượng, tích xác nhận rồi chọn **Xác nhận nhập kho**. Chưa đủ hàng hoặc có lỗi thì để nguyên trạng thái chờ và xử lý riêng với đối tác. Không giao hoặc ghi nhận chi tiền khi chưa kiểm xong.
-- **Giao ngay** dùng cho đơn có hàng đối tác đã nhập đủ. Đối chiếu toàn bộ dòng hàng gồm cả phần của SCM với đơn gốc. Tạo vận đơn trên Sapo. Sau khi bàn giao, nhập mã vận đơn rồi chọn **Ghi nhận đã gửi khách**. Thao tác ghi sổ nội bộ không tạo vận đơn mới. Đơn giao ngay thuần SCM vẫn xử lý trên Sapo.
+- Chủ cửa hàng mở [Nhập kho & giao hàng](https://scmhobbystore.com/dau-gia?doi-tac=1&stack=intake). Mốc 24 giờ trên bảng dùng để nhắc xử lý, không tự hủy đơn.
+- **Đơn giao thẳng** do đối tác tạo vận đơn. Mở **Kiểm tra vận đơn**, tra cứu tại hãng vận chuyển rồi chọn **Xác nhận giao thành công** khi đã xác minh khách nhận đủ hàng. Nếu đang vận chuyển, phát thất bại, hoàn về hoặc có khiếu nại, chưa xác nhận và liên hệ đối tác để kiểm tra. Không nhập kho hoặc tạo vận đơn thứ hai cho đơn giao thẳng.
+- Với hàng chuyển về SCM, mỗi đối tác có một phần hàng cần nhận. Chọn **Kiểm hàng nhập kho**. Kiểm thực tế từng món và số lượng, tích xác nhận rồi chọn **Xác nhận nhập kho**. Chưa đủ hàng hoặc có lỗi thì để nguyên trạng thái chờ và xử lý riêng với đối tác. Không giao hoặc ghi nhận chi tiền khi chưa kiểm xong.
+- Với đơn **Giao ngay** từ nhiều kho, chỉ gửi chung một kiện sau khi nhận đủ hàng. Đối chiếu toàn bộ dòng hàng gồm cả phần của SCM với đơn gốc. Tạo vận đơn trên Sapo. Sau khi bàn giao, nhập mã vận đơn rồi chọn **Ghi nhận đã gửi khách**. Thao tác ghi sổ nội bộ không tạo vận đơn mới. Đơn giao ngay thuần SCM vẫn xử lý trên Sapo.
 
 ### Theo dõi kho, chi phí và thanh toán
 
 - Trong [Quản lý đối tác](https://scmhobbystore.com/dau-gia?doi-tac=1), chỉ chủ cửa hàng thấy **Tổng quan vận hành**. Bảng đếm kho hoạt động, các phiên niêm yết công khai, số tài khoản và số lần đặt mức tối đa hợp lệ trong 24 giờ gần nhất. Số người đặt giá khác với số người đang xem trực tuyến. Dung lượng trống bao gồm cả phần dự phòng cho dữ liệu và sao lưu.
 - Chọn **Doanh thu & hoa hồng** tại đúng kho, nhập từ 0 đến 100%, có thể nhập hai số thập phân. **Chưa đặt** khác với **0%**. Không có tỷ lệ mặc định. Chọn áp dụng cho đơn chưa có tỷ lệ nếu muốn tính cả đơn đã thu tiền trước khi thỏa thuận. Khi thay đổi tỷ lệ, các đơn đã được tính giữ nguyên tỷ lệ cũ.
 - Kho xem **Doanh thu** của mình. SCM đối chiếu tiền hàng sau giảm giá của riêng kho, loại phí giao hàng rồi làm tròn hoa hồng đến đồng trên từng đơn. Đơn chờ khách thanh toán chưa tính doanh thu. Đơn thiếu chứng từ, giảm giá chưa phân bổ rõ hoặc hoàn tiền cần kiểm tra. Chọn **Đối chiếu Sapo** để đọc lại đơn. Các khoản cần kiểm tra, kể cả hoàn tiền sau khi đã chi, phải xử lý riêng và lịch sử chi vẫn còn.
-- Sau khi SCM kiểm nhận đủ phần đơn của đối tác và đối chiếu thanh toán hợp lệ, khoản đã có tỷ lệ hoa hồng mới chuyển sang **Cần trả đối tác**. Chủ cửa hàng chuyển tiền bên ngoài, sau đó nhập mã đối soát duy nhất và chọn **Ghi nhận đã trả**. Không tính phí trung chuyển trong phần đối soát. Việc nhận hàng không chuyển tiền tự động.
+- SCM phải xác nhận giao thành công với đơn giao thẳng hoặc kiểm nhận đủ phần hàng của đối tác với đơn chuyển về kho tổng. Sau bước này, khoản đã có tỷ lệ hoa hồng và thanh toán hợp lệ mới chuyển sang **Cần trả đối tác**. Chủ cửa hàng chuyển tiền bên ngoài, sau đó nhập mã đối soát duy nhất và chọn **Ghi nhận đã trả**. Không hoàn phí giao thẳng hoặc phí trung chuyển cho đối tác. Không tự động chuyển tiền.
 
 ### Keep Stack tập trung
 
