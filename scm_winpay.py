@@ -78,6 +78,12 @@ def admin(tx,lot):
     oid=provider_id(row.get('oid'))
     result=dict(checkoutStatus=None if state=='hidden' else state, fulfillment=row.get('fulfillment'),
                 orderId=oid,collectedAt=row.get('collected_at'))
+    if row.get('fulfillment')=='stack':
+        ship=tx.one('''SELECT s.state,s.seller,s.tracking,s.carrier FROM scma_partner_stack k
+            JOIN scma_ship_line l ON l.seller=k.seller AND l.origin=k.origin AND l.oid=k.oid
+            JOIN scma_shipment s ON s.id=l.shipment
+            WHERE k.lot=? AND l.active=1 AND k.customer=s.customer AND k.seller=s.seller''',lot)
+        if ship:result.update(stackShipment=ship)
     if oid:
         group=_members(tx,oid)
         if group:
@@ -90,6 +96,7 @@ def winner(tx,lot,cid):
     # Only the matching authenticated winner can recognise a leftover native
     # cart copy. The durable, non-removable purchase is the sale, not that copy.
     result=admin(tx,lot)
+    if 'stackShipment' in result:result['stackShipment'].pop('seller')
     row=tx.one("""SELECT p.sku,p.variant FROM scma_winpay p JOIN scma_sale s ON p.lot=s.lot
                   LEFT JOIN scma_win_display d ON d.lot=p.lot
                   WHERE p.lot=? AND s.leader=? AND p.cid=s.leader AND p.variant IS NOT NULL
@@ -99,7 +106,11 @@ def winner(tx,lot,cid):
     return result
 
 
-def collected(tx,lot,t):
+def collected(tx,lot,t,*,shipment=None):
+    locked=tx.one('''SELECT l.shipment FROM scma_ship_line l JOIN scma_partner_stack k
+        ON k.seller=l.seller AND k.oid=l.oid AND k.origin=l.origin
+        WHERE k.lot=? AND l.active=1''',lot)
+    require((locked and locked['shipment'])==shipment,'changed')
     require(tx.do("""UPDATE scma_winpay SET collected_at=?
         WHERE lot=? AND state='paid' AND fulfillment='stack' AND collected_at IS NULL
         AND paid_at<=? AND EXISTS(SELECT 1 FROM scma_sale WHERE lot=? AND status='paid')""",
@@ -506,12 +517,14 @@ def _apply(tx,q,oid,result,t):
     require(state in ('paid','pending','void'),'review')
     require(not tx.one('SELECT 1 FROM scma_winpay WHERE oid=? AND lot<>?',oid,master)
             and not tx.one('SELECT 1 FROM scma_intent WHERE oid=?',oid)
+            and not tx.one('SELECT 1 FROM scma_shipment WHERE oid=?',oid)
             and not tx.one('SELECT 1 FROM scma_qr_test WHERE oid=?',oid),'review')
     if state=='paid':
         ref,receipt=result['ref'],result['receipt']
         require(not tx.one('SELECT 1 FROM scma_bank WHERE reference_hash=?',ref)
             and not tx.one('SELECT 1 FROM scma_intent WHERE receipt=?',receipt)
             and not tx.one('SELECT 1 FROM scma_qr_test WHERE reference_hash=? OR receipt=?',ref,receipt)
+            and not tx.one('SELECT 1 FROM scma_shipment WHERE ref=? OR receipt=?',ref,receipt)
             and not tx.one('SELECT 1 FROM scma_winpay WHERE ref=? OR receipt=?',ref,receipt),'review')
     for m in members:
         lot=m['lot']

@@ -14,6 +14,11 @@ const roleOf=p=>p.kind===undefined?'supplies':p.kind;
 const stockRule='Dùng một mã cố định cho mỗi thẻ hoặc lô. SCM chặn mã đang bán, đang đấu giá hoặc đã bán ở kho này. Nếu có thẻ giống nhau, dùng ảnh và mã riêng.';
 const states={draft:'Bản nháp',archived:'Đã lưu trữ',upcoming:'Sắp mở',open:'Đang mở',won:'Đã chốt',paid:'Đã thanh toán',empty:'Không có lượt đặt',cancelled:'Đã hủy',expired:'Quá hạn',closed:'Đã kết thúc',published:'Đang bán',publishing:'Đang đăng',reserved:'Chờ đăng',creating:'Đang tạo',uploading:'Đang tải ảnh',pending:'Chờ thanh toán',review:'Chờ đối soát',new:'Chưa nhận',accepted:'Đã nhận',packed:'Đã đóng gói',kept:'Đang giữ hàng',sent:'Đã bàn giao'};
 const err={
+ ship_address:'Hãy điền đầy đủ tên người nhận và địa chỉ giao hàng.',ship_phone:'Kiểm tra lại số di động Việt Nam.',
+ ship_warehouse:'Chỉ có thể gửi chung các món đang giữ tại cùng một kho.',ship_busy:'Một yêu cầu khác đang xử lý. Vui lòng cập nhật Keep Stack.',
+ ship_tracking:'Kiểm tra tên hãng và mã vận đơn.',pending:'Đang kiểm tra thanh toán. Nếu đã chuyển tiền, đừng chuyển lại.',
+ receipt_unavailable:'Chưa mở được đơn phí ship. Hãy kiểm tra đơn trong tài khoản. Nếu đã chuyển tiền, đừng chuyển lại.',
+ ship_retry:'Chưa thể mở thanh toán. Hãy cập nhật Keep Stack và kiểm tra yêu cầu đã tạo. Nếu đã chuyển tiền, đừng chuyển lại.',
  unset_confirm:'Hãy cập nhật danh sách và xác nhận các đơn chưa có tỷ lệ.',stock_code:'Mã thẻ cần 1–48 ký tự, gồm chữ không dấu hoặc số. Có thể dùng thêm khoảng trắng, dấu chấm, gạch ngang và gạch dưới.',
  stock_conflict:'Thẻ đã có trong kho hoặc đang gắn với một phiên khác. Kiểm tra mã, tiêu đề và ảnh trước khi đăng.',
  partner_exists:'Đã có tài khoản quản lý Kho Supplies. Hãy kiểm tra tài khoản đang hoạt động.',
@@ -35,6 +40,7 @@ const paths={
  box:'m3 7 9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5',
  shop:'M4 11v10h16V11M2 10l3-7h14l3 7c0 4-5 4-5 0 0 4-5 4-5 0 0 4-5 4-5 0 0 4-5 4-5 0ZM9 21v-6h6v6',
  bid:'M3 21h12M9 7l3-3 7 7-3 3ZM3 13l3-3 7 7-3 3ZM8 12l3-3M14 12l-3 3M14 13l7 7',
+ ship:'M2 17V5h12v12m0-9h4l4 5v4h-2m-12 0h8m-14 0h2M8.5 17a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0ZM20 17a2.25 2.25 0 1 1-4.5 0 2.25 2.25 0 0 1 4.5 0Z',
  photo:'M3 5h18v14H3ZM3 16l5-5 5 5 3-3 5 5M16 9h.1',close:'M6 6l12 12M18 6 6 18'
 };
 
@@ -81,14 +87,14 @@ const paths={
    if(e.message==='session'||e.message==='forbidden'){
     clear();paint(`<section class="panel stack"><h2>${esc(msg)}</h2><a href="/dau-gia?doi-tac=1">Kiểm tra lại quyền</a></section>`)
    }else{
-    if(!data)paint(`<div class="panel stack"><p>${esc(msg)}</p>${btn('refresh','Thử lại')}</div>`);
+    if(!data&&!tool)paint(`<div class="panel stack"><p>${esc(msg)}</p>${btn('refresh','Thử lại')}</div>`);
     else tell(msg)
    }
   }
   async function api(op,args={},write=false){
    const proof=await ticket(write||op==='orders');
    if(!proof||ended)throw Error('session');
-   const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),op==='createProduct'?120000:45000);
+   const stop=new AbortController(),timer=setTimeout(()=>stop.abort(),['createProduct','startShip','payShip','acceptShip','sendShip','shipAddress'].includes(op)?120000:45000);
    try{
     const res=await fetch(endpoint,{method:'POST',body:JSON.stringify({...args,op,proof}),credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',headers:{'content-type':'application/json'},signal:stop.signal});
     const response=await res.json();
@@ -98,7 +104,7 @@ const paths={
    }finally{clearTimeout(timer)}
   }
   async function run(fn){
-   if(ended||busy)return;
+   if(ended||busy||navigating)return;
    serial++;busy=true;main.inert=true;main.setAttribute('aria-busy','true');notice.hidden=true;
    try{await fn()}catch(e){fail(e)}
    finally{busy=false;main.inert=false;main.removeAttribute('aria-busy')}
@@ -259,12 +265,18 @@ const paths={
    if(tab!=='orders')catalogue();
    if(waiting){$('#new').hidden=false;$('#new').textContent=waiting}
   }
+  let initialWarehouse=new URLSearchParams(location.search).get('ship');
   async function reload(){
+   const target=initialWarehouse;
+   initialWarehouse=null;
    tool=null;
    if(isBuyer())return showTool('myStack');
    data=await api('view');
    clearInterval(refreshTimer);
-   if(data.role==='owner')owner();
+   if(data.role==='owner'){
+    if(target==='scm'||(target&&data.partners?.some(p=>p.id===target)))return showTool('stack',target);
+    owner()
+   }
    else if(data.role==='member')member();
    else if(data.role==='partner'){
     dashboard();refreshTimer=setInterval(()=>orders(1,true).catch(fail),60000);
@@ -452,19 +464,251 @@ const paths={
    await api('recordPayout',{id,orderId:r.id,reference,rate:r.rate,commission:r.commission,amount:r.net,confirm:'recordPayout'},true);
    await refreshTool();tell('Đã ghi sổ khoản thanh toán cho đối tác.','good')
   }
+  const feeText='20.000₫',shipFee=20000;
+  const shipStates={preparing:'Đang tạo yêu cầu',ready:'Chờ thanh toán phí ship',pending:'Chờ xác nhận phí ship',paid:'Đã trả phí · Chờ kho nhận',accepted:'Kho đang đóng gói',sent:'Đã gửi hàng',review:'SCM đang đối soát'};
+  const shipToken=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
+  const canShip=r=>r.state==='kept'&&!r.ship&&shipToken(r.id)&&typeof r.warehouseKey==='string'&&r.warehouseKey;
+  const linesHtml=lines=>lines.map(l=>`<div class="spread"><b class="detail">${esc(l.name)}${l.variant?' · '+esc(l.variant):''}</b><span>× ${Number(l.quantity)}</span></div>`).join('');
+  const shipRows=s=>s.rows.filter(canShip);
+  function shipIntro(s){
+   const ready=shipRows(s).length>0;
+   return `<section class="panel spread ship-offer"><div class="title detail"><span class="symbol">${icon('ship')}</span><div class="tight"><h2>Gom hàng cùng kho</h2><p><strong>${feeText} mỗi lượt gửi</strong>, kể cả khi gom nhiều đơn. Nhận trực tiếp tại kho miễn phí.</p>${ready?'':'<small>Chưa có hàng sẵn sàng gửi trên trang này.</small>'}</div></div>
+    <button type="button" data-action="composeShip" class="primary" ${ready?'':'disabled'}>Ship hàng Keep Stack</button></section>`
+  }
+  function showShipForm(){
+   if(tool?.op!=='myStack')return;
+   const items=shipRows(tool.s),warehouses=new Map(items.map(r=>[r.warehouseKey,r.warehouse]));
+   if(!items.length)throw Error('changed');
+   paint(`${btn('stackHome','Về Keep Stack','back','','back')}${header('Ship hàng Keep Stack','Chọn hàng cùng kho để gửi chung một kiện. Mỗi lượt gửi có phí cố định '+feeText+'.')}
+   <form id="ship-form" class="columns"><section class="panel stack ship-selection">
+    <label>Kho gửi<select name="warehouse">${[...warehouses].map(([key,name])=>`<option value="${esc(key)}">${esc(name)}</option>`).join('')}</select></label>
+    <div class="spread"><h2>Hàng cần gửi</h2><button type="button" class="back" id="all-ship">Chọn tất cả</button></div>
+    <div id="ship-items" class="tight"></div>${tool.s.more||tool.n>1?'<small>Danh sách chỉ gồm đơn trên trang Keep Stack đang xem.</small>':''}
+   </section><section class="panel stack">
+    <h2>Thông tin nhận hàng</h2>
+    <label>Họ và tên người nhận<input required autocomplete="shipping name" name="name" minlength="2" maxlength="100" placeholder="Họ và tên"></label>
+    <label>Số điện thoại<input required type="tel" name="phone" autocomplete="shipping tel" maxlength="18" placeholder="09xx xxx xxx" inputmode="tel"></label>
+    <label>Địa chỉ giao hàng<input required name="address" minlength="12" maxlength="350" autocomplete="shipping street-address" placeholder="Số nhà, tên đường, phường/xã, tỉnh/thành phố"></label>
+    <div class="ship-summary tight"><div class="spread"><span id="ship-count" aria-live="polite"></span><strong>${feeText}</strong></div>
+    <p class="muted">Bạn đã thanh toán tiền hàng. Để trả riêng phí ship qua QR Sapo, vui lòng để giỏ mua ngay trống và không dùng mã giảm giá.</p>
+    <button type="submit" class="primary">Xem lại yêu cầu</button></div>
+   </section></form>`);
+   const form=$('#ship-form'),all=$('#all-ship'),list=$('#ship-items'),submit=form.querySelector('[type=submit]');
+   const visible=()=>items.filter(r=>r.warehouseKey===form.elements.warehouse.value);
+   const selected=()=>{
+    const ids=new Set([...list.querySelectorAll(':checked')].map(c=>c.value));
+    return visible().filter(r=>ids.has(r.id))
+   };
+   function summary(){
+    const chosen=selected();
+    const qty=chosen.flatMap(r=>r.lines).reduce((n,l)=>n+Number(l.quantity),0);
+    $('#ship-count').textContent=qty+' sản phẩm · 1 kiện';
+    all.textContent=chosen.length===visible().length?'Bỏ chọn tất cả':'Chọn tất cả';
+    submit.disabled=!chosen.length||chosen.length>40
+   }
+   function choices(){
+    const rows=visible();
+    list.innerHTML=rows.map(r=>`<label class="choice"><input type="checkbox" name="ids" value="${esc(r.id)}" ${rows.length===1?'checked':''}><span>${esc(r.number)}${r.lines.map(l=>`<small>${esc(l.name)}${l.variant?' · '+esc(l.variant):''} × ${Number(l.quantity)}</small>`).join('')}</span></label>`).join('');
+    summary()
+   }
+   all.onclick=()=>{const on=selected().length!==visible().length;list.querySelectorAll('input').forEach(c=>c.checked=on);summary()};
+   list.onchange=summary;form.elements.warehouse.onchange=choices;choices();
+   form.oninput=e=>e.target.setCustomValidity('');
+   form.onsubmit=e=>{
+    e.preventDefault();
+    const chosen=selected(),elements=form.elements;
+    if(chosen.length<1||chosen.length>40)return;
+    const name=elements.name.value.trim(),phone=elements.phone.value.replace(/[\s.()-]/g,'').replace(/^\+?84/,'0'),address=elements.address.value.trim().replace(/\s+/g,' ');
+    if(name.length<2||/[<>]/.test(name))elements.name.setCustomValidity('Vui lòng nhập họ và tên.');
+    if(!/^0[35789]\d{8}$/.test(phone))elements.phone.setCustomValidity('Nhập số di động Việt Nam gồm 10 chữ số.');
+    if(address.length<12||/[<>]/.test(address))elements.address.setCustomValidity('Nhập địa chỉ nhận hàng đầy đủ.');
+    if(!form.reportValidity())return;
+    run(async()=>{
+     const body=`<b>${esc(chosen[0].warehouse)} · 1 kiện</b><div class="ship-lines">${linesHtml(chosen.flatMap(r=>r.lines))}</div>
+      <div class="address"><b>${esc(name)} · ${esc(phone)}</b><p>${esc(address)}</p></div>
+      <p>Kho sẽ dùng thông tin trên để giao hàng. Chỉ thanh toán phí ship ${feeText} qua QR Sapo. Vui lòng kiểm tra tổng tiền trước khi chuyển khoản.</p>`;
+     if(await ask('Kiểm tra yêu cầu gửi hàng',body,'Thanh toán '+feeText)){
+      await shipPay(null,{ids:chosen.map(r=>r.id),name,phone,address})
+     }
+    })
+   }
+  }
+  function shipActions(ship,mine){
+   const {id,state:s,fee,count,carrier,tracking}=ship;
+   if(!shipToken(id)||fee!==shipFee||!Number.isInteger(count)||count<1||count>40)return '<p>Vui lòng cập nhật danh sách.</p>';
+   let action='',note='';
+   if(mine&&s==='ready'){
+    if(Number.isSafeInteger(ship.expires)&&ship.expires*1000>Date.now()){
+     action=btn('payShip','Thanh toán phí ship','primary',id);
+     note='Hoàn tất trước '+vn(ship.expires)+' (giờ Việt Nam).'
+    }else note='Yêu cầu đã hết giờ. Bấm Cập nhật để kiểm tra trạng thái.';
+    action+=btn('cancelShip','Hủy yêu cầu gửi','',id)
+   }else if(mine&&s==='pending'){
+    action=btn('payShip','Mở lại đơn phí ship','primary',id);
+    note='Nếu đã chuyển tiền, vui lòng đợi xác nhận và không chuyển lại.'
+   }else if(!mine&&s==='paid'){
+    action=btn('acceptShip','Nhận yêu cầu gửi','primary',id);
+    note='Nhận yêu cầu để xem địa chỉ giao hàng.'
+   }else if(!mine&&s==='accepted')action=btn('shipAddress','Xem địa chỉ và gửi hàng','primary',id);
+   else if(s==='review')note='Vui lòng liên hệ SCM để đối soát. Không thanh toán lại.';
+   return `<section class="rule tight"><b>${count} mục · Phí gửi ${feeText}/kiện</b>${note?`<p>${esc(note)}</p>`:''}
+    ${s==='sent'&&tracking?`<p>Đơn vị vận chuyển · ${esc(carrier)}</p><p>Mã vận đơn · <b class="ship-tracking">${esc(tracking)}</b></p>`:''}
+    ${action?`<div class="row">${action}</div>`:''}</section>`
+  }
+  function getShip(id){
+   const ship=tool?.s.rows.find(r=>r.ship?.id===id)?.ship;
+   if(!shipToken(id)||!ship||ship.fee!==shipFee)throw Error('changed');
+   return ship
+  }
+  async function shipAction(op,id){
+   const ship=getShip(id),mine=tool.op==='myStack';
+   if(op==='payShip'&&mine&&['ready','pending'].includes(ship.state))return shipPay(ship);
+   if(op==='shipAddress'&&!mine&&ship.state==='accepted')return shipmentAddress(id);
+   const cancel=op==='cancelShip'&&mine&&ship.state==='ready';
+   if(!cancel&&!(op==='acceptShip'&&!mine&&ship.state==='paid'))throw Error('changed');
+   if(!await ask(cancel?'Hủy yêu cầu gửi hàng?':'Nhận yêu cầu gửi hàng?',
+      cancel?'<p>Hàng sẽ được giữ lại trong Keep Stack. Nếu bạn đã chuyển tiền, hãy quay lại và liên hệ SCM.</p>':
+      '<p>Khách đã trả phí vận chuyển. Chỉ dùng thông tin người nhận để gửi đúng kiện này.</p>',
+      cancel?'Xác nhận hủy':'Nhận xử lý',cancel))return;
+   const res=await shipUpdate(op,{id,confirm:op});
+   if(!res.saved)throw Error('changed');
+   await refreshTool();
+   tell(cancel?'Đã hủy yêu cầu. Nếu phí ship còn trong giỏ, hãy xóa dòng phí trước khi mua hàng.':'Đã nhận yêu cầu gửi hàng.','good')
+  }
+  async function shipUpdate(op,args){
+   try{return await api(op,args,true)}
+   catch(e){
+    if(['changed','pending','review','ship_busy'].includes(e.message)){
+     stackPage(tool.s);
+     await refreshTool()
+    }
+    throw e
+   }
+  }
+  async function shipmentAddress(id){
+   const details=await shipUpdate('shipAddress',{id,confirm:'shipAddress'});
+   if(document.hidden||!details.name||!details.phone||!details.address||!details.lines?.length)throw Error('changed');
+   paint(`<div class="center stack">${btn('stackHome','Về Keep Stack','back','','back')}
+    <section class="panel stack"><h2>Giao hàng Keep Stack</h2>
+    <p class="info">Khách đã trả phí ship ${feeText}. Không thu thêm khi giao.</p>
+    <div class="address"><b>${esc(details.name)} · ${esc(details.phone)}</b><p class="ship-address">${esc(details.address)}</p></div>
+    <div class="tight rule">${linesHtml(details.lines)}</div>
+    <form class="stack rule" id="send-ship">
+     <label>Đơn vị vận chuyển<input required name="carrier" minlength="2" maxlength="60" autocomplete="off"></label>
+     <label>Mã vận đơn<input required name="tracking" pattern="[a-zA-Z0-9\\-]{4,50}" minlength="4" maxlength="50" autocomplete="off"></label>
+     <p class="muted">Tạo vận đơn với hãng vận chuyển trước. Chỉ xác nhận sau khi bàn giao đủ hàng.</p>
+     <button type="submit" class="primary">Xác nhận đã gửi hàng</button>
+    </form></section></div>`);
+   $('#send-ship').onsubmit=e=>{
+    e.preventDefault();
+    const f=e.target.elements,carrier=f.carrier.value.trim(),tracking=f.tracking.value.trim();
+    if(carrier.length<2||/[<>]/.test(carrier)||!/^[A-Za-z0-9][A-Za-z0-9-]{3,49}$/.test(tracking))return tell(err.invalid);
+    run(async()=>{
+     if(!await ask('Đã bàn giao cho hãng vận chuyển?',`<p>${esc(carrier)} · ${esc(tracking)}</p><p>Khách sẽ thấy mã vận đơn này trong Keep Stack.</p>`,'Đã bàn giao'))return;
+     if(!$('#send-ship')||document.hidden)throw Error('changed');
+     const res=await shipUpdate('sendShip',{id,carrier,tracking,confirm:'sendShip'});
+     if(!res.saved)throw Error('changed');
+     stackPage(tool.s);await refreshTool();tell('Đã cập nhật mã vận đơn.','good')
+    })
+   }
+  }
+  const shipAttempts=new Set();
+  let navigating=false;
+  const shipNow=()=>{if(ended||!host.isConnected||document.hidden||navigating)throw Error('ship_retry')};
+  async function shopRequest(path,body){
+   shipNow();
+   const response=await fetch(path,{cache:'no-store',redirect:'error',credentials:'same-origin',referrerPolicy:'no-referrer',
+     signal:AbortSignal.timeout(12000),...(body?{method:'POST',body:new URLSearchParams(body)}:{})});
+   shipNow();
+   if(!response.ok)throw Error('ship_retry');
+   return response
+  }
+  const priceIs=(value,amount)=>['string','number'].includes(typeof value)&&/^\d+(?:\.0+)?$/.test(String(value))&&Number(value)===amount;
+  const fullPrice=x=>priceIs(x.total_discount??0,0)&&priceIs(x.total_discounts??0,0)&&
+   !x.discount_codes?.length&&!x.discounts?.length&&!x.cart_level_discount_applications?.length&&!x.discount_allocations?.length;
+  async function shipCart(q){
+   const cart=await (await shopRequest('/cart.js')).json();
+   shipNow();
+   const lines=cart.items??[];
+   if(!Array.isArray(lines)||cart.note||cart.currency&&cart.currency!=='VND'||!fullPrice(cart))throw Error('ship_cart');
+   if(priceIs(cart.item_count,0)&&!lines.length&&priceIs(cart.total_price,0))return false;
+   if(!q||!priceIs(cart.item_count,1)||lines.length!==1||!priceIs(cart.total_price,shipFee))throw Error('ship_cart');
+   const line=lines[0];
+   if(String(line.variant_id)!==q.variant||line.quantity!==1||(line.sku&&line.sku!==q.sku)||line.requires_shipping===true||
+      !fullPrice(line)||Object.keys(line.properties||{}).length||!priceIs(line.price??line.line_price,shipFee)||
+      [line.price,line.line_price,line.final_price,line.final_line_price].some(v=>v!=null&&!priceIs(v,shipFee)))throw Error('ship_cart');
+   return true
+  }
+  async function shipPay(ship,args={}){
+   if(navigating)return;
+   let started=false;
+   async function checkout(){
+    shipNow();
+    if(!ship)await shipCart();
+    started=true;
+    tell('Đang kiểm tra yêu cầu gửi hàng…','',120000);
+    const q=ship?await api('payShip',{id:ship.id,confirm:'payShip'},true):await api('startShip',{...args,confirm:'startShip'},true);
+    shipNow();
+    if(!shipToken(q.id)||(ship&&q.id!==ship.id)||q.amount!==shipFee)throw Error('ship_retry');
+    if(ship&&q.state==='pending'){
+     const url=q.receiptPage;
+     if(typeof url!=='string'||!/^https:\/\/scmhobbystore\.com\/checkout\/thankyou\/[A-Za-z0-9_-]{8,128}$/.test(url))throw Error('receipt_unavailable');
+     navigating=true;location.assign(url);return
+    }
+    if(q.state!=='ready'||ship?.state==='pending'||typeof q.variant!=='string'||!/^[1-9]\d{0,18}$/.test(q.variant)||
+       q.variant==='244307329'||!/^SCM-WIN-SHIP-[A-F0-9]{24}$/.test(q.sku)||!Number.isSafeInteger(q.expires))throw Error('ship_retry');
+    const validTime=()=>{shipNow();if(q.expires*1000<=Date.now())throw Error('expired')};
+    validTime();
+    if(!await shipCart(q)){
+     validTime();
+     if(shipAttempts.has(q.variant))throw Error('ship_retry');
+     shipAttempts.add(q.variant);
+     await shopRequest('/cart/add.js',{variantId:q.variant,quantity:'1'})
+    }
+    if(!await shipCart(q))throw Error('ship_retry');
+    validTime();
+    navigating=true;location.assign('/checkout')
+   }
+   try{
+    if(navigator.locks)await navigator.locks.request('scm-win-checkout',{ifAvailable:true},lock=>{
+     if(!lock)throw Error('ship_busy');
+     return checkout()
+    });
+    else await checkout()
+   }catch(e){
+    navigating=false;
+    if(ended||e.message==='session'||e.message==='forbidden')throw e;
+    if(started&&!document.hidden&&!['ship_phone','ship_address','invalid'].includes(e.message)){
+     try{await refreshTool()}catch(error){if(['session','forbidden'].includes(error.message))throw error}
+    }
+    if(e.message==='ship_cart'){
+     if(await ask('Thanh toán phí ship riêng','<p>Hãy hoàn tất đơn trong giỏ và xóa ghi chú hoặc mã giảm giá nếu có. SCM giữ nguyên giỏ hàng của bạn.</p>','Mở giỏ hàng'))location.assign('/cart');
+     notice.hidden=true;
+     return
+    }
+    throw Object.hasOwn(err,e.message)?e:Error('ship_retry')
+   }
+  }
   const stages={requested:'Chờ bàn giao',kept:'Đang giữ tại kho',collected:'Đã nhận hàng',sent:'Đã gửi hàng'};
   function stackPage(s){
    const {id,customer,op}=tool,mine=op==='myStack',scm=!mine&&id==='scm';
    const name=mine?'':scm?'SCM Hobby Store':data.partners?.find(x=>x.id===id)?.name||data.name;
    const filter=`<form class="spread" id="filter"><label class="detail">Mã tài khoản khách hàng<input name="customer" inputmode="numeric" maxlength="19" pattern="[0-9]*" value="${esc(customer)}" placeholder="Tất cả khách hàng"></label><button>Lọc theo khách</button>${customer?btn('stack','Bỏ lọc','back',id):''}</form>`;
    const sync=`<details><summary>Thêm đơn Keep Stack bán sẵn của SCM</summary><form id="sync" class="spread"><label class="detail">ID đơn trong đường dẫn quản trị Sapo<input required inputmode="numeric" maxlength="19" name="orderId" pattern="[0-9]+" placeholder="ID nội bộ, khác số đơn #"></label><button>Đồng bộ đơn</button></form><small>Chỉ nhận đơn Keep Stack đã thanh toán, có tài khoản khách và có hàng của SCM.</small></details>`;
-   const actions=r=>`<div class="row">${mine&&r.state==='kept'?btn('requestPickup','Yêu cầu nhận hàng','primary',r.id):''}
-    ${r.state==='requested'?mine?btn('cancelPickup','Hủy yêu cầu nhận','',r.id):btn('releaseStack','Xác nhận đã giao','primary',r.id):''}
+   const seen=new Set();
+   const shipment=r=>{
+    if(!r.ship||seen.has(r.ship.id))return '';
+    seen.add(r.ship.id);
+    return shipActions(r.ship,mine)
+   };
+   const actions=r=>`<div class="row">${mine&&!r.ship&&r.state==='kept'?btn('requestPickup','Yêu cầu nhận hàng','',r.id):''}
+    ${!r.ship&&r.state==='requested'?mine?btn('cancelPickup','Hủy yêu cầu nhận','',r.id):btn('releaseStack','Xác nhận đã giao','primary',r.id):''}
     ${r.canRate?`<form class="row" data-review="${esc(r.id)}"><label>Đánh giá người bán<select name="stars" required><option value="">Chọn số sao</option>${[5,4,3,2,1].map(n=>`<option value="${n}">${n} sao</option>`).join('')}</select></label><button>Gửi đánh giá</button></form>`:r.stars?pill('Bạn đã đánh giá '+Number(r.stars)+'/5','green'):''}</div>`;
-   paint(`${toMain()}${header(mine?'Keep Stack & Đánh giá':'Keep Stack · '+name,mine?'Hàng đã thanh toán được sắp theo từng kho. Bạn có thể yêu cầu nhận hàng đang giữ và đánh giá đơn đối tác.':'Đối chiếu đúng khách và số đơn khi giao. Yêu cầu nhận hàng được xếp trước.',refreshControl())}
-    <div class="stack">${mine?'':`<section class="panel stack">${filter}${scm?sync:''}</section>`}
-    ${s.rows.map(r=>`<article class="panel stack"><div class="spread"><div class="tight"><h3>${esc(r.warehouse)} · ${esc(r.number)}</h3><small>${mine?'':'Khách #'+esc(r.customer)+' · '}${vn(r.created)}</small></div>${pill(stages[r.state],r.state==='requested'?'amber':'green')}</div>
-    <div class="tight rule">${r.lines.map(l=>`<div class="spread"><b class="detail">${esc(l.name)}${l.variant?' · '+esc(l.variant):''}</b><span>× ${Number(l.quantity)}</span></div>`).join('')}</div>${actions(r)}</article>`).join('')||empty('box','Chưa có đơn phù hợp',mine?'Đơn sẽ xuất hiện khi kho xác nhận giữ hoặc gửi hàng cho tài khoản của bạn.':'Đơn Keep Stack của kho sẽ xuất hiện sau khi xác nhận giữ hàng.')}
+   paint(`${toMain()}${header(mine?'Keep Stack & Đánh giá':'Keep Stack · '+name,mine?'Chọn giao tận nơi hoặc nhận trực tiếp tại kho.':'Đối chiếu khách và từng đơn trước khi giao. Chỉ gửi hàng sau khi đã thu phí ship.',refreshControl())}
+    <div class="stack">${mine?shipIntro(s):`<section class="panel stack">${filter}${scm?sync:''}</section>`}
+    ${s.rows.map(r=>`<article class="panel stack"><div class="spread"><div class="tight"><h3>${esc(r.warehouse)} · ${esc(r.number)}</h3><small>${mine?'':'Khách #'+esc(r.customer)+' · '}${vn(r.created)}</small></div>${r.ship?pill(shipStates[r.ship.state]||'Cần kiểm tra',['paid','accepted','sent'].includes(r.ship.state)?'green':'amber'):pill(stages[r.state],r.state==='requested'?'amber':'green')}</div>
+    ${shipToken(r.ship?.id)?`<small>Kiện #${r.ship.id.slice(0,8).toUpperCase()}</small>`:''}
+    <div class="tight rule">${linesHtml(r.lines)}</div>${shipment(r)}${actions(r)}</article>`).join('')||empty('box','Chưa có đơn phù hợp',mine?'Đơn sẽ xuất hiện khi kho xác nhận giữ hoặc gửi hàng cho tài khoản của bạn.':'Đơn Keep Stack của kho sẽ xuất hiện sau khi xác nhận giữ hàng.')}
     ${pager(s)}</div>`);
    if(!mine)$('#filter').onsubmit=e=>{e.preventDefault();run(()=>showTool('stack',id,1,e.target.elements.customer.value.trim()))};
    if(scm)$('#sync').onsubmit=e=>{e.preventDefault();run(()=>stackAction('syncStack',e.target.elements.orderId.value.trim()))};
@@ -472,7 +716,7 @@ const paths={
   }
   async function stackAction(op,id,stars){
    const r=tool.s.rows.find(x=>x.id===id),labels={requestPickup:'Yêu cầu nhận hàng',cancelPickup:'Hủy yêu cầu nhận',releaseStack:'Xác nhận đã giao',rateSeller:'Gửi đánh giá '+stars+' sao',syncStack:'Đồng bộ đơn'};
-   const hint={requestPickup:'Kho sẽ nhận yêu cầu. Vui lòng liên hệ để thống nhất thời gian lấy hàng.',cancelPickup:'Hàng vẫn được giữ tại kho.',releaseStack:'Chỉ xác nhận khi khách đã nhận đủ phần hàng của kho này.',rateSeller:'Bạn chỉ được đánh giá một lần. Khách khác chỉ thấy điểm trung bình và tổng lượt.',syncStack:'SCM sẽ kiểm tra thanh toán và thông tin đơn trên Sapo.'};
+   const hint={requestPickup:'Nhận trực tiếp tại kho miễn phí. Vui lòng liên hệ kho để hẹn thời gian đến lấy.',cancelPickup:'Hàng vẫn được giữ tại kho.',releaseStack:'Chỉ xác nhận khi khách đã nhận đủ phần hàng của kho này.',rateSeller:'Bạn chỉ được đánh giá một lần. Khách khác chỉ thấy điểm trung bình và tổng lượt.',syncStack:'SCM sẽ kiểm tra thanh toán và thông tin đơn trên Sapo.'};
    if(!r&&op!=='syncStack')throw Error('changed');
    if(!await ask(labels[op]+'?',`<b>${r?esc(r.warehouse)+' · '+esc(r.number):'ID '+esc(id)}</b><p>${hint[op]}</p>`,'Xác nhận'))return;
    await api(op,{id,confirm:op,...(stars?{stars}:{})},true);
@@ -485,6 +729,9 @@ const paths={
    run(async()=>{
     switch(action){
      case 'finance':case 'stack':return showTool(action,id);
+     case 'composeShip':return showShipForm();
+     case 'stackHome':stackPage(tool.s);return refreshTool();
+     case 'payShip':case 'cancelShip':case 'acceptShip':case 'shipAddress':return shipAction(action,id);
      case 'toolPage':return refreshTool(Number(id));
      case 'requestPickup':case 'cancelPickup':case 'releaseStack':return stackAction(action,id);
      case 'reconcile':
@@ -517,6 +764,9 @@ const paths={
   window.addEventListener('pagehide',clear);
   window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
   document.addEventListener('visibilitychange',()=>{
+   if(document.hidden&&$('#send-ship')){
+    dialog.close('no');stackPage(tool.s)
+   }
    if(document.hidden||ended||busy)return;
    if(tab==='tools')api('view',{},true).catch(fail);
    else if(data?.role==='partner')orders(1,true).catch(fail);

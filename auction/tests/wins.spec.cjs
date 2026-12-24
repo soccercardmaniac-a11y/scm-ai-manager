@@ -116,7 +116,8 @@ test('Liquid-safe inline script, authenticated wins only, mobile countdown and n
 });
 test('empty view has auction link and verifies identity again after BFCache restoration',async t=>{
  const f=await mount(t,{lots:[]});
- assert.equal(await f.page.locator('#sw-list a').getAttribute('href'),'/dau-gia');
+ assert.equal(await f.page.getByRole('link',{name:/Xem phiên đấu giá/}).getAttribute('href'),'/dau-gia');
+ assert.equal(await f.page.getByRole('link',{name:'Kho Keep Stack của tôi'}).getAttribute('href'),'/dau-gia?doi-tac=1&kho=1');
  f.lots=[win];
  await f.page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pageshow',{persisted:true})));
  await f.page.locator('.sw-pay').waitFor();
@@ -492,4 +493,18 @@ test('retail and previous winner lines survive partial batch retry',async t=>{
  assert.equal(f.navigated,1);assert.equal(f.adds,3);assert.equal(f.cart.total_price,770000);
  assert.equal(f.confirm.length,2);
  assert.deepEqual(f.cart,cartOf(retail,...[2,0,1,3].map(k=>lotLine(boxes[k]))))
+});
+
+test('Keep Stack links, shipping status and tracking stay separate from checkout',async t=>{
+ const saved=boxes.map(b=>({...b,status:'paid',fulfillment:'stack',paid:true}));
+ saved[1].stackShipment={state:'accepted'};
+ saved[2].stackShipment={state:'sent',carrier:'GHN',tracking:'GHN-2026'};
+ saved[2].collectedAt=now-10;
+ saved[3].collectedAt=now-20;
+ const f=await mount(t,{lots:saved});
+ const ship=f.page.getByRole('link',{name:'Ship hàng Keep Stack',exact:true});
+ assert.equal(await ship.count(),1);
+ assert.equal(await ship.getAttribute('href'),'/dau-gia?doi-tac=1&kho=1');
+ for(const label of ['20.000₫','Kho đang đóng gói','GHN-2026','Đã nhận hàng'])assert.ok((await f.status()).includes(label));
+ assert.deepEqual([f.tickets,f.adds,f.navigated],[0,0,0])
 });

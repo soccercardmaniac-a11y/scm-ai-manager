@@ -23,6 +23,21 @@ async function setup(t,role,settings={}){
   if(url.host==='shop.test'&&url.pathname==='/dau-gia')return r.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="host"></div><script type="module">import {mount} from "/partner.js";mount(document.querySelector("#host"),async()=>({proof:true}));</script>'});
   if(url.host==='shop.test'&&url.pathname==='/partner.js')return r.fulfill({contentType:'application/javascript',body:js});
   if(url.pathname==='/scm/auction/partner/rating/s-'+'f'.repeat(20))return r.fulfill({headers,json:{score:4.75,count:4,url:'https://scmhobbystore.com/scm-single-'+'f'.repeat(20)}});
+  if(settings.shop){
+   const shop=settings.shop;
+   if(url.host==='shop.test'&&url.pathname==='/cart.js'){
+    shop.reads=(shop.reads||0)+1;
+    return r.fulfill({json:shop.cart})
+   }
+   if(url.host==='shop.test'&&url.pathname==='/cart/add.js'){
+    shop.adds.push(Object.fromEntries(new URLSearchParams(req.postData())));
+    shop.cart=shop.after||feeCart();
+    return r.fulfill({json:{}})
+   }
+   if(url.href==='https://shop.test/checkout'||url.href==='https://scmhobbystore.com/checkout/thankyou/receipt-ship-1'){
+    shop.opened=url.href;return r.fulfill({contentType:'text/html',body:'Checkout opened'})
+   }
+  }
   if(url.pathname!=='/scm/auction/partner'){errors.push(url.pathname);return r.abort()}
   const d=req.postDataJSON(),ok=json=>r.fulfill({headers,json});
   calls.push(d);
@@ -30,6 +45,11 @@ async function setup(t,role,settings={}){
    case 'view':return ok(view);
    case 'finance':return ok(view.finance);
    case 'myStack':case 'stack':return ok(view.stack);
+   case 'startShip':case 'payShip':return ok(settings.shop.ticket);
+   case 'cancelShip':view.stack.rows.forEach(r=>r.ship=null);return ok({saved:true});
+   case 'acceptShip':view.stack.rows.forEach(r=>r.ship.state='accepted');return ok({saved:true});
+   case 'shipAddress':return ok({name:'Nguyen',phone:'0900000222',address:'Test recipient address <script>x</script>',lines:view.stack.rows.flatMap(r=>r.lines)});
+   case 'sendShip':view.stack.rows.forEach(r=>Object.assign(r.ship,{state:'sent',carrier:d.carrier,tracking:d.tracking}));return ok({saved:true});
    case 'requestPickup':view.stack.rows[0].state='requested';return ok({saved:true});
    case 'rateSeller':view.stack.rows[0].stars=d.stars;view.stack.rows[0].canRate=false;return ok({saved:true});
    case 'releaseStack':view.stack.rows[0].state='collected';return ok({saved:true});
@@ -47,7 +67,7 @@ async function setup(t,role,settings={}){
   }
  });
  t.after(async()=>{await page.close();assert.deepEqual(errors,[])});
- await page.goto('https://shop.test/dau-gia?doi-tac=1'+(role==='buyer'?'&kho=1':role==='public'?'&uy-tin=s-'+'f'.repeat(20):''));
+ await page.goto('https://shop.test/dau-gia?doi-tac=1'+(role==='buyer'?'&kho=1':role==='public'?'&uy-tin=s-'+'f'.repeat(20):settings.warehouse?'&ship='+encodeURIComponent(settings.warehouse):''));
  const click=name=>page.getByRole('button',{name,exact:true}).click();
  const show=text=>page.getByText(text,{exact:true}).waitFor();
  const size=async()=>assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -216,4 +236,132 @@ test('retail seller trust is public and separate from the private warehouse',asy
 test('owner sees warehouse counts and storage separately from partners',async t=>{
  const {show,page,size}=await setup(t,'owner',{capacity:{live:3,visible:8,upcoming:2,offers:7,bidders:4,totalMiB:1024,freeMiB:901,dbKiB:790}});
  await show('3 phiên đang mở');await page.getByText(/901 \/ 1024 MiB/).waitFor();await size()
+});
+const shipId='f'.repeat(32),shipSku='SCM-WIN-SHIP-'+'A'.repeat(24);
+const shopForShip=()=>({ticket:{id:shipId,state:'ready',amount:20000,expires:Math.floor(Date.now()/1000)+800,variant:'123456',sku:shipSku},
+ cart:{items:[],item_count:0,total_price:0,note:'',currency:'VND'},adds:[]});
+const feeCart=()=>({items:[{variant_id:123456,sku:shipSku,price:20000,quantity:1,requires_shipping:false}],item_count:1,total_price:20000});
+function shipHeld(state){
+ const rows=['a','b','c','d'].map((c,i)=>({...held(i===3?'requested':'kept').rows[0],id:c.repeat(32),warehouseKey:i===2?'wh2':'wh1',
+  warehouse:i===2?'Kho B':'Kho A',number:'#10'+i,lines:[{name:'Box '+i,quantity:1}],
+  ship:state&&i<2?{id:shipId,state,count:2,fee:20000,expires:Math.floor(Date.now()/1000)+800}:null}));
+ return {rows,page:1,more:false}
+}
+async function enterRecipient(f){
+ await f.click('Ship hàng Keep Stack');
+ await f.click('Chọn tất cả');
+ await f.page.getByLabel('Họ và tên người nhận').fill('Nguyen');
+ await f.page.getByLabel('Số điện thoại').fill('+84 900 000 222');
+ await f.page.getByLabel('Địa chỉ giao hàng').fill('Test street, Ward 1, Hà Nội');
+ await f.click('Xem lại yêu cầu')
+}
+test('buyer groups kept purchases from one warehouse under one fixed fee on mobile',async t=>{
+ const shop=shopForShip(),f=await setup(t,'buyer',{shop,stack:shipHeld()});
+ await f.show('Ship hàng Keep Stack');await f.size();
+ await f.click('Ship hàng Keep Stack');
+ assert.equal(await f.page.getByRole('checkbox').count(),2);
+ await f.page.getByLabel('Kho gửi').selectOption('wh2');
+ assert.equal(await f.page.getByRole('checkbox').count(),1);
+ await f.page.getByRole('checkbox',{name:/Box 2/}).waitFor();
+ await f.click('Về Keep Stack');
+ await enterRecipient(f);
+ assert.equal(f.calls.filter(c=>c.op==='startShip').length,0);
+ await f.click('Quay lại');await f.size();await f.click('Xem lại yêu cầu');await f.click('Thanh toán 20.000₫');
+ await f.show('Checkout opened');
+ assert.deepEqual(f.calls.filter(c=>c.op==='startShip'),[{op:'startShip',proof:{proof:true},confirm:'startShip',
+  ids:['a'.repeat(32),'b'.repeat(32)],name:'Nguyen',phone:'0900000222',address:'Test street, Ward 1, Hà Nội'}]);
+ assert.deepEqual(shop.adds,[{variantId:'123456',quantity:'1'}]);assert.equal(shop.opened,'https://shop.test/checkout')
+});
+test('buyer keeps existing cart and does not start payment with retail or a discount',async t=>{
+ const shop=shopForShip();shop.cart={item_count:1,items:[{price:220000,quantity:1}],total_price:220000};
+ const f=await setup(t,'buyer',{shop,stack:shipHeld()});
+ await enterRecipient(f);
+ for(const i of [0,1]){
+  if(i){shop.cart={...shopForShip().cart,total_discount:1};await f.click('Xem lại yêu cầu')}
+  await f.click('Thanh toán 20.000₫');await f.show('Thanh toán phí ship riêng');await f.click('Quay lại');
+  assert.equal(f.calls.filter(c=>c.op==='startShip').length,0);
+  assert.equal(shop.opened,undefined);assert.deepEqual(shop.adds,[])
+ }
+});
+test('one action for a shipment, fee checkout resumed with exact cart line, no duplicates',async t=>{
+ const shop=shopForShip();shop.cart=feeCart();
+ const f=await setup(t,'buyer',{shop,stack:shipHeld('ready')});
+ await f.click('Thanh toán phí ship');await f.show('Checkout opened');
+ assert.equal(f.calls.find(c=>c.op==='payShip').id,shipId);
+ assert.deepEqual(shop.adds,[]);assert.equal(shop.opened,'https://shop.test/checkout')
+});
+test('blocked tampered fee readback never goes to checkout',async t=>{
+ const shop=shopForShip();shop.after=feeCart();shop.after.items[0].requires_shipping=true;
+ const f=await setup(t,'buyer',{shop,stack:shipHeld('ready')});
+ await f.click('Thanh toán phí ship');await f.show('Thanh toán phí ship riêng');await f.click('Quay lại');
+ assert.equal(shop.opened,undefined);assert.equal(shop.adds.length,1)
+});
+test('payment tickets reject wrong fee and wrong shipment ID',async t=>{
+ const shop=shopForShip();shop.ticket.amount=40000;
+ const f=await setup(t,'buyer',{shop,stack:shipHeld('ready')});
+ for(const i of [0,1]){
+  if(i){shop.ticket.amount=20000;shop.ticket.id='c'.repeat(32)}
+  await f.click('Thanh toán phí ship');await f.page.getByText(/Chưa thể mở thanh toán/).waitFor();
+  assert.equal(shop.opened,undefined);assert.deepEqual(shop.adds,[])
+ }
+});
+test('pending payment only reopens exact Sapo receipt and never enters purchase path',async t=>{
+ const shop=shopForShip(),f=await setup(t,'buyer',{shop,stack:shipHeld('pending')});
+ await f.click('Mở lại đơn phí ship');await f.page.getByText(/Chưa thể mở thanh toán/).waitFor();
+ shop.ticket={id:shipId,state:'pending',amount:20000,receiptPage:'https://wrong.example/checkout/thankyou/receipt-ship-1'};
+ await f.click('Mở lại đơn phí ship');await f.page.getByText(/Chưa mở được đơn phí ship/).waitFor();
+ shop.ticket.receiptPage='https://scmhobbystore.com/checkout/thankyou/receipt-ship-1';
+ await f.click('Mở lại đơn phí ship');await f.show('Checkout opened');
+ assert.equal(shop.opened,shop.ticket.receiptPage);assert.equal(shop.reads,undefined);assert.deepEqual(shop.adds,[])
+});
+test('only the buyer can cancel unpaid request and pickup returns after cancellation',async t=>{
+ const shop=shopForShip(),stack=shipHeld('ready');stack.rows.length=2;
+ const f=await setup(t,'buyer',{shop,stack});
+ await f.show('Hủy yêu cầu gửi');
+ assert.equal(await f.page.getByRole('button',{name:'Yêu cầu nhận hàng'}).count(),0);
+ await f.click('Hủy yêu cầu gửi');await f.click('Xác nhận hủy');
+ await f.page.getByRole('button',{name:'Yêu cầu nhận hàng'}).first().waitFor();
+ assert.equal(f.calls.at(-2).op,'cancelShip');assert.deepEqual(shop.adds,[])
+});
+test('warehouse waits for payment, then explicitly accepts, reveals and confirms tracking',async t=>{
+ const shop=shopForShip(),stack=shipHeld('pending');stack.rows.length=2;
+ const f=await setup(t,'partner',{name:'Kho A',shop,stack});
+ await f.click('Keep Stack');await f.show('2 mục · Phí gửi 20.000₫/kiện');await f.size();
+ assert.equal(await f.page.getByText('Nhận yêu cầu gửi').count(),0);
+ stack.rows.forEach(x=>x.ship.state='paid');
+ await f.click('Cập nhật');await f.click('Nhận yêu cầu gửi');await f.click('Nhận xử lý');
+ await f.show('Xem địa chỉ và gửi hàng');
+ assert.equal(f.calls.filter(c=>c.op==='shipAddress').length,0);
+ await f.click('Xem địa chỉ và gửi hàng');await f.show('Test recipient address <script>x</script>');await f.size();
+ await f.page.getByLabel('Đơn vị vận chuyển').fill('Viettel Post');
+ await f.page.getByLabel('Mã vận đơn').fill('VT-9001');
+ await f.click('Xác nhận đã gửi hàng');await f.click('Đã bàn giao');
+ await f.show('VT-9001');await f.size();
+ assert.equal(await f.page.getByText(/Test recipient/).count(),0);
+ assert.deepEqual(f.calls.find(c=>c.op==='sendShip'),{op:'sendShip',id:shipId,confirm:'sendShip',proof:{proof:true},carrier:'Viettel Post',tracking:'VT-9001'})
+});
+test('owner warehouse deep link opens a verified warehouse once and then returns to dashboard',async t=>{
+ const f=await setup(t,'owner',{warehouse:'scm',stack:shipHeld('paid')});
+ await f.show('Keep Stack · SCM Hobby Store');
+ assert.equal(f.calls.at(-1).id,'scm');
+ await f.click('Quay lại quản lý');await f.show('Tài khoản liên kết');
+ assert.equal(f.calls.filter(c=>c.op==='stack').length,1)
+});
+test('owner link to unknown warehouse never requests stack or reveals details',async t=>{
+ const f=await setup(t,'owner',{warehouse:'90',stack:shipHeld('paid')});
+ await f.show('Tài khoản liên kết');
+ assert.equal(f.calls.filter(c=>c.op==='stack').length,0)
+});
+test('owner may open active partner warehouse by direct link, partner cannot follow link to SCM',async t=>{
+ const f=await setup(t,'owner',{warehouse:'81',partners:[{id:'81',name:'Kho B'}],stack:shipHeld('accepted')});
+ await f.show('Keep Stack · Kho B');assert.equal(f.calls.at(-1).id,'81');
+ const g=await setup(t,'partner',{warehouse:'scm',stack:shipHeld('accepted')});
+ await g.show('Đơn #101');assert.equal(g.calls.filter(c=>c.op==='stack').length,0)
+});
+
+test('fee checkout tolerates omitted checkout SKU only with the matching variant and price',async t=>{
+ const shop=shopForShip();shop.cart=feeCart();delete shop.cart.items[0].sku;
+ const f=await setup(t,'buyer',{shop,stack:shipHeld('ready')});
+ await f.click('Thanh toán phí ship');await f.show('Checkout opened');
+ assert.deepEqual(shop.adds,[])
 });

@@ -104,12 +104,13 @@ class Ledger:
             if self.desk:
                 from scm_desk import DB_SCHEMA
                 import scm_partner,scm_partner_catalog,scm_partner_orders
-                import scm_partner_finance,scm_partner_stack,scm_partner_stock
+                import scm_partner_finance,scm_partner_stack,scm_partner_stock,scm_stack_ship
                 for cmd in DB_SCHEMA:tx.do(cmd)
                 for schema in (scm_auctions.SCHEMA,scm_winpay.SCHEMA,scm_phone.SCHEMA,scm_signup.SCHEMA,scm_contact.SCHEMA,
                                scm_categories.SCHEMA,scm_nonpayment.SCHEMA,scm_partner.SCHEMA,
                                scm_partner_catalog.SCHEMA,scm_partner_orders.SCHEMA,
-                               scm_partner_finance.SCHEMA,scm_partner_stack.SCHEMA,scm_partner_stock.SCHEMA):
+                               scm_partner_finance.SCHEMA,scm_partner_stack.SCHEMA,scm_partner_stock.SCHEMA,
+                               scm_stack_ship.SCHEMA):
                     for cmd in schema.split(';'):
                         if cmd.strip():tx.do(cmd)
     @contextmanager
@@ -403,6 +404,7 @@ class Ledger:
             ref=bank_id(order,rows)
             if not ref or tx.one('SELECT code FROM scma_bank WHERE reference_hash=?',ref):return review()
             if getattr(self,'bid_mode',False) and tx.one('SELECT 1 FROM scma_winpay WHERE ref=? OR oid=? OR receipt=?',ref,oid,result):return review()
+            if getattr(self,'desk',False) and tx.one('SELECT 1 FROM scma_shipment WHERE ref=? OR oid=? OR receipt=?',ref,oid,result):return review()
             if getattr(self,'desk',False) and tx.one('SELECT 1 FROM scma_qr_test WHERE reference_hash=? OR oid=? OR receipt=?',ref,oid,result):return review()
             l=tx.one("SELECT * FROM scma_lot WHERE id=?",q['lot'])
             cid=q['cid']
@@ -702,6 +704,8 @@ class Engine:
             Thread(target=self.copies,daemon=True).start()
             if self.db.bid_mode:
                 from scm_partner import dispatch_worker
+                from scm_stack_ship import worker as ship_worker
+                Thread(target=ship_worker,args=(self,),daemon=True).start()
                 from scm_housekeeping import worker as clean_media
                 Thread(target=clean_media,args=(self,),daemon=True).start()
                 Thread(target=scm_winpay.worker,args=(self,),daemon=True).start()

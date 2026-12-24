@@ -422,7 +422,9 @@ export async function mount(host,ticket){
  const receiptHelp=i=>i.receiptCheck==='ready'?'Khách có thể chọn “Mở lại đơn thanh toán” trong Giỏ thắng đấu giá.':
   i.receiptCheck==='unavailable'?'Sapo chưa cung cấp đủ thông tin để mở lại đơn từ giỏ. Hãy kiểm tra đơn trong Sapo.':
   'Cần kiểm tra lại trạng thái đơn trong Sapo.';
- const method=i=>i.fulfillment==='stack'?(i.collectedAt?'Đã giao tại cửa hàng':'Keep Stack'):i.fulfillment==='ship'?'Giao hàng':'Chưa chọn';
+ const parcel=i=>({ready:'Chờ trả phí gửi',pending:'Chờ xác nhận phí gửi',paid:'Đã thu phí gửi',accepted:'Kho đang đóng gói',review:'Cần đối soát phí gửi',sent:'Đã gửi hàng'}[i.stackShipment?.state]||'Yêu cầu gửi hàng');
+ const shipLink=(i,label)=>'<a class="link" href="/dau-gia?doi-tac=1&amp;ship='+encodeURIComponent(i?.stackShipment?.seller||'scm')+'">'+esc(label)+'</a>';
+ const method=i=>i.stackShipment?parcel(i):i.fulfillment==='stack'?(i.collectedAt?'Đã giao tại cửa hàng':'Keep Stack'):i.fulfillment==='ship'?'Giao hàng':'Chưa chọn';
  const payState=i=>i.checkoutStatus==='review'||i.waitReconciliation?'review':i.paid?'paid':i.status==='expired'?'expired':'unpaid';
  function overdue(i){
   if(i.status!=='expired')return '';
@@ -444,6 +446,7 @@ export async function mount(host,ticket){
     i.winnerCart?'Đã đưa vào giỏ người thắng. Khách vào Giỏ thắng đấu giá, bấm Thanh toán, chọn giao hàng hoặc Keep Stack miễn phí rồi thanh toán qua QR Sapo.':
     'Chờ cập nhật trạng thái giỏ hàng.'):
 
+   i.stackShipment?(i.stackShipment.state==='sent'?('Đã gửi qua '+i.stackShipment.carrier+' · Mã vận đơn '+i.stackShipment.tracking):'Khách đã yêu cầu giao tận nơi. Chỉ gửi sau khi hệ thống xác nhận phí 20.000₫ cho cả kiện.'):
    i.collectedAt?'Đã giao cho khách lúc '+date(i.collectedAt)+'.':
    kept(i)?'Khách đã thanh toán. Giữ hàng tại cửa hàng đến khi khách nhận.':'Khách đã thanh toán. Xử lý giao hàng theo đơn Sapo.';
   return `<section id="sale-outcome" class="panel pad stack"><div class="bar between"><h2>Người thắng</h2>${paymentBadge(state)}</div>
@@ -451,7 +454,7 @@ export async function mount(host,ticket){
    <div class="stats">${stat('Giá thắng',cash(i.price))}${stat('Hạn thanh toán · giờ VN',date(i.deadline))}${stat('Đơn Sapo',order(i))}${stat('Cách nhận hàng',method(i))}</div>
    <p class="note">${esc(payment)}</p>
    ${overdue(i)}
-   ${state==='paid'&&kept(i)&&!i.collectedAt&&i.orderId?'<div>'+btn('collected',opLabel.collected,'',i.id,'check')+'</div>':''}
+   ${i.stackShipment?shipLink(i,'Quản lý giao hàng Keep Stack'):state==='paid'&&kept(i)&&!i.collectedAt&&i.orderId?'<div>'+btn('collected',opLabel.collected,'',i.id,'check')+'</div>':''}
   </section>`
  }
  function paySummary(i){
@@ -568,10 +571,10 @@ export async function mount(host,ticket){
   const waiting=keptItems.filter(i=>!i.collectedAt);
   const handed=keptItems.filter(i=>i.collectedAt).sort((a,b)=>b.collectedAt-a.collectedAt);
   const rows=(items,done)=>grid(['Sản phẩm','Khách hàng','Đơn Sapo','Giá thắng',done?'Đã giao lúc':'Xử lý'],
-   items.map(i=>[lotLink(i),who(i.leader),esc(order(i)),cash(i.price),done?date(i.collectedAt):i.checkoutStatus==='review'?badge('review'):btn('detail','Xem để giao','link',i.id)]));
-  $('#pane').innerHTML=`<div class="stack"><section class="panel"><div class="pad"><h2>Đang giữ tại cửa hàng · ${waiting.length}</h2><p class="muted">Chỉ gồm các món đã thanh toán. Mở chi tiết để kiểm tra người nhận và xác nhận sau khi giao hàng.</p></div>
+   items.map(i=>[lotLink(i),who(i.leader),esc(order(i)),cash(i.price),i.stackShipment?shipLink(i,parcel(i)):done?date(i.collectedAt):i.checkoutStatus==='review'?badge('review'):btn('detail','Xem để giao','link',i.id)]));
+  $('#pane').innerHTML=`<div class="stack"><section class="panel"><div class="pad"><h2>Đang giữ tại cửa hàng · ${waiting.length}</h2><p class="muted">Gom hàng cùng kho, phí gửi 20.000₫ mỗi kiện. Nhận tại kho miễn phí.</p>${shipLink(null,'Quản lý giao hàng Keep Stack SCM →')}</div>
    ${waiting.length?rows(waiting,false):'<p class="pad muted">Không có món nào đang chờ khách nhận.</p>'}</section>
-   ${handed.length?'<details class="panel"><summary>Đã giao tại cửa hàng · '+handed.length+'</summary>'+rows(handed,true)+'</details>':''}</div>`
+   ${handed.length?'<details class="panel"><summary>Đã bàn giao hoặc gửi đi · '+handed.length+'</summary>'+rows(handed,true)+'</details>':''}</div>`
  }
  function paymentList(){
   const wins=data.items.filter(i=>i.sale?['won','paid','expired'].includes(i.status):i.status==='won');

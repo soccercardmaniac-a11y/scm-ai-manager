@@ -197,6 +197,7 @@ def _single(api,c,oid,address=False,*,verify_payment=True,buyer_id=False):
         if exc.response.status_code not in (400,422):raise
         obj=None
     if (obj is None or not REQUIRED.issubset(obj) or (verify_payment and _needs_time(obj))
+            or (buyer_id and not obj.get('customer') and not obj.get('customer_id'))
             or (address and 'shipping_address' not in obj)):
         obj=api.read(c,path)['order']
     require(type(obj) is dict and canonical_id(obj.get('id'))==oid,'orders_unavailable',503)

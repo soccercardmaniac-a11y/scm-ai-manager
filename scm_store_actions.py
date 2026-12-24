@@ -64,8 +64,9 @@ OLD_PHONE="""{% if customer %}<li class="scm-phone-row"><a href="/dau-gia?xac-mi
 OLD_CONTACT=OLD_PHONE.replace('Xác thực số điện thoại đấu giá','Email và số điện thoại đấu giá')
 
 
-STACK="""{% if customer %}<li class="scm-phone-row"><a href="/dau-gia?doi-tac=1&amp;kho=1">Keep Stack &amp; Đánh giá</a></li>{% endif %}
+PREVIOUS_STACK="""{% if customer %}<li class="scm-phone-row"><a href="/dau-gia?doi-tac=1&amp;kho=1">Keep Stack &amp; Đánh giá</a></li>{% endif %}
                     """
+STACK=PREVIOUS_STACK.replace('Keep Stack &amp; Đánh giá','Ship hàng Keep Stack &amp; Đánh giá')
 PHONE=OLD_CONTACT+STACK
 
 # Only the account that passes SCM's signed manager check gets a menu item.
@@ -133,7 +134,8 @@ def cart_block():
             +'<style>'+css+'</style><script>'+js+'</script></section>{% endif %}\n')
 
 
-OLD_CART_BLOCKS=((29206,'019f2c9d2920f9774b296c793bc829d4912b447fabc806bbb7861a3d36fdf1c2'),
+OLD_CART_BLOCKS=((35383,'2820acf416310ae3bca3d2f12251e276cdff4ce37e29cdea0d15f3d669355040'),
+                 (29206,'019f2c9d2920f9774b296c793bc829d4912b447fabc806bbb7861a3d36fdf1c2'),
                  (26590,'256e8f7535ac35ec3ae953972ec3fbc9b7c5797735aab677cc47e96cdb0fa3d0'),
                  (17310,'3348d6c259acd9cc205c59db1fd649be3dc5eaef13fc8cb60df9569102579be6'),
                  (17011,'81f5686dcf3cfde82e66a98ecff98e8851a8aabc895a2c0311c48021a13d8b7e'),
@@ -155,6 +157,7 @@ def original(key,text):
         current=text.replace('\r\n','\n').rstrip('\r\n')
         if current.endswith(PARTNER_CONTROL):
             current=current[:-len(PARTNER_CONTROL)]
+            current=current.replace(OLD_CONTACT+PREVIOUS_STACK+WINS,PHONE+WINS,1)
             require(current.endswith(ACCOUNT_STYLE+WINS_STYLE) and current.count(PHONE+WINS+LOGOUT+'</ul>')==1,'conflict')
         for row,style in ((PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(OLD_CONTACT+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(OLD_PHONE+WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(WINS+LOGOUT,ACCOUNT_STYLE+WINS_STYLE),(TOPUP+LOGOUT,ACCOUNT_STYLE+TOPUP_STYLE),(LOGOUT,ACCOUNT_STYLE)):
             if current.endswith(style) and current.count(row+'</ul>')==1:

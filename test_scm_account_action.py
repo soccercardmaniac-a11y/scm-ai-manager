@@ -59,6 +59,14 @@ class AccountAction(TestCase):
         self.assertEqual(shop.sale_updated(shop.ACCOUNT,updated),updated)
         self.assertRaises(shop.Stop,shop.sale_updated,shop.ACCOUNT,updated.replace("op:'role'","op:'view'"))
 
+    def test_ship_stack_link_replaces_only_the_pinned_previous_row(self):
+        current=shop.sale_updated(shop.ACCOUNT,BASE)
+        previous=current.replace(shop.STACK,shop.PREVIOUS_STACK)
+        self.assertEqual(shop.sale_updated(shop.ACCOUNT,previous),current)
+        self.assertEqual(current.count('Ship hàng Keep Stack'),1)
+        self.assertEqual(current.count('doi-tac=1&amp;kho=1'),1)
+        self.assertRaises(shop.Stop,shop.sale_updated,shop.ACCOUNT,previous.replace('Đánh giá','Unknown'))
+
     def publish(self,deadline=1200,*,edit=False,save=True):
         def api(c,method,path):
             if edit:self.files[shop.ACCOUNT]+='<!-- concurrent change -->'

@@ -135,6 +135,7 @@ def record(db,code,oid,order,rows,*,checks=None):
         t=db.now()
         if not canonical_id(oid) or not order or canonical_id(order.get('id'))!=oid:return review()
         if row['oid'] and row['oid']!=oid:return review()
+        if tx.one("SELECT 1 FROM scma_shipment WHERE oid=?",oid):return review()
         if tx.one("SELECT 1 FROM scma_intent WHERE oid=?",oid) or tx.one("SELECT 1 FROM scma_qr_test WHERE oid=? AND code<>?",oid,code):return review()
         q=dict(row,created=row['started'],amount=HOLD,variant=VARIANT,sku=SKU,kind='deposit')
         outcome=verdict(q,order,rows,GATEWAY,t,trial_recheck=True)
@@ -143,6 +144,7 @@ def record(db,code,oid,order,rows,*,checks=None):
             return
         fingerprint=bank_id(order,rows)
         if not canonical_id(outcome) or not fingerprint:return review()
+        if tx.one("SELECT 1 FROM scma_shipment WHERE ref=? OR receipt=?",fingerprint,outcome):return review()
         if tx.one("SELECT 1 FROM scma_bank WHERE reference_hash=?",fingerprint) or tx.one("SELECT 1 FROM scma_intent WHERE receipt=?",outcome):return review()
         tx.do("UPDATE scma_qr_test SET oid=?,receipt=?,reference_hash=?,status='verified' WHERE code=?",oid,outcome,fingerprint,code)
 

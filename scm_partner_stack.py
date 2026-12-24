@@ -1,6 +1,7 @@
 """Keep Stack custody and anonymous partner ratings. Sapo orders are read-only."""
 import json
 import secrets
+import httpx
 
 from scm_evidence import canonical_id
 from scm_identity import require, Stop
@@ -121,6 +122,11 @@ def _mirror(tx,viewer,warehouse):
                AND COALESCE(a.cid,'scm')=scma_partner_stack.seller)"""+scope,warehouse or viewer)
 
 
+def reserved(tx,row):
+    return tx.one('''SELECT shipment FROM scma_ship_line WHERE seller=? AND oid=?
+                    AND origin=? AND active=1''',row['seller'],row['oid'],row['origin'])
+
+
 def _list(tx,cid,owner,data):
     from scm_partner import require_partner
     mine=data['op']=='myStack'
@@ -142,15 +148,25 @@ def _list(tx,cid,owner,data):
             where+=' AND k.customer=?'
             args.append(customer)
     _mirror(tx,cid,warehouse)
-    rows=tx.rows("""SELECT k.*,p.name FROM scma_partner_stack k LEFT JOIN scma_partner p ON p.cid=k.seller
+    rows=tx.rows("""SELECT k.*,p.name,s.id AS shipment,s.state AS stage,s.n,s.expires,s.carrier,s.tracking
+                    FROM scma_partner_stack k LEFT JOIN scma_partner p ON p.cid=k.seller
+                    LEFT JOIN scma_ship_line l ON l.seller=k.seller AND l.oid=k.oid AND l.origin=k.origin AND l.active=1
+                    LEFT JOIN scma_shipment s ON s.id=l.shipment AND s.customer=k.customer AND s.seller=k.seller
                     WHERE k.valid=1 AND """+where+"""
-                    ORDER BY CASE k.state WHEN 'requested' THEN 0 WHEN 'kept' THEN 1 ELSE 2 END,
-                             k.created DESC,k.oid DESC,k.seller,k.origin LIMIT ? OFFSET ?""",
+                    ORDER BY CASE WHEN s.state IN ('paid','accepted') THEN 0 WHEN k.state='requested' THEN 1
+                             WHEN s.state IN ('pending','ready','preparing','review') THEN 2
+                             WHEN k.state='kept' THEN 3 ELSE 4 END,
+                             COALESCE(s.started,k.created) DESC,s.id,k.created DESC,k.oid DESC,k.seller,k.origin LIMIT ? OFFSET ?""",
                  *args,PAGE+1,(page-1)*PAGE)
+    from scm_stack_ship import FEE
     result=[]
+    warehouses={'scm':'scm'}
     for r in rows[:PAGE]:
         row=dict(id=r['token'],number=r['number'],created=r['created'],state=r['state'],
                  lines=json.loads(r['lines']),warehouse=r['name'] or 'SCM Hobby Store')
+        row['warehouseKey']=warehouses.setdefault(r['seller'],'w'+str(len(warehouses)))
+        row['ship']=dict(id=r['shipment'],state=r['stage'],count=r['n'],expires=r['expires'],
+                         fee=FEE,carrier=r['carrier'],tracking=r['tracking']) if r['shipment'] else None
         if mine:
             row.update(stars=r['stars'],canRate=r['origin']=='partner' and r['seller']!=cid and not r['stars'])
         else:row.update(customer=r['customer'])
@@ -191,13 +207,58 @@ def _retail(tx,order,now):
     return orders._project(order,items,now)
 
 
-def _sync(engine,cid,oid):
+def discover_mine(engine,cid):
+    """Best-effort import of a signed buyer's recent paid, unfulfilled SCM orders.
+
+    Neither the filter nor a customer-supplied order number grants access.
+    Only full Sapo reads can create missing rows. Never overwrite existing
+    inventory, shipment reservations or handovers with a search result.
+    """
+    from scm_identity import throttle
+    api=engine.provider
+    if not hasattr(api,'client'):return
+    try:
+        throttle('my-stack-sync:'+cid,1)
+        with api.client() as c:
+            fields='id,customer_id,financial_status,cancelled_on,closed_on,shipping_lines,line_items'
+            query=dict(customer_id=cid,limit=100,page=1)
+            try:
+                recent=api.read(c,'orders.json',fields=fields,**query)['orders']
+            except httpx.HTTPStatusError as exc:
+                if exc.response.status_code not in (400,422):raise
+                recent=None
+            if recent is None or any('customer_id' not in r or 'shipping_lines' not in r or
+                    'line_items' not in r for r in recent):
+                recent=api.read(c,'orders.json',**query)['orders']
+            require(type(recent) is list and len(recent)<=100,'orders_unavailable')
+            possible=[]
+            for r in recent:
+                if (buyer(r)!=cid or not canonical_id(r.get('id')) or r.get('financial_status')!='paid'
+                        or r.get('cancelled_on') or r.get('closed_on') or orders._delivery(r)!='stack'):
+                    continue
+                if not any(l.get('requires_shipping') is True and not
+                        str(l.get('sku') or '').upper().startswith(('SCM-WIN-','SCM-SI-','SCM-SP-','SCMA-WIN-'))
+                        for l in r.get('line_items') or []):continue
+                possible.append(canonical_id(r['id']))
+        with engine.db.tx() as tx:
+            missing=[oid for oid in dict.fromkeys(possible) if not tx.one(
+                "SELECT 1 FROM scma_partner_stack WHERE seller='scm' AND origin='retail' AND oid=?",oid)]
+        for oid in missing[:6]:
+            try:_sync(engine,cid,oid,discover=True)
+            except Stop:continue
+    except (Stop,httpx.HTTPError,KeyError,ValueError,TypeError,AttributeError):
+        # Existing custody remains available during provider rate limits.
+        return
+
+
+def _sync(engine,cid,oid,*,discover=False):
     order=_read(engine.provider,oid)
     who=buyer(order)
     with engine.db.tx() as tx:
         now=engine.db.now()
         row,signature,active=_retail(tx,order,now) or ({},None,False)
         old=tx.one("SELECT * FROM scma_partner_stack WHERE seller='scm' AND origin='retail' AND oid=?",oid)
+        if discover:require(not old and who==cid,'changed')
         valid=bool(who and row.get('payment')=='paid' and row.get('delivery')=='stack' and
                    (active or (old and old['state']=='collected')))
         if old:
@@ -221,7 +282,9 @@ def _authorize(tx,cid,owner,token,op):
     if op=='rateSeller':
         require(row['origin']=='partner' and row['seller']!=cid,'forbidden',403)
         require(row['stars'] is None,'changed')
-    else:require(row['state']==('kept' if op=='requestPickup' else 'requested'),'changed')
+    else:
+        require(row['state']==('kept' if op=='requestPickup' else 'requested'),'changed')
+        require(not reserved(tx,row),'ship_busy')
     return row
 
 

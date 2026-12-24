@@ -201,11 +201,18 @@ def handle(secret,engine,info,data):
     throttle('supplies:'+cid,100)
     db=engine.db
     op=data['op']
+    import scm_stack_ship
+    if op in scm_stack_ship.OPS:
+        require(scm_desk.ready(engine) and engine.provider is not None,'offline')
+        throttle('partner-update:'+cid,30)
+        return scm_stack_ship.handle(engine,cid,owner,data)
     if op in ('finance','setCommission','recordPayout','reconcile','stack','myStack','syncStack',
               'requestPickup','cancelPickup','releaseStack','rateSeller'):
         if op not in ('finance','stack','myStack'):
             require(scm_desk.ready(engine) and engine.provider is not None,'offline')
             throttle('partner-update:'+cid,30)
+        if op=='myStack' and data.get('page',1)==1 and scm_desk.ready(engine) and engine.provider:
+            stack.discover_mine(engine,cid)
         handler=finance if op in ('finance','setCommission','recordPayout','reconcile') else stack
         return handler.handle(engine,cid,owner,data)
     with db.tx() as tx:

@@ -126,3 +126,22 @@ details[open] summary{margin-bottom:14px}
 form.spread,form[data-review]{align-items:end}
 @media(max-width:600px){.three.totals{grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}.totals .panel{padding:11px}.totals small{line-height:1.25}}
 .overview{margin-bottom:16px}
+/* Keep Stack shipments */
+.ship-offer{background:linear-gradient(110deg,#eff8ff,#f6faff);border-color:#bdd6f2}
+.ship-offer .symbol{background:var(--blue);color:white}
+.ship-offer p{font-size:14px;color:#334f6f}
+.ship-offer .primary,.ship-summary .primary{min-height:46px}
+.ship-offer .primary{padding-inline:21px}
+.ship-selection .choice{padding-block:14px}
+.ship-selection .choice span{flex:1 1 auto}
+.ship-selection .choice small{font-size:13px;line-height:1.55}
+.ship-summary{background:var(--soft);padding:16px;border-radius:12px}
+.ship-summary strong{font-size:20px}
+.ship-lines{display:grid;gap:7px;max-height:28vh;overflow:auto}
+.ship-tracking{font-size:15px;user-select:all}
+.ship-address{white-space:pre-line}
+@media(max-width:600px){
+ .ship-offer .symbol{display:none}
+ .ship-offer .primary,.ship-summary .primary{width:100%}
+ .ship-summary{padding:12px}
+}
