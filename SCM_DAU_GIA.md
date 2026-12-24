@@ -27,7 +27,9 @@ Trong Render, mở dịch vụ SCM AI Manager → Environment. Cấu hình một
 - Resend — xác minh tên miền scmhobbystore.com rồi đặt `SCM_OUTBID_RESEND_KEY` bằng khóa chỉ có quyền gửi của tên miền này. Địa chỉ gửi là dau-gia@scmhobbystore.com.
 - Gmail — đặt `SCM_OUTBID_GMAIL_USER` bằng địa chỉ Gmail của cửa hàng và `SCM_OUTBID_GMAIL_APP_PASSWORD` bằng mật khẩu ứng dụng riêng cho SCM.
 
-Nếu thiếu cấu hình hoặc có cả hai loại khóa, hệ thống ngừng tạo thông báo. Chỉ sự kiện mới sau khi bật mới được xếp hàng. Trạng thái `outbid_mail=ready` cho biết tiến trình đã sẵn sàng, chưa xác nhận thư tới hộp thư khách. Có thể tắt gửi bằng cách gỡ khóa và triển khai lại.
+Sau khi kết nối Resend, máy chủ kiểm tra từng khóa mới bằng một thư mẫu không chứa thông tin khách, gửi tới địa chỉ mô phỏng `delivered@resend.dev`. Thư này tính vào hạn mức. Trạng thái `outbid_sender=accepted` cho biết Resend đã chấp nhận yêu cầu. Máy chủ mới bắt đầu gửi thư cho khách sau bước này. Trạng thái này không chứng minh thư đã vào hộp thư đến.
+
+SCM dùng email chính của đúng tài khoản Sapo. Nếu Sapo cung cấp cờ xác minh, chỉ dùng địa chỉ có cờ xác minh thành công. Địa chỉ tự khai bổ sung trên trang đấu giá không được dùng để gửi email. Khi thiếu cấu hình hoặc có cả hai loại khóa, hệ thống ngừng tạo thông báo. Có thể tắt gửi bằng cách gỡ khóa và triển khai lại.
 
 Khách đăng nhập tại `/dau-gia?thong-bao=1` để bật hoặc tắt email cho tài khoản của mình. Mặc định bật khi có dịch vụ gửi. Hệ thống bỏ qua email đang chờ nếu khách đã tắt, giành lại vị trí dẫn đầu, phiên đã đóng hoặc sự kiện quá 5 phút. Mỗi sự kiện thử tối đa 4 lần khi lỗi tạm thời. Nhật ký hàng chờ được dọn sau 7 ngày, không lưu địa chỉ hoặc nội dung thư trong hàng chờ.
 
@@ -47,6 +49,10 @@ Trong [Environment của máy chủ SCM](https://dashboard.render.com/web/srv-dc
 Lưu và triển khai. Kiểm tra trạng thái tại [Xác thực SĐT](https://scmhobbystore.com/dau-gia?quan-tri=1&muc=xac-minh). Mỗi yêu cầu gửi được tính vào hạn mức của SCM, kể cả khi chưa thấy phản hồi. Mỗi số và mỗi tài khoản có thời gian chờ 60 giây và tối đa 6 lần yêu cầu trong 24 giờ. Tin nhắn do eOTP tính phí theo chính sách của dự án.
 
 Khi đã kích hoạt, [biểu mẫu đăng ký](https://scmhobbystore.com/account/register) yêu cầu mã OTP trước khi gửi thông tin tài khoản cho Sapo. Mật khẩu chỉ gửi đến Sapo. Nếu đổi email hoặc số điện thoại, khách phải xác minh lại. Khách có 15 phút để đăng ký sau khi xác minh. Khi khách đăng nhập vào mục đấu giá, SCM đối chiếu email, số điện thoại và thời gian tạo tài khoản với Sapo. Nếu quá 30 ngày mới vào mục đấu giá, hồ sơ thiếu dữ liệu hoặc tài khoản được tạo qua kênh khác, khách cần xác minh lại trước khi trả giá.
+
+Trước khi bật SMS, chỉ lưu cặp khóa trên Render và kiểm tra `sms_sandbox=sandbox_verified`. Đây là thử gửi và kiểm tra mã miễn phí trên môi trường thử của eOTP. Khi có số dư và hạn mức, bật gửi và đặt `SCM_BID_PHONE_VERIFY=1` để kiểm tra người đặt giá. Giữ người thắng được thanh toán các phiên đã chốt.
+
+Trước lần kích hoạt đầu, máy chủ sao lưu biểu mẫu gốc trên ổ lưu trữ riêng. Muốn khôi phục, đặt `SCM_EOTP_ENABLED=0` và `SCM_BID_PHONE_VERIFY=0` rồi triển khai lại. Chỉ khôi phục nếu cả bản sao lưu, giao diện đang dùng và biểu mẫu có OTP đều khớp. Hệ thống dừng nếu cửa hàng đã sửa biểu mẫu sau khi bật OTP.
 
 Quy tắc chặn đăng ký áp dụng cho biểu mẫu của giao diện Sapo này. SCM không thay đổi cơ chế tạo tài khoản nội bộ của Sapo. Khi bật yêu cầu xác minh đấu giá, máy chủ sẽ kiểm tra số đã xác thực khi nhận giá, kể cả với tài khoản tạo từ nơi khác.
 

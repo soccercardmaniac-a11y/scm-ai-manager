@@ -45,6 +45,31 @@ class Delivery(TestCase):
         self.post.assert_not_called()
         self.read.assert_not_called()
 
+    def test_sender_check_uses_simulator_no_customer_information_and_is_cached(self):
+        cfg=mail._config()
+        self.assertEqual(mail._check_sender(self.db,cfg),'accepted')
+        self.assertEqual(mail._check_sender(self.db,cfg),'accepted')
+        self.post.assert_called_once()
+        payload=self.post.call_args.kwargs['json']
+        self.assertEqual(payload['to'],['delivered@resend.dev'])
+        self.assertEqual(payload['from'],'SCM Hobby Store <dau-gia@scmhobbystore.com>')
+        self.assertNotIn('former@',str(payload))
+        self.read.assert_not_called()
+        with self.db.tx() as tx:
+            self.assertNotIn(cfg[2],str(tx.one('SELECT * FROM scma_sender_check')))
+        self.assertEqual(mail._check_sender(self.db,(*cfg[:2],cfg[2]+'1')),'accepted')
+        self.assertEqual(self.post.call_count,2)
+
+    def test_sender_rejected_cannot_be_cached_or_send_customer_messages(self):
+        self.post.return_value=httpx.Response(403,json={'message':'not verified'})
+        self.assertEqual(mail._check_sender(self.db,mail._config()),'failed')
+        with self.db.tx() as tx:
+            self.assertFalse(tx.one('SELECT * FROM scma_sender_check'))
+        with patch.object(mail,'_sender_pending',True):
+            self.assertFalse(mail.available())
+            self.assertNotEqual(self.run_once(),'sent')
+        self.post.assert_called_once()
+
     def test_uses_previous_leader_and_current_public_bid_only(self):
         self.submit(C,offer(161000,2))
         self.assertEqual(self.run_once(),'sent')
@@ -127,12 +152,15 @@ class Delivery(TestCase):
         with self.db.tx() as tx:
             tx.do('INSERT INTO scma_bid_email VALUES (?,?,?)',A,'saved@example.org',self.t)
         for customer in [dict(id=B,email='wrong@example.org'),dict(id=A,email='inject@host.test\r\nBcc:guest@example.org'),
-                         dict(id=A),dict(id=A,email='unconfirmed@example.org',verified_email=False)]:
+                         dict(id=A),*(dict(id=A,email='unconfirmed@example.org',verified_email=flag)
+                                      for flag in (False,'False','0',0,None,'n/a'))]:
             self.read.return_value=dict(customer=customer)
             self.assertIsNone(mail._recipient(self.engine,A))
         self.read.return_value=dict(customer=dict(id=A,email=''))
-        self.assertEqual(self.run_once(),'sent')
-        self.assertEqual(self.post.call_args.kwargs['json']['to'],['saved@example.org'])
+        self.assertEqual(self.run_once(),'skipped')
+        self.post.assert_not_called()
+        self.read.return_value=dict(customer=dict(id=A,email='sapo@example.org',verified_email=True))
+        self.assertEqual(mail._recipient(self.engine,A),'sapo@example.org')
 
     def test_cache_miss_or_customer_api_outage_never_sends_to_a_different_address(self):
         self.read.side_effect=TimeoutError('no customer')

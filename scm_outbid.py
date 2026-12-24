@@ -33,15 +33,19 @@ CREATE TABLE IF NOT EXISTS scma_outbid(
 CREATE INDEX IF NOT EXISTS scma_outbid_ready ON scma_outbid(state,next_at);
 CREATE INDEX IF NOT EXISTS scma_outbid_member ON scma_outbid(cid,lot,state);
 CREATE INDEX IF NOT EXISTS scma_outbid_age ON scma_outbid(at);
+CREATE TABLE IF NOT EXISTS scma_sender_check(
+    channel TEXT PRIMARY KEY, config_tag TEXT NOT NULL, accepted INTEGER NOT NULL
+);
 """
 TTL = 300
 LEASE = 45
 MAX_ATTEMPTS = 4
 wake = threading.Event()
+_sender_pending = False
 
 
 def available():
-    return bool(_config())
+    return not _sender_pending and bool(_config())
 
 
 def preference(tx,cid):
@@ -137,15 +141,12 @@ def _recipient(engine,cid):
             obj=api.read(c,path)['customer']
         if type(obj) is not dict or canonical_id(obj.get('id'))!=cid:
             return None
-        if obj.get('email'):
-            if obj.get('verified_email') in (False,'false',0):return None
-            return scm_contact.normalized(obj['email'])
-        if 'email' not in obj:
+        # Sapo versions differ on whether they expose the verification flag.
+        # Never substitute a free-form contact from the auction form. SMS
+        # verification cannot establish ownership of that email address.
+        if 'verified_email' in obj and str(obj['verified_email']).strip().lower() not in ('true','1'):
             return None
-    # Social login can have an explicitly empty email. Only the authenticated,
-    # immutable contact saved for this same SCM member is eligible.
-    with engine.db.tx() as tx:
-        return scm_contact._stored(tx,cid)
+        return scm_contact.normalized(obj.get('email'))
 
 
 def _render(row):
@@ -202,6 +203,27 @@ def _resend(sender,key,to,mail,event):
         return 'failed'
     except (httpx.HTTPError,ValueError,AttributeError):
         return 'retry'
+
+
+def _check_sender(db,config):
+    """Test each new Resend configuration once, using only the official simulator."""
+    mode,sender,key=config
+    if mode!='resend':
+        return 'n/a'
+    tag=hashlib.sha256((sender+'\x00'+key).encode()).hexdigest()
+    with db.tx() as tx:
+        if tx.one("SELECT 1 AS ok FROM scma_sender_check WHERE channel='resend' AND config_tag=?",tag):
+            return 'accepted'
+    event='scm-sender-check-'+hashlib.sha256(('probe-'+tag).encode()).hexdigest()
+    mail={'subject':'SCM Hobby Store · Kiểm tra địa chỉ gửi',
+          'text':'SCM Hobby Store · Kết nối thông báo đấu giá qua Resend. Đây là thư thử nghiệm.'}
+    result=_resend(sender,key,'delivered@resend.dev',mail,event)
+    if result!='sent':
+        return result
+    with db.tx() as tx:
+        tx.do("""INSERT OR REPLACE INTO scma_sender_check(channel,config_tag,accepted)
+                 VALUES('resend',?,?)""",tag,db.now())
+    return 'accepted'
 
 
 def _gmail(sender,password,to,mail,event):
@@ -286,10 +308,27 @@ def process(engine):
 
 def worker(engine):
     """Single background sender on the persistent auction disk. No bidder data in logs."""
+    global _sender_pending
     import scm_desk
-    if not available():
+    config=_config()
+    if not config:
         engine.info['outbid_mail']='not_configured'
         return
+    if config[0]=='resend':
+        _sender_pending=True
+        engine.info['outbid_mail']='checking_sender'
+        while engine.db:
+            try:
+                result=_check_sender(engine.db,config)
+            except Exception:
+                result='retry'
+            engine.info['outbid_sender']=result
+            if result=='accepted':
+                _sender_pending=False
+                break
+            engine.info['outbid_mail']='sender_pending'
+            time.sleep(60 if result=='retry' else 600)
+        if not engine.db:return
     engine.info['outbid_mail']='ready'
     cleanup=0
     while engine.db:
