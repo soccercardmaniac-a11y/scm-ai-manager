@@ -127,3 +127,28 @@ class StorefrontTest(TestCase):
             self.assertEqual(self.deploy()['reason'],'theme_conflict')
             self.assertEqual(self.writes,[])
             self.live,_=app.templates()
+
+    def test_notice_only_updates_exact_previous_header(self):
+        header=self.new[app.HEAD]
+        previous=header[header.index('{% assign sc_pre'):]
+        self.assertEqual(app.digest(previous),app.NOTICE_FROM[app.HEAD])
+        self.assertEqual(header.count('Săn thẻ đấu giá từ 1.000đ'),1)
+        self.assertIn('Free Keep Stack',header)
+        self.assertIn('Ship gộp 20K',header)
+        self.assertLess(header.index('sc-deals67'),header.index('<header'))
+        self.cfg.pop('retire')
+        self.cfg.update(scope='notice67',previous=app.NOTICE_FROM)
+        self.live[app.HEAD]=previous
+        before=self.live.copy()
+        with patch.object(app,'PID',None):
+            self.assertEqual(self.deploy()['updated'],1)
+            self.assertEqual(self.live,{**before,app.HEAD:header})
+            self.assertEqual(self.deploy()['updated'],0)
+            self.assertEqual(len(self.writes),1)
+            self.live[app.HEAD]=previous+'manual edit'
+            self.assertEqual(self.deploy()['reason'],'theme_conflict')
+            self.assertEqual(len(self.writes),1)
+            self.live[app.HEAD]=previous
+            self.fail=app.HEAD
+            self.assertEqual(self.deploy()['rollback'],[app.HEAD])
+            self.assertEqual(self.live,before)

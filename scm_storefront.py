@@ -28,6 +28,8 @@ CARD_SHOW_FROM = {
     CAT: 'c7f6e1d9de7ce1e9288a86e64e54379d216bdc1acd578e7f88ee4eda8bf49cc2',
     INDEX: '05e21d14a6c9532c785c0e04a79ceca2cf4fc9843f420cb94afa48046bbeec78',
 }
+# Header-only announcement. Accept only the exact prior shared header.
+NOTICE_FROM = {HEAD: '1031f89b8dcc169b774c0dcaee57f75c0fda53a76272030ef0db54146ef6203d'}
 RETAIL = "{% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}"
 
 PRE = """{% assign sc_pre = false %}{% for sc_p in collections['pre-order'].products limit:50 %}{% unless sc_p.id == 100249666 %}{% assign sc_pre = true %}{% endunless %}{% endfor %}"""
@@ -81,6 +83,7 @@ def templates():
     header += '\n<style>@media(min-width:801px) and (max-width:1010px){.s-links a[data-sc-route]{display:flex}.s-row .s-find{width:130px}.s-links{gap:10px}}</style>\n'
     header += '<script>'+source('nav.js')+'</script>\n'
     check('Football Cards' not in header and 'FOOTBALL CARDS' not in header and header.count(SINGLES)==2,'nav')
+    header = source('announcement.bwt') + header
     home = once(source('home.bwt'),'<!--SCM_GRADING-->',bases[INDEX][bases[INDEX].index('<aside class="s-service">'):bases[INDEX].rindex('</main>')])
     style, script = source('shelf.css'), source('shelf.js')
     check(not any(t in style+script for t in ('{{','{%','</script','</style')),'liquid_delimiter')
@@ -127,9 +130,10 @@ def apply(client,api,asset,read_daka,report):
         report['state']='expired'
         return
     bases, targets = templates()
-    cardshow = request.get('scope')=='cardshow59'
+    scope = request.get('scope')
+    prior_hashes = {'cardshow59':CARD_SHOW_FROM,'notice67':NOTICE_FROM}.get(scope)
     check(request['targets']=={k:digest(v) for k,v in targets.items()}, 'artifact')
-    check((cardshow and request.get('previous')==CARD_SHOW_FROM and 'retire' not in request)
+    check((prior_hashes and request.get('previous')==prior_hashes and 'retire' not in request)
           or ('scope' not in request and request.get('retire')==PID), 'artifact')
     def active():
         check(in_window(),'window')
@@ -147,18 +151,19 @@ def apply(client,api,asset,read_daka,report):
               p['variants'][0]['sku']==SKU and Decimal(str(p['variants'][0]['price']))==199000,'product')
         return p
     active()
-    if not cardshow:
+    if not prior_hashes:
         p=product()
     prior={}
     for k,v in targets.items():
+        if scope=='notice67' and k!=HEAD:continue
         report['asset']=k
         original=read(k)
         if digest(original)==digest(v):continue
-        expected=CARD_SHOW_FROM.get(k) if cardshow else digest(bases[k])
+        expected=prior_hashes.get(k) if prior_hashes else digest(bases[k])
         check(digest(original)==expected,'theme_conflict')
         prior[k]=original
     # Retire only the web publication. Never change variants, stock, orders, or fulfillment.
-    if not cardshow:
+    if not prior_hashes:
         if p.get('published_on'):
             p=product()
             active()
@@ -175,7 +180,7 @@ def apply(client,api,asset,read_daka,report):
             check(read(k)==before,'edited')
             changed.append(k)
             put(k,targets[k])
-        report.update(state='verified',verified=len(targets),updated=len(changed))
+        report.update(state='verified',verified=1 if scope=='notice67' else len(targets),updated=len(changed))
         report.pop('asset',None)
     except Exception:
         report['rollback']=[]

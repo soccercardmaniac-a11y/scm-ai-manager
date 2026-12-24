@@ -1,0 +1,19 @@
+<style>
+.sc-deals67{background:linear-gradient(102deg,#baf6fa,#61e5f3 50%,#baf6fa);text-align:center}
+.sc-deals67 a,.sc-deals67 a:hover,.sc-deals67 a:visited{display:block;padding:7px 6px;color:#061d3c;font:600 13px/1.45 var(--font,Arial,sans-serif);letter-spacing:normal;text-decoration:none;text-wrap:balance}
+.sc-deals67 strong{font-weight:800}
+.sc-deals67 a:focus-visible{outline:2px solid #075bdf;outline-offset:-3px}
+.sc-deals67 a:hover strong{text-decoration:underline;text-underline-offset:3px}
+.sc-deals67 .sc-brief{display:none}
+.sc-deals67 svg{vertical-align:-3px;margin-left:5px}
+@media(max-width:699px){
+.sc-deals67 .sc-long,.sc-deals67 svg{display:none}
+.sc-deals67 .sc-brief{display:inline}
+.sc-deals67.s-ui a{font-size:clamp(11px,3.15vw,13px);padding:7px 4px}
+}
+@media print{.sc-deals67{display:none}}
+</style>
+<div class="sc-deals67 s-ui"><a href="/dau-gia" data-sc-route>
+<span class="sc-long"><strong data-sc-en="Bid on cards from 1,000₫">Săn thẻ đấu giá từ 1.000đ</strong> &nbsp;·&nbsp; <span data-sc-en="Free Keep Stack">Keep Stack miễn phí</span> &nbsp;·&nbsp; <span data-sc-en="Combine cards and ship for just 20,000₫ per parcel">Gom nhiều thẻ, ship một lần chỉ 20.000đ</span></span>
+<span class="sc-brief" data-sc-en="Bid from 1K · Free Keep Stack · Ship together for 20K">Đấu giá thẻ từ 1K · Keep Stack miễn phí · Ship gộp 20K</span><svg aria-hidden="true" width="16" height="16" viewBox="0 0 16 16" stroke="currentColor" stroke-width="1.7" stroke-linecap="round" stroke-linejoin="round" fill="none"><path d="M2 8h12m-5-5 5 5-5 5"/></svg>
+</a></div>
