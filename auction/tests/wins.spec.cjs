@@ -10,6 +10,8 @@ const shop='https://shop.test',api='https://scm-ai-manager.onrender.com/scm/auct
 const now=1850000000,id='SCM-112233445566',sku='SCM-WIN-'+'B'.repeat(24),variant='123456789';
 const win={id,title:'DAKA <script>alert(1)</script>',sale:true,winner:true,status:'won',price:111000,due:111000,end:now-15,paymentHours:12,deadline:now+43185};
 const lease={verified:true,sku,variant,amount:win.price,expires:win.deadline};
+const pending={...win,checkoutStatus:'pending'};
+const receipt={verified:true,receiptPage:'https://scmhobbystore.com/checkout/thankyou/abcd1234-WXYZ_9876',orderNumber:'1087',expires:win.deadline};
 const line={sku,variant_id:Number(variant),quantity:1,price:win.price,line_price:win.price};
 const retail={sku:'TOPLOADER',variant_id:58585,quantity:2,price:35000,line_price:70000};
 const cartOf=(...items)=>({currency:'VND',note:'Giữ nguyên ghi chú',item_count:items.reduce((n,l)=>n+l.quantity,0),
@@ -24,7 +26,7 @@ before(async()=>{browser=await chromium.launch({executablePath:process.env.SCM_C
 after(async()=>{if(browser)await browser.close()});
 async function mount(t,options={}){
  const page=await browser.newPage({viewport:{width:340,height:720},serviceWorkers:'block'});
- const f={page,views:0,tickets:0,adds:0,reads:0,navigated:0,errors:[],confirm:[],cart:cartOf(),lots:[win],now,...options};
+ const f={page,views:0,tickets:0,receipts:0,adds:0,reads:0,navigated:0,errors:[],confirm:[],cart:cartOf(),lots:[win],now,...options};
  page.setDefaultTimeout(3000);
  page.on('pageerror',err=>f.errors.push(String(err)));
  page.on('dialog',async d=>{f.confirm.push(d.message());if(f.accept)await d.accept();else await d.dismiss()});
@@ -40,10 +42,14 @@ async function mount(t,options={}){
     if(body.op==='challenge')return json({challenge,pages});
     assert.deepEqual(body.proof,{challenge,responses:pages.map(signature)});
     if(body.op==='view'){f.views++;return json({verified:true,lots:f.lots,now:f.now})}
+    if(body.op==='winReceipt'){assert.equal(body.lot,id);f.receipts++;return json(f.receipt||receipt)}
     assert.equal(body.op,'winCheckout');assert.equal(body.lot,id);f.tickets++;
     return json(f.ticket||lease)
    }
    if(req.resourceType()==='image'&&url.href===f.cover)return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="30" height="60"></svg>'});
+   if(url.href===receipt.receiptPage){
+    assert.equal(req.method(),'GET');f.navigated++;return route.fulfill({contentType:'text/html',body:'<p>Existing order</p>'})
+   }
    assert.equal(url.origin,shop);
    if(req.method()==='GET'){
     if(url.pathname==='/cart')return route.fulfill({contentType:'text/html',body:html.replace('</html>',(f.native||'')+'</html>')});
@@ -281,13 +287,75 @@ test('account or line change just before separation aborts Sapo action',async t=
   assert.deepEqual([f.tickets,f.adds,f.navigated],[0,0,0])
  }
 });
-test('native empty message only describes Buy Now after an auction win',async t=>{
+test('empty retail label is hidden without altering links and is restored after wins leave the cart',async t=>{
  const f=await mount(t,{native:'<div class="main-cart-page"><h3>Giỏ hàng của bạn đang trống!</h3><a href="/">Giỏ hàng trống</a></div>'});
  const empty=f.page.locator('.main-cart-page h3');
- await f.page.getByText('Giỏ mua ngay đang trống.').waitFor();
+ await empty.waitFor({state:'hidden'});
+ assert.equal(await f.page.locator('.main-cart-page a').isVisible(),true);
  assert.equal(await f.page.locator('.main-cart-page a').innerText(),'Giỏ hàng trống');
  await empty.evaluate(e=>e.textContent='Bạn chưa có sản phẩm nào trong giỏ hàng');
- await f.page.getByText('Giỏ mua ngay đang trống.').waitFor();
+ await empty.waitFor({state:'hidden'});
  assert.equal(await f.page.locator('.sw-pay').count(),1);
+ f.lots=[];await f.page.getByRole('button',{name:'Cập nhật'}).click();
+ await empty.waitFor({state:'visible'});
+ assert.equal(await empty.innerText(),'Bạn chưa có sản phẩm nào trong giỏ hàng');
  assert.deepEqual([f.adds,f.navigated,f.tickets,f.reads],[0,0,0,0])
+});
+const nativeEmpty='<section class="bread-crumb"><ul class="breadcrumb"><li><a href="/">Trang chủ</a></li><li><strong>Giỏ hàng</strong></li></ul></section>'+
+ '<section class="main-cart-page main-container col1-layout"><div class="main container cartpcstyle"><div class="s-ui"><h1 class="s-title">Giỏ hàng</h1></div>'+
+ '<div class="wrap_background_aside margin-bottom-40"><p>Giỏ hàng đang trống</p><p hidden>Bạn chưa có sản phẩm nào trong giỏ hàng</p></div></div></section>';
+test('pending DAKA replaces the empty native cart, restores on retail changes and resumes a single existing order',async t=>{
+ const others=[1,2,3].map(n=>({...win,id:'SCM-123456789AB'+n,checkoutStatus:'ready'}));
+ const f=await mount(t,{lots:[...others,pending],native:nativeEmpty});
+ const {page}=f;
+ const resume=page.getByRole('button',{name:'Mở lại đơn thanh toán'});
+ await resume.waitFor();
+ assert.equal(await page.locator('.sw-pay:enabled').count(),3);
+ assert.equal(await page.locator('.sw-resume').count(),1);
+ assert.equal(await page.evaluate(()=>document.body.scrollWidth<=window.innerWidth),true);
+ assert.match(await f.status(),/đừng chuyển lại/);
+ assert.match(await f.status(),/mã QR/);
+ assert.equal(await page.locator('.main-cart-page').isVisible(),false);
+ assert.equal(await page.locator('.bread-crumb').isVisible(),false);
+ await page.locator('.cartpcstyle').evaluate(e=>e.append(document.createElement('input')));
+ await page.locator('.main-cart-page input').waitFor();
+ assert.equal(await page.locator('.bread-crumb').isVisible(),true);
+ await page.locator('.cartpcstyle').evaluate(e=>e.querySelector('input').remove());
+ await page.locator('.main-cart-page').waitFor({state:'hidden'});
+ await page.locator('.cartpcstyle p:not([hidden])').evaluate(e=>e.firstChild.data='Toploader');
+ await page.getByText('Toploader').waitFor();
+ await resume.evaluate(b=>{b.click();b.click()});
+ await page.waitForURL(receipt.receiptPage);
+ assert.deepEqual([f.receipts,f.tickets,f.adds,f.reads,f.navigated],[1,0,0,0,1])
+});
+test('receipt is never offered on review, expired, paid or paused lines; no active wins restores native cart',async t=>{
+ const f=await mount(t,{native:nativeEmpty,lots:[{...pending,status:'expired',deadline:now-1},{...pending,status:'paid',paid:true}]});
+ assert.equal(await f.page.locator('.main-cart-page').isVisible(),true);
+ assert.equal(await f.page.locator('.sw-resume').count(),0);
+ f.lots=[{...pending,paused:true},{...pending,checkoutStatus:'review'}];
+ await f.page.getByRole('button',{name:'Cập nhật'}).click();
+ await f.page.getByText('SCM đang đối soát').waitFor();
+ assert.equal(await f.page.locator('.sw-resume').count(),0)
+});
+test('receipt requires a fresh account proof and refuses mismatched or unavailable links with a safe fallback',async t=>{
+ const f=await mount(t,{lots:[pending]});
+ const resume=f.page.locator('.sw-resume');
+ const fallback=f.page.locator('.sw-notice a');
+ for(const response of [
+   {error:'pending'},{...receipt,receiptPage:receipt.receiptPage+'?x=1'},
+   {...receipt,receiptPage:receipt.receiptPage.replace('.com/','.com.site.test/')},
+   {...receipt,receiptPage:receipt.receiptPage+'/more'},
+   {...receipt,expires:now-1},{...receipt,expires:win.deadline+1}
+ ]){
+  const count=f.receipts;f.receipt=response;
+  await resume.click();await fallback.waitFor();
+  assert.equal(f.receipts,count+1);
+  assert.equal(await fallback.getAttribute('href'),'/account');
+  assert.equal(await f.page.getByRole('button',{name:'Cập nhật'}).isVisible(),true);
+  assert.deepEqual([f.navigated,f.tickets,f.adds,f.reads],[0,0,0,0])
+ }
+ f.wrong=true;await resume.click();
+ await f.page.getByText('Tải lại trang',{exact:true}).waitFor();
+ assert.equal(await resume.count(),0);
+ assert.equal(f.receipts,6)
 });

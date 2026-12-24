@@ -418,7 +418,10 @@ export async function mount(host,ticket){
   return i.paymentHours===24?24:12
  }
  const kept=i=>i.sale&&i.paid&&i.fulfillment==='stack';
- const order=i=>i.orderId?'#'+i.orderId:'Chưa có đơn';
+ const order=i=>i.orderNumber?'#'+i.orderNumber+' · ID '+i.orderId:i.orderId?'ID '+i.orderId:'Chưa có đơn';
+ const receiptHelp=i=>i.receiptCheck==='ready'?'Khách có thể chọn “Mở lại đơn thanh toán” trong Giỏ thắng đấu giá.':
+  i.receiptCheck==='unavailable'?'Sapo chưa cung cấp đủ thông tin để mở lại đơn từ giỏ. Hãy kiểm tra đơn trong Sapo.':
+  'Cần kiểm tra lại trạng thái đơn trong Sapo.';
  const method=i=>i.fulfillment==='stack'?(i.collectedAt?'Đã giao tại cửa hàng':'Keep Stack'):i.fulfillment==='ship'?'Giao hàng':'Chưa chọn';
  const payState=i=>i.checkoutStatus==='review'||i.waitReconciliation?'review':i.paid?'paid':i.status==='expired'?'expired':'unpaid';
  function overdue(i){
@@ -435,7 +438,7 @@ export async function mount(host,ticket){
   const payment=state==='review'?'Cần đối soát đơn trong Sapo trước khi giao hàng.':
    state==='expired'?(i.unpaidConfirmedAt?'Đã quá hạn thanh toán. Lịch sử phiên được giữ nguyên.':'Đã hết hạn thanh toán. Hãy kiểm tra đơn Sapo và giao dịch ngân hàng trước khi xác nhận.'):
    state==='unpaid'?(
-    i.checkoutStatus==='pending'?'Đã có đơn Sapo. Đang chờ xác nhận thanh toán qua QR. Nếu khách đã chuyển tiền, không yêu cầu chuyển lại.':
+    i.checkoutStatus==='pending'?'Đã có đơn Sapo, đang chờ xác nhận thanh toán. '+receiptHelp(i)+' Nếu khách đã chuyển tiền, không yêu cầu chuyển lại.':
     i.checkoutStatus==='ready'?'Đã chuẩn bị thanh toán trên Sapo. Chờ khách đặt đơn và thanh toán.':
     i.checkoutStatus==='preparing'?'Đang chuẩn bị thanh toán trên Sapo.':
     i.winnerCart?'Đã đưa vào giỏ người thắng. Khách vào Giỏ thắng đấu giá, bấm Thanh toán, chọn giao hàng hoặc Keep Stack miễn phí rồi thanh toán qua QR Sapo.':

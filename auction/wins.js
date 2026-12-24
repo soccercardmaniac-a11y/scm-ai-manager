@@ -81,7 +81,7 @@ function tick(){
   timer.classList.toggle('sw-soon',remaining<=300);
   if(!remaining&&timer.dataset.done!=='1'){
    timer.dataset.done='1';changed=true;
-   const b=timer.closest('article').querySelector('.sw-pay');
+   const b=timer.closest('article').querySelector('.sw-pay,.sw-resume');
    if(b)b.disabled=true
   }
  }
@@ -110,7 +110,11 @@ function card(i){
  if(i.partnerSingle||i.partnerSupply)info.append(text('p',(i.partnerSingle?'Thẻ lẻ':'Kho Supplies')+' · Hàng từ các kho khác nhau sẽ được giao riêng.'));
  if(state==='review'||state==='pending'||i.paused){
   status.append(text('strong',state==='pending'?'Chờ xác nhận thanh toán':'SCM đang đối soát','sw-check'));
-  info.append(text('p','Nếu đã chuyển khoản, đừng chuyển lại.'))
+  info.append(text('p','Nếu đã chuyển khoản, đừng chuyển lại.'));
+  if(state==='pending'&&i.status==='won'&&!i.paused&&!i.paid&&i.deadline>clock()){
+   info.append(text('p','Nếu chưa chuyển khoản, hãy mở lại đơn đã tạo để xem mã QR. Nếu không thấy mã, liên hệ SCM.'));
+   status.append(button('Mở lại đơn thanh toán',()=>pay(i,true),'sw-resume'))
+  }
  }else if(i.status==='paid'||state==='paid'||i.paid){
   status.append(text('strong','Đã thanh toán','sw-paid'));
   if(i.collectedAt)info.append(text('p',(i.fulfillment==='ship'?'Đã bàn giao vận chuyển lúc ':'Đã nhận hàng lúc ')+when(i.collectedAt)));
@@ -232,18 +236,43 @@ function resetCopies(){
  for(const row of shadowed)row.classList.remove('sw-copy');
  shadowed.clear();linked.replaceChildren()
 }
+const collapsed=new Set();
+function collapse(element){
+ collapsed.add(element);element.classList.add('sw-empty-retail')
+}
+function restoreRetail(){
+ for(const element of collapsed)element.classList.remove('sw-empty-retail');
+ collapsed.clear()
+}
 function labelRetail(){
- // Sapo's empty state counts only native Buy Now lines. Keep product names,
- // navigation and buttons untouched, including after the theme re-renders.
+ // Native Buy Now lines are separate from wins. Collapse only a proven empty
+ // template, never product rows, a cart with controls or a different message.
+ restoreRetail();
  if(!hasWins)return;
- const empty=/^(?:(?:giỏ hàng|giỏ hàng của bạn) (?:đang )?trống|(?:bạn )?(?:không|chưa) có sản phẩm(?: nào)?(?: trong giỏ hàng(?: của bạn)?)?)[!.…]*$/i;
+ const empty=/^(?:giỏ (?:mua ngay|hàng(?: của bạn)?) (?:đang )?trống|(?:bạn )?(?:không|chưa) có sản phẩm(?: nào)?(?: trong giỏ hàng(?: của bạn)?)?)[!.…]*$/i;
+ const controls='button,input:not([type=hidden]),select,textarea,[role=button],[contenteditable],[data-line],.ajaxcart__product,#scm-wins';
+ const clean=s=>s.trim().replace(/\s+/g,' ');
  for(const section of document.querySelectorAll('.main-cart-page')){
+  if(section.querySelector(controls))continue;
   const nodes=document.createTreeWalker(section,NodeFilter.SHOW_TEXT);
+  const labels=[];
+  let other=false;
   while(nodes.nextNode()){
    const n=nodes.currentNode;
-   if(!n.parentElement?.closest('a,button,input,label,script,style,textarea,[contenteditable],.ajaxcart__product,#scm-wins')&&
-     empty.test(n.data.trim().replace(/\s+/g,' ')))n.data='Giỏ mua ngay đang trống.'
+   const value=clean(n.data);
+   if(!value||n.parentElement.closest('script,style,template'))continue;
+   if(empty.test(value)&&!n.parentElement.closest('a,label'))labels.push(n.parentElement);
+   else if(!/^giỏ hàng(?: của bạn)?$/i.test(value))other=true
   }
+  if(!labels.length)continue;
+  if(other||section.querySelector('a')){
+   for(const e of labels)if(!e.children.length&&empty.test(clean(e.textContent)))collapse(e);
+   continue
+  }
+  collapse(section);
+  const crumb=section.previousElementSibling;
+  if(crumb?.matches('.bread-crumb,.breadcrumb')&&!crumb.querySelector(controls+',a:not([href="/"])')&&
+     /^trang chủ\s*[/›>»]?\s*giỏ hàng$/i.test(clean(crumb.textContent)))collapse(crumb)
  }
 }
 async function reconcile(){
@@ -268,17 +297,18 @@ async function reconcile(){
  finally{clearTimeout(timer)}
 }
 const observer=new MutationObserver(changes=>{
- if(!changes.some(c=>c.target.closest?.('.main-cart-page')||
-     [...c.addedNodes].some(e=>e.matches?.('.main-cart-page')||e.querySelector?.(selector))))return;
+ const area='.main-cart-page,.bread-crumb,.breadcrumb';
+ if(!changes.some(c=>(c.target.parentElement?.closest(area)||c.target.closest?.(area))||
+     [...c.addedNodes,...c.removedNodes].some(e=>e.matches?.(area)||e.querySelector?.(area))))return;
  clearTimeout(scheduled);scheduled=setTimeout(reconcile,75)
 });
 function watchCopies(wins){
  observer.disconnect();checkCopies?.abort();clearTimeout(scheduled);
  aliases=new Map(wins.filter(i=>/^SCM-WIN-[0-9A-F]{24}$/.test(i.checkoutSku)&&typeof i.checkoutVariant==='string'&&
   /^[1-9]\d{0,18}$/.test(i.checkoutVariant)&&i.checkoutVariant!=='244307329').map(i=>[i.checkoutSku,i]));
- hasWins=wins.some(i=>i.status==='won'&&!i.paid&&i.deadline>clock());
- if(!aliases.size&&!hasWins){resetCopies();return}
- observer.observe(document.body,{childList:true,subtree:true});
+ hasWins=wins.some(i=>i.status==='won'&&!i.paid&&i.checkoutStatus!=='paid'&&i.deadline>clock());
+ if(!aliases.size&&!hasWins){restoreRetail();resetCopies();return}
+ observer.observe(document.body,{childList:true,characterData:true,subtree:true});
  reconcile()
 }
 async function separate(copy){
@@ -391,21 +421,36 @@ async function checkout(i,signal){
  await check(true);
  moving=true;location.assign('/checkout')
 }
-async function pay(i){
+// An existing order must never enter the add-to-cart or new checkout path.
+async function resumeOrder(i,signal){
+ const proof=await proofForAccount(signal);
+ const result=await post({op:'winReceipt',lot:i.id,proof},signal);
+ if(signal.aborted||controller?.signal!==signal||document.hidden||!root.isConnected)fail('retry');
+ const prefix='https://scmhobbystore.com/checkout/thankyou/';
+ const url=result.receiptPage;
+ if(typeof url!=='string'||!url.startsWith(prefix)||!/^[A-Za-z0-9_-]{8,128}$/.test(url.slice(prefix.length))||
+    typeof result.orderNumber!=='string'||!/^\d+$/.test(result.orderNumber)||result.expires!==i.deadline||
+    clock()>=result.expires)fail('checkout');
+ moving=true;location.assign(url)
+}
+async function pay(i,resume=false){
  if(paying||moving||document.hidden||clock()>=i.deadline)return;
  controller?.abort();
  const current=controller=new AbortController(),timer=setTimeout(()=>current.abort(),45000);
  paying=true;list.querySelectorAll('button').forEach(b=>b.disabled=true);
- note.textContent='Đang kiểm tra giỏ hàng…';
+ note.textContent=resume?'Đang kiểm tra đơn thanh toán…':'Đang kiểm tra giỏ hàng…';
+ const open=resume?resumeOrder:checkout;
  try{
   if(navigator.locks)await navigator.locks.request('scm-win-checkout',{ifAvailable:true},lock=>{
    if(!lock)fail('pending');
-   return checkout(i,current.signal)
+   return open(i,current.signal)
   });
-  else await checkout(i,current.signal)
+  else await open(i,current.signal)
  }catch(e){
   if(controller!==current)return;
-  if(['session','pending','review'].includes(e.message))failed(e.message);
+  if(resume&&e.message!=='session'){
+   note.replaceChildren('Chưa mở được đơn. Hãy bấm Cập nhật hoặc kiểm tra đơn trong ',link('Tài khoản','/account'),'. Nếu đã chuyển khoản, đừng chuyển lại. Nếu cần mã QR, hãy liên hệ SCM.')
+  }else if(['session','pending','review'].includes(e.message))failed(e.message);
   else note.textContent=errorMessage(e.message,'checkout')
  }finally{
   clearTimeout(timer);

@@ -491,6 +491,44 @@ def detail(db,data):
             history=history)
 
 
+def payment_detail(engine, data):
+    """Read a pending order for the owner without exposing a buyer's receipt link."""
+    result=detail(engine.db,data)
+    item=result['item']
+    if not (item.get('winnerCart') and item.get('checkoutStatus')=='pending' and item.get('orderId')):
+        return result
+    import scm_winpay as pay
+    db,api=engine.db,engine.provider
+    lot,oid=item['id'],item['orderId']
+    item['receiptCheck']='unverified'
+    try:
+        with db.tx() as tx:
+            q=pay._row(tx,lot)
+            require(q and q['state']=='pending' and q['oid']==oid and q['leader']==item['leader']
+                    and q['status']=='won' and not q['cleanup'],'changed')
+        with api.client() as c:
+            o=api.read(c,'orders/'+oid+'.json')['order']
+            rows=api.read(c,'orders/'+oid+'/transactions.json')['transactions']
+            if pay.evidence(q,oid,o,rows,db.now())['state']!='pending':
+                return result
+            number=str(o.get('order_number') or o.get('name') or '').removeprefix('#')
+            if re.fullmatch('[1-9][0-9]{0,17}',number):
+                item['orderNumber']=number
+            item['receiptCheck']='unavailable'
+            pay.receipt_fields(o,rows)
+            item['receiptCheck']='unverified'
+            if pay._find(api,c,dict(q,oid=None),db,strict=True)!={oid}:
+                return result
+        with db.tx() as tx:
+            fresh=pay._row(tx,lot)
+            if fresh and fresh['state']=='pending' and fresh['oid']==oid and fresh['status']=='won' and db.now()<fresh['deadline']:
+                item['receiptCheck']='ready'
+    except Exception:
+        # A provider timeout must not take the management screen offline.
+        pass
+    return result
+
+
 def customer(engine,data):
     cid=canonical_id(data.get('customer'))
     require(cid,'invalid')
@@ -679,7 +717,7 @@ def handle(secret,engine,info,data):
         result=overview(engine)
         info['desk_verified']=True
         return result
-    if op=='detail':return detail(engine.db,data)
+    if op=='detail':return payment_detail(engine,data)
     if op=='phoneIssue':
         require(getattr(engine.db,'bid_mode',False),'offline')
         throttle('phone-issue:'+cid,20)

@@ -195,6 +195,145 @@ class Payment(TestCase):
         self.assertIsNone(self.won()['checkoutStatus'])
         self.assertEqual(self.start()['amount'],110000)
 
+    def pending_order(self):
+        o,rows=self.rows(False,35000)
+        o.update(financial_status='pending',paid_on=None,token='sapo-order-token',
+                 checkout_token='never-return-this',name='#1028')
+        self.api.rows=[]
+        pay.sweep(self.engine)
+        self.assertEqual(self.won()['checkoutStatus'],'pending')
+        self.request=dict(op='winReceipt',lot=self.lot)
+        return o,rows
+
+    def test_receipt_is_private_and_never_recreates_checkout(self):
+        import scm_identity
+        from mcp.server.fastmcp import FastMCP
+        from starlette.testclient import TestClient
+        from collections import OrderedDict
+        self.pending_order()
+        server=FastMCP('receipt-test',host='127.0.0.1',stateless_http=True,json_response=True)
+        self.engine.public=self.db.snapshot
+        self.engine.handle=self.call
+        self.enterContext(patch.object(scm_identity,'_rates',OrderedDict()))
+        scm_identity.install(server,'test',seller.KEY,self.info,self.engine)
+        client=self.enterContext(TestClient(server.streamable_http_app()))
+        client.headers['origin']=scm_identity.HOST
+        def post(body,status):
+            r=client.post('/scm/auction/v1',json=body)
+            self.assertEqual(r.status_code,status)
+            self.assertIn('no-store',r.headers['cache-control'])
+            if status!=200:self.assertNotIn('sapo-order-token',r.text)
+            return r.json()
+        req=dict(self.request,proof=seller.proof('222'))
+        with patch.object(self.api,'read',side_effect=AssertionError('unexpected read')):
+            post(self.request,401)
+            post(dict(req,proof=seller.proof('222',delta=-120)),401)
+            post(dict(req,proof=seller.proof('333')),409)
+            post(dict(req,proof=seller.proof(seller.OWNER)),403)
+            post(dict(req,orderId='501'),400)
+        with patch.object(self.api,'post',side_effect=AssertionError('unexpected POST')), \
+             patch.object(self.api,'put',side_effect=AssertionError('unexpected PUT')):
+            for _ in range(2):
+                self.assertEqual(post(req,200),dict(verified=True,
+                    receiptPage=scm_identity.HOST+'/checkout/thankyou/sapo-order-token',
+                    orderNumber='1028',expires=self.won()['deadline']))
+            for body in [dict(op='view'),dict(op='view',proof=seller.proof('333')),
+                         dict(op='view',proof=seller.proof('222'))]:
+                snapshot=post(body,200)
+                for key in ('orderId','receiptPage','sapo-order-token','never-return-this'):
+                    self.assertNotIn(key,str(snapshot))
+        self.assertEqual(self.api.calls,1)
+        self.assertRaisesRegex(Stop,'pending',self.start)
+        self.assertFalse(self.api.p['published_on'])
+        self.assertNotIn('sapo-order-token',str(self.info))
+        with self.db.tx() as tx:self.assertNotIn('sapo-order-token',' '.join(tx.conn.iterdump()))
+
+    def test_owner_can_check_pending_order_without_receipt_or_mutation(self):
+        import scm_desk
+        o,_=self.pending_order()
+        def detail():
+            result=scm_desk.payment_detail(self.engine,dict(id=self.lot))
+            for key in ('sapo-order-token','never-return-this','/checkout/thankyou/'):
+                self.assertNotIn(key,str(result))
+            return result['item']
+        self.assertEqual(detail()['receiptCheck'],'ready')
+        self.assertEqual(detail()['orderNumber'],'1028')
+        self.assertNotIn('receiptCheck',self.won())
+        self.assertNotIn('orderNumber',self.won())
+        with patch.object(self.api,'read',side_effect=TimeoutError):
+            self.assertEqual(detail()['receiptCheck'],'unverified')
+        o.pop('token')
+        self.assertEqual(detail()['receiptCheck'],'unavailable')
+        o['customer_id']=333
+        self.assertNotIn('orderNumber',detail())
+        self.assertEqual(self.won()['checkoutStatus'],'pending')
+        self.assertEqual(self.api.calls,1)
+
+    def test_receipt_reconciles_paid_and_does_not_return_link(self):
+        o,rows=self.pending_order()
+        o.update(financial_status='paid',paid_on=rows[0]['created_on'])
+        self.api.rows=rows
+        self.assertRaisesRegex(Stop,'changed',self.call,'222',self.request)
+        self.assertEqual(self.won()['status'],'paid')
+        self.assertRaises(Stop,self.call,'222',self.request)
+        self.assertRaises(Stop,self.start)
+
+    def test_receipt_reconciles_void_and_no_automatic_reorder(self):
+        o,_=self.pending_order()
+        o.update(financial_status='voided',cancelled_on=iso(self.t))
+        self.assertRaisesRegex(Stop,'changed',self.call,'222',self.request)
+        self.assertIsNone(self.won()['checkoutStatus'])
+        self.assertFalse(self.api.p['published_on'])
+        self.assertRaises(Stop,self.call,'222',self.request)
+        pay.sweep(self.engine)
+        self.assertEqual(self.start()['amount'],110000)
+        self.assertEqual(self.api.calls,1)
+
+    def test_receipt_rejects_ambiguous_or_changed_orders(self):
+        o,rows=self.pending_order()
+        def reopen():return self.call('222',self.request)
+        self.api.orders.append(dict(o,id=502))
+        self.assertRaisesRegex(Stop,'review',reopen)
+        self.api.orders.pop()
+        for entry in [dict(gateway='Manual'),dict(token='x/../../test'),dict(token=None),
+                      dict(order_number='42/junk'),dict(closed_on=iso(self.t)),dict(payment_method_id=42)]:
+            with patch.dict(o,entry):self.assertRaisesRegex(Stop,'receipt_unavailable',reopen)
+        pending=dict(rows[0],status='pending')
+        for items in [[pending]*2,[dict(pending,status='failure')],[dict(pending,gateway='manual')],
+                      [dict(pending,amount=1)],[dict(pending,currency='USD')]]:
+            self.api.rows=items
+            self.assertRaisesRegex(Stop,'receipt_unavailable',reopen)
+        self.api.rows=[pending]
+        self.assertEqual(reopen()['orderNumber'],'1028')
+        with patch.dict(o,gateway=None,payment_method_id=pay.METHOD):
+            self.assertEqual(reopen()['orderNumber'],'1028')
+            o['gateway']='manual'
+            self.assertRaisesRegex(Stop,'receipt_unavailable',reopen)
+        with patch.dict(o,gateway=None):
+            self.assertRaisesRegex(Stop,'receipt_unavailable',reopen)
+        o['customer_id']=333
+        self.assertRaisesRegex(Stop,'review',reopen)
+        self.assertEqual(self.won()['checkoutStatus'],'review')
+
+    def test_receipt_checked_again_at_deadline_and_after_binding_change(self):
+        self.pending_order()
+        read=self.api.read
+        def switch(c,path,**kw):
+            if path.endswith('/transactions.json'):
+                with self.db.tx() as tx:tx.do("UPDATE scma_winpay SET oid='502' WHERE lot=?",self.lot)
+            return read(c,path,**kw)
+        with patch.object(self.api,'read',side_effect=switch):
+            self.assertRaisesRegex(Stop,'changed',self.call,'222',self.request)
+        self.assertEqual(self.won()['orderId'],'502')
+        with self.db.tx() as tx:tx.do("UPDATE scma_winpay SET oid='501' WHERE lot=?",self.lot)
+        deadline=self.won()['deadline']
+        def expire(c,path,**kw):
+            if path.endswith('/transactions.json'):self.t=deadline
+            return read(c,path,**kw)
+        with patch.object(self.api,'read',side_effect=expire):
+            self.assertRaisesRegex(Stop,'expired',self.call,'222',self.request)
+        self.assertRaisesRegex(Stop,'expired',self.call,'222',self.request)
+
     def test_forgeries_late_and_duplicate_credit(self):
         o,r=self.rows()
         at=self.won()['deadline']

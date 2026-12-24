@@ -289,3 +289,13 @@ test('owner capacity warning expands automatically without changing a sale',asyn
  assert.match(await panel.innerText(),/tăng tần suất/);
  assert.equal(writes.length,0);
 });
+
+test('owner can match the Sapo order number and guide payment without seeing its private URL',async t=>{
+ const {page,writes}=await detail(t,{phase:'listed',sale:true,status:'won',bids:3,participants:2,leader:'222',
+  stop:now-4,deadline:now+43196,orderId:'501',orderNumber:'1028',price:170000,checkoutStatus:'pending',receiptCheck:'ready'});
+ const summary=await page.locator('#sale-outcome').innerText();
+ assert.match(summary,/#1028 · ID 501/);
+ assert.match(summary,/Mở lại đơn thanh toán/);
+ assert.doesNotMatch(summary,/\/checkout\/thankyou/);
+ assert.equal(writes.length,0)
+});

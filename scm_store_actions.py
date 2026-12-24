@@ -133,7 +133,8 @@ def cart_block():
             +'<style>'+css+'</style><script>'+js+'</script></section>{% endif %}\n')
 
 
-OLD_CART_BLOCKS=((17310,'3348d6c259acd9cc205c59db1fd649be3dc5eaef13fc8cb60df9569102579be6'),
+OLD_CART_BLOCKS=((26590,'256e8f7535ac35ec3ae953972ec3fbc9b7c5797735aab677cc47e96cdb0fa3d0'),
+                 (17310,'3348d6c259acd9cc205c59db1fd649be3dc5eaef13fc8cb60df9569102579be6'),
                  (17011,'81f5686dcf3cfde82e66a98ecff98e8851a8aabc895a2c0311c48021a13d8b7e'),
                  (17124,'873040bd86a80660f1a9a2f454802d74bb44bce835ddf33f1dbe7f8e5bed5da4'),
                  (16266,'59732c2d5359924734d3723689a8c1e3e03ae8773dc8092cab3ea28e2839b9d6'),

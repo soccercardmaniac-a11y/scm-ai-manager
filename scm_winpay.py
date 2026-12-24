@@ -16,10 +16,10 @@ import threading
 import time
 import scm_nonpayment
 
-from scm_bank import bank_id, norm, GATEWAY
+from scm_bank import bank_id, norm, GATEWAY, METHOD
 from scm_auctions import payment_hours
 from scm_evidence import canonical_id, instant, vnd
-from scm_identity import ADMIN, require, Stop
+from scm_identity import ADMIN, HOST, require, Stop
 
 TAG='scm-win-v1'
 LEASE=900
@@ -371,11 +371,14 @@ def evidence(q,oid,o,rows,t):
     return dict(state='paid',fulfillment=delivery,ref=ref,receipt=str(r['id']),paid_at=int(paid))
 
 
-def record(db,lot,oid,o,rows):
+def record(db,lot,oid,o,rows,*,expected_pending=None):
     """Caller supplies only data read via the server's authenticated Sapo client."""
     with db.tx() as tx:
         t=db.now()
         q=_row(tx,lot)
+        if expected_pending is not None:
+            require(q==expected_pending and q['state']=='pending' and q['oid']==oid,'changed')
+            scm_nonpayment.check_source(tx,lot)
         if not q or q['state']=='paid' or tx.one('SELECT 1 FROM scma_void_order WHERE oid=?',oid):return
         try:
             result=evidence(q,oid,o,rows,t)
@@ -440,6 +443,72 @@ def _find(api,c,q,db,*,strict=False):
     else:
         require(not strict,'review')
     return found
+
+
+def receipt_fields(o,rows):
+    """Validate the original Sapo receipt after evidence() bound a pending order."""
+    def qr(x):
+        method=x.get('payment_method_id')
+        gateway=x.get('gateway')
+        return ((method is None or canonical_id(method)==METHOD) and
+                (norm(gateway)==norm(GATEWAY) or
+                 (gateway in (None,'') and canonical_id(method)==METHOD)))
+    require(o.get('financial_status')=='pending' and not o.get('paid_on') and
+            o.get('closed_on',True) is None and o.get('cancelled_on',True) is None and
+            qr(o) and len(rows)<=1 and all(r.get('status')=='pending' and qr(r)
+                and r.get('currency')=='VND' and vnd(r.get('amount'))==vnd(o['total_price'])
+                for r in rows),'receipt_unavailable')
+    # Only the order token identifies the original Sapo thank-you page.
+    # Never follow an API-supplied URL or return the cart's checkout token.
+    token=o.get('token')
+    number=str(o.get('order_number') or o.get('name') or '').removeprefix('#')
+    require(type(token) is str and re.fullmatch('[A-Za-z0-9_-]{8,128}',token) and
+            re.fullmatch('[1-9][0-9]{0,17}',number),'receipt_unavailable')
+    return token,number
+
+
+def receipt(engine,cid,data):
+    """Reopen the winner's existing Sapo receipt on request. No order or stock writes.
+
+    Never persist the receipt URL or include it in an auction snapshot. The
+    authenticated buyer and bound order ID are the only source of authority.
+    """
+    lot=data.get('lot')
+    require(set(data)<={'op','lot','proof'} and type(lot) is str and
+            re.fullmatch('[a-zA-Z0-9_-]{3,48}',lot),'invalid',400)
+    db,api=engine.db,engine.provider
+    require(canonical_id(cid) and db.live and norm(api.gateway)==norm(GATEWAY),'offline')
+    with _lock(lot):
+        with db.tx() as tx:
+            q=_row(tx,lot)
+            require(q and q['cid']==cid==q['leader'],'changed')
+            require(db.now()<q['deadline'],'expired')
+            require(q['status']=='won' and q['state']=='pending' and q['variant'] and
+                    canonical_id(q['oid']) and not q['cleanup'],'changed')
+            scm_nonpayment.check_source(tx,lot)
+            oid=q['oid']
+            require(not tx.one('SELECT 1 FROM scma_void_order WHERE oid=?',oid) and
+                    not tx.one('SELECT 1 FROM scma_intent WHERE oid=?',oid) and
+                    not tx.one('SELECT 1 FROM scma_qr_test WHERE oid=?',oid),'review')
+        with api.client() as c:
+            # Search by SKU too. A stored order ID alone cannot rule out a
+            # second checkout from an earlier tab. Never pick between orders.
+            ids=_find(api,c,dict(q,oid=None),db,strict=True)
+            require(not (ids-{oid}),'review')
+            o=api.read(c,'orders/'+oid+'.json')['order']
+            rows=api.read(c,'orders/'+oid+'/transactions.json')['transactions']
+        # Commit a newly verified payment or cancellation before telling the
+        # buyer to refresh. Revalidate the binding after the provider reads.
+        record(db,lot,oid,o,rows,expected_pending=q)
+        with db.tx() as tx:
+            current=_row(tx,lot)
+            require(db.now()<q['deadline'],'expired')
+            require(current and current['state']!='review','review')
+            require(current==q,'changed')
+        require(ids=={oid},'receipt_unavailable')
+        token,number=receipt_fields(o,rows)
+        return dict(verified=True,receiptPage=HOST+'/checkout/thankyou/'+token,
+                    orderNumber=number,expires=q['deadline'])
 
 
 def verify_closed(engine,lot):
