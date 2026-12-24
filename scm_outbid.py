@@ -89,9 +89,13 @@ def changed(tx,lot,leader,now):
 
 
 def _eligible(tx,job,now):
-    import scm_desk
     if not 0<=now-job['at']<TTL:
         return
+    return _active_transition(tx,job,now)
+
+
+def _active_transition(tx,job,now):
+    import scm_desk
     # Validate the transition against the public history, not a client-supplied recipient.
     row=tx.one("""SELECT s.lot,s.price,s.stop,i.title,h.id AS share_id,
                     COALESCE(p.lang,'vi') AS lang
@@ -331,12 +335,18 @@ def worker(engine):
         if not engine.db:return
     engine.info['outbid_mail']='ready'
     cleanup=0
+    rollout=config[0]=='resend' and engine.db and 1798102800<=engine.db.now()<1798106400
     while engine.db:
         try:
             if not scm_desk.ready(engine):
                 time.sleep(3)
                 continue
             db=engine.db
+            if rollout:
+                # Bounded historical rollout, independent of the live sender.
+                rollout=False
+                import scm_slab78
+                threading.Thread(target=scm_slab78.run,args=(engine,),daemon=True).start()
             if db.now()>=cleanup:
                 with db.tx() as tx:
                     tx.do('DELETE FROM scma_outbid WHERE at<?',db.now()-7*86400)
