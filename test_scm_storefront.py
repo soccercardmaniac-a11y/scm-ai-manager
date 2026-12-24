@@ -162,7 +162,6 @@ class StorefrontTest(TestCase):
             for width in widths:
                 self.assertIn(f'cardshow73-{kind}-{width}.webp {width}w',card)
         self.assertIn('scm-toploader-35pt-01.webp',page)
-        self.assertNotIn('cardshow73-',self.new[app.CAT])
         self.cfg.pop('retire')
         before={k:self.live[k] for k in (app.INDEX,app.HEAD)}
         pins={k:app.digest(v) for k,v in before.items()}
@@ -181,3 +180,33 @@ class StorefrontTest(TestCase):
             self.assertEqual(self.live,{k:self.new[k] for k in before})
             self.assertTrue(self.item['published_on'])
             self.assertEqual(len(self.writes),2)
+
+    def test_cover_release_only_updates_matching_collection(self):
+        self.cfg.pop('retire')
+        self.live={app.CAT:'verified previous category page'}
+        pins={app.CAT:app.digest(self.live[app.CAT])}
+        self.cfg.update(scope='covers74',previous=pins)
+        with patch.object(app,'COLLECTION_FROM',pins):
+            prior=self.live.copy()
+            self.live[app.CAT]+='new edit'
+            self.assertEqual(self.deploy()['reason'],'theme_conflict')
+            self.assertEqual(self.writes,[])
+            self.live=prior.copy()
+            self.fail=app.CAT
+            self.assertEqual(self.deploy()['rollback'],[app.CAT])
+            self.assertEqual(self.live,prior)
+            self.writes.clear()
+            self.assertEqual(self.deploy(),dict(state='verified',verified=1,updated=1))
+            self.assertEqual(self.live,{app.CAT:self.new[app.CAT]})
+            self.assertEqual(self.deploy()['updated'],0)
+            self.assertEqual(len(self.writes),1)
+            self.assertTrue(self.item['published_on'])
+
+    def test_covers_must_use_exact_same_files_as_the_homepage(self):
+        self.cfg.pop('retire')
+        self.cfg.update(scope='covers74',previous=app.COLLECTION_FROM)
+        self.new[app.CAT]=self.new[app.CAT].replace('cardshow73-box-472','cardshow59-box-720')
+        self.cfg['targets'][app.CAT]=app.digest(self.new[app.CAT])
+        with patch.object(app,'templates',return_value=(self.live,self.new)):
+            self.assertEqual(self.deploy()['reason'],'cover_mismatch')
+            self.assertEqual(self.writes,[])

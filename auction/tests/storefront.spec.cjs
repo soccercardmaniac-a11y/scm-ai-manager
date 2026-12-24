@@ -24,11 +24,11 @@ function template(kind,shop){
  if(kind==='home')return read('home.bwt').split('{% assign scm_count')[0]+'</div></section></main>';
  const src=read('collection.bwt');
  const heading={single:'<span data-sc-en="Trading Cards">Thẻ lẻ</span>',box:'Box &amp; Pack',supplies:'<span data-sc-en="Supplies">Phụ kiện</span>'}[kind];
- const cover=src.match(new RegExp("assign sc_kind = '"+kind+"' %}\\s*{% assign sc_cover = '([^']+)'"))?.[1];
  const shell=src.slice(src.indexOf('<section class="s-ui s-wrap'),src.indexOf('{% paginate'))
   .replace(/{% if sc_kind == 'box' or sc_kind == 'single' %}([\s\S]*?){% endif %}/g,kind==='supplies'?'':'$1')
+  .replace(/{% if sc_kind == 'single' %}\s*(<img [^>]+>)\s*{% elsif sc_kind == 'box' %}\s*(<img [^>]+>)\s*{% endif %}/,kind==='single'?'$1':kind==='box'?'$2':'')
   .replace(/<h1 class="s-title">.*?<\/h1>/,'<h1 class="s-title">'+heading+'</h1>')
-  .replace(/{% if sc_kind == '' %}.*?{% else %}/s,'').replace(/{%.*?%}/g,'').replaceAll('{{ sc_kind }}',kind).replaceAll('{{ sc_cover }}',cover||'');
+  .replace(/{% if sc_kind == '' %}.*?{% else %}/s,'').replace(/{%.*?%}/g,'').replaceAll('{{ sc_kind }}',kind);
  return shell+(shop?'<div class="sc-shop"><article class="s-tile">Retail item</article></div>':'')+'</section>'
 }
 async function open(t,{kind='home',width=1366,en=false,shop=false,lots=sample,status=200,clock=false}={}){
@@ -49,7 +49,7 @@ async function open(t,{kind='home',width=1366,en=false,shop=false,lots=sample,st
   }
   if(r.url().startsWith(service+'show/')){
    const name=r.url().slice((service+'show/').length);
-   assert.match(name,/^cardshow(?:58-single|59-box)-(?:360|720)\.webp$/);
+   assert.match(name,/^cardshow73-(?:single-(?:360|720)|box-(?:360|472))\.webp$/);
    return route.fulfill({contentType:'image/webp',body:fs.readFileSync(path.join(__dirname,'../../storefront',name))})
   }
   if(r.resourceType()==='image')return route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="120" height="160"/>'});
@@ -194,6 +194,10 @@ test('real SCM Cardshow shelves use compact responsive covers and keep retail an
   const photos=page.locator('.sc-cover img,.sc-box img,.sc-single img');
   assert.equal(await photos.count(),kind==='home'?2:kind==='supplies'?0:1);
   if(kind==='supplies')continue;
+  if(kind!=='home'){
+   const full=kind==='single'?720:472;
+   assert.equal(await photos.getAttribute('srcset'),service+'show/cardshow73-'+kind+'-360.webp 360w, '+service+'show/cardshow73-'+kind+'-'+full+'.webp '+full+'w');
+  }
   assert.ok(await photos.evaluateAll(imgs=>imgs.every(img=>img.complete&&img.naturalWidth>0&&img.currentSrc.endsWith('-360.webp'))));
   for(const width of [320,390,560,620,768,1366,1920]){
    await page.setViewportSize({width,height:900});

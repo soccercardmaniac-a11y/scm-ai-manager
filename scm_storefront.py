@@ -35,6 +35,7 @@ BANNER_FROM = {
     INDEX: '789c31d92305018cd198c03dbf707d9d357daccfbf5d0e19fa632975ffff4c86',
     HEAD: '86182b35ab6dfc36b0165cd519a161e616f4b385d137c4c2fec39a42a0eb4500',
 }
+COLLECTION_FROM = {CAT: 'b69b053f49eafe0e6fb0fa22aa1c6d2256d1bbc9915e873919381bc921792885'}
 RETAIL = "{% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}"
 
 PRE = """{% assign sc_pre = false %}{% for sc_p in collections['pre-order'].products limit:50 %}{% unless sc_p.id == 100249666 %}{% assign sc_pre = true %}{% endunless %}{% endfor %}"""
@@ -136,7 +137,8 @@ def apply(client,api,asset,read_daka,report):
         return
     bases, targets = templates()
     scope = request.get('scope')
-    prior_hashes = {'cardshow59':CARD_SHOW_FROM,'notice67':NOTICE_FROM,'banner73':BANNER_FROM}.get(scope)
+    prior_hashes = {'cardshow59':CARD_SHOW_FROM,'notice67':NOTICE_FROM,'banner73':BANNER_FROM,
+                    'covers74':COLLECTION_FROM}.get(scope)
     check(request['targets']=={k:digest(v) for k,v in targets.items()}, 'artifact')
     check((prior_hashes and request.get('previous')==prior_hashes and 'retire' not in request)
           or ('scope' not in request and request.get('retire')==PID), 'artifact')
@@ -155,9 +157,13 @@ def apply(client,api,asset,read_daka,report):
         check(p['id']==PID and p['alias']==ALIAS and len(p['variants'])==1 and
               p['variants'][0]['sku']==SKU and Decimal(str(p['variants'][0]['price']))==199000,'product')
         return p
-    if scope=='banner73':
+    if scope in ('banner73','covers74'):
         from scm_featured import CARD_SHOW
-        images=set(re.findall(r'/scm/auction/show/([-a-z0-9]+\.webp)',targets[INDEX]))
+        def photos(key):
+            return set(re.findall(r'/scm/auction/show/([-a-z0-9]+\.webp)',targets[key]))
+        images=photos(INDEX)
+        if scope=='covers74':
+            check(photos(CAT)==images,'cover_mismatch')
         check(len(images)==4 and images.issubset(CARD_SHOW),'banner_files')
         for name in images:
             path=ROOT/'storefront'/name
@@ -166,7 +172,7 @@ def apply(client,api,asset,read_daka,report):
     if not prior_hashes:
         p=product()
     prior={}
-    selected=prior_hashes if scope in ('notice67','banner73') else targets
+    selected=prior_hashes if scope in ('notice67','banner73','covers74') else targets
     for k in selected:
         v=targets[k]
         report['asset']=k
