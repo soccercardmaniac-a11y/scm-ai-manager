@@ -134,7 +134,9 @@ class StorefrontTest(TestCase):
         self.assertEqual(app.digest(previous),app.NOTICE_FROM[app.HEAD])
         self.assertEqual(header.count('Săn thẻ đấu giá từ 1.000đ'),1)
         self.assertIn('Free Keep Stack',header)
-        self.assertIn('Ship gộp 20K',header)
+        self.assertIn('Gom nhiều thẻ, ship một lần khi cần',header)
+        self.assertIn('Ship một lần khi cần',header)
+        self.assertNotRegex(header[:header.index('{% assign sc_pre')],r'20[.,]000|20[Kk]')
         self.assertLess(header.index('sc-deals67'),header.index('<header'))
         self.cfg.pop('retire')
         self.cfg.update(scope='notice67',previous=app.NOTICE_FROM)
@@ -152,3 +154,30 @@ class StorefrontTest(TestCase):
             self.fail=app.HEAD
             self.assertEqual(self.deploy()['rollback'],[app.HEAD])
             self.assertEqual(self.live,before)
+
+    def test_banner_only_changes_home_and_header_and_preserves_supplies(self):
+        page=self.new[app.INDEX]
+        for kind,widths in (('box',(360,472)),('single',(360,720))):
+            card=page.split('<a class="sc-'+kind+'"',1)[1].split('</a>',1)[0]
+            for width in widths:
+                self.assertIn(f'cardshow73-{kind}-{width}.webp {width}w',card)
+        self.assertIn('scm-toploader-35pt-01.webp',page)
+        self.assertNotIn('cardshow73-',self.new[app.CAT])
+        self.cfg.pop('retire')
+        before={k:self.live[k] for k in (app.INDEX,app.HEAD)}
+        pins={k:app.digest(v) for k,v in before.items()}
+        self.cfg.update(scope='banner73',previous=pins)
+        with patch.object(app,'BANNER_FROM',pins):
+            self.live[app.HEAD]+='newer'
+            self.assertEqual(self.deploy()['reason'],'theme_conflict')
+            self.assertEqual(self.writes,[])
+            self.live=before.copy()
+            self.fail=app.HEAD
+            self.assertEqual(self.deploy()['rollback'],[app.HEAD,app.INDEX])
+            self.assertEqual(self.live,before)
+            self.writes.clear()
+            self.assertEqual(self.deploy(),dict(state='verified',verified=2,updated=2))
+            self.assertEqual(self.deploy()['updated'],0)
+            self.assertEqual(self.live,{k:self.new[k] for k in before})
+            self.assertTrue(self.item['published_on'])
+            self.assertEqual(len(self.writes),2)

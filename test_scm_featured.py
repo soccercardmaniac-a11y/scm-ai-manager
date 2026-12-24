@@ -30,7 +30,10 @@ class Featured(unittest.TestCase):
     def test_cardshow_assets_are_small_metadata_free_and_allowlisted(self):
         root = '/scm/auction/show/'
         with client(None) as c:
-            self.assertEqual(len(feed.CARD_SHOW),6)
+            self.assertEqual(len(feed.CARD_SHOW),10)
+            self.assertTrue({'cardshow73-box-360.webp','cardshow73-box-472.webp',
+                             'cardshow73-single-360.webp','cardshow73-single-720.webp'} <= feed.CARD_SHOW)
+            self.assertEqual(c.get(root+'cardshow73-box-720.webp').status_code,404)
             self.assertTrue({'cardshow59-box-360.webp','cardshow59-box-720.webp'} <= feed.CARD_SHOW)
             for name in feed.CARD_SHOW:
                 r = c.get(root + name)

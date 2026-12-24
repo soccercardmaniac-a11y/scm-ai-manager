@@ -16,8 +16,9 @@ from scm_ledger import Tx
 
 # Keep earlier immutable URLs working for visitors with cached templates.
 CARD_SHOW = frozenset(f'{cover}-{width}.webp'
-                      for cover in ('cardshow58-box', 'cardshow58-single', 'cardshow59-box')
-                      for width in (360, 720))
+                      for cover in ('cardshow58-box', 'cardshow58-single', 'cardshow59-box',
+                                    'cardshow73-single', 'cardshow73-box')
+                      for width in (360, 472 if cover=='cardshow73-box' else 720))
 
 
 def read_lots(db, now):

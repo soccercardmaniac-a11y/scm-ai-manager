@@ -30,6 +30,11 @@ CARD_SHOW_FROM = {
 }
 # Header-only announcement. Accept only the exact prior shared header.
 NOTICE_FROM = {HEAD: '1031f89b8dcc169b774c0dcaee57f75c0fda53a76272030ef0db54146ef6203d'}
+# Update the auction hero and shared announcement only, preserving category covers.
+BANNER_FROM = {
+    INDEX: '789c31d92305018cd198c03dbf707d9d357daccfbf5d0e19fa632975ffff4c86',
+    HEAD: '86182b35ab6dfc36b0165cd519a161e616f4b385d137c4c2fec39a42a0eb4500',
+}
 RETAIL = "{% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}"
 
 PRE = """{% assign sc_pre = false %}{% for sc_p in collections['pre-order'].products limit:50 %}{% unless sc_p.id == 100249666 %}{% assign sc_pre = true %}{% endunless %}{% endfor %}"""
@@ -131,7 +136,7 @@ def apply(client,api,asset,read_daka,report):
         return
     bases, targets = templates()
     scope = request.get('scope')
-    prior_hashes = {'cardshow59':CARD_SHOW_FROM,'notice67':NOTICE_FROM}.get(scope)
+    prior_hashes = {'cardshow59':CARD_SHOW_FROM,'notice67':NOTICE_FROM,'banner73':BANNER_FROM}.get(scope)
     check(request['targets']=={k:digest(v) for k,v in targets.items()}, 'artifact')
     check((prior_hashes and request.get('previous')==prior_hashes and 'retire' not in request)
           or ('scope' not in request and request.get('retire')==PID), 'artifact')
@@ -150,12 +155,20 @@ def apply(client,api,asset,read_daka,report):
         check(p['id']==PID and p['alias']==ALIAS and len(p['variants'])==1 and
               p['variants'][0]['sku']==SKU and Decimal(str(p['variants'][0]['price']))==199000,'product')
         return p
+    if scope=='banner73':
+        from scm_featured import CARD_SHOW
+        images=set(re.findall(r'/scm/auction/show/([-a-z0-9]+\.webp)',targets[INDEX]))
+        check(len(images)==4 and images.issubset(CARD_SHOW),'banner_files')
+        for name in images:
+            path=ROOT/'storefront'/name
+            check(path.is_file() and path.read_bytes()[8:12]==b'WEBP','banner_files')
     active()
     if not prior_hashes:
         p=product()
     prior={}
-    for k,v in targets.items():
-        if scope=='notice67' and k!=HEAD:continue
+    selected=prior_hashes if scope in ('notice67','banner73') else targets
+    for k in selected:
+        v=targets[k]
         report['asset']=k
         original=read(k)
         if digest(original)==digest(v):continue
@@ -180,7 +193,7 @@ def apply(client,api,asset,read_daka,report):
             check(read(k)==before,'edited')
             changed.append(k)
             put(k,targets[k])
-        report.update(state='verified',verified=1 if scope=='notice67' else len(targets),updated=len(changed))
+        report.update(state='verified',verified=len(selected),updated=len(changed))
         report.pop('asset',None)
     except Exception:
         report['rollback']=[]
