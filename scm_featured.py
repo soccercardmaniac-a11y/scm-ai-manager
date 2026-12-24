@@ -14,8 +14,10 @@ import scm_nonpayment
 from scm_identity import HOST
 from scm_ledger import Tx
 
-CARD_SHOW = frozenset(f'cardshow58-{kind}-{width}.webp'
-                      for kind in ('box', 'single') for width in (360, 720))
+# Keep earlier immutable URLs working for visitors with cached templates.
+CARD_SHOW = frozenset(f'{cover}-{width}.webp'
+                      for cover in ('cardshow58-box', 'cardshow58-single', 'cardshow59-box')
+                      for width in (360, 720))
 
 
 def read_lots(db, now):

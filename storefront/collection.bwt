@@ -4,9 +4,11 @@
 {% assign sc_shelf = collection %}
 {% if sc_alias == 'football-cards' or sc_alias == 'single-cards' or sc_label == 'football cards' or sc_label == 'single cards' %}
  {% assign sc_kind = 'single' %}
+ {% assign sc_cover = 'cardshow58-single' %}
  {% assign sc_shelf = collections['single-cards'] %}
 {% elsif sc_alias == 'box-pack' or sc_label == 'box & pack' %}
  {% assign sc_kind = 'box' %}
+ {% assign sc_cover = 'cardshow59-box' %}
 {% elsif sc_alias == 'accessories' or sc_label == 'accessories' %}
  {% assign sc_kind = 'supplies' %}
 {% endif %}
@@ -16,7 +18,7 @@
 <section class="s-ui s-wrap s-section sc-catalog">
 <div class="s-heading{% if sc_kind == 'box' or sc_kind == 'single' %} sc-cover{% endif %}">
  {% if sc_kind == 'box' or sc_kind == 'single' %}
- <img src="https://scm-ai-manager.onrender.com/scm/auction/show/cardshow58-{{ sc_kind }}-720.webp" srcset="https://scm-ai-manager.onrender.com/scm/auction/show/cardshow58-{{ sc_kind }}-360.webp 360w, https://scm-ai-manager.onrender.com/scm/auction/show/cardshow58-{{ sc_kind }}-720.webp 720w" sizes="(max-width:520px) 54vw, min(52vw,720px)" width="720" height="480" alt="" fetchpriority="high">
+ <img src="https://scm-ai-manager.onrender.com/scm/auction/show/{{ sc_cover }}-720.webp" srcset="https://scm-ai-manager.onrender.com/scm/auction/show/{{ sc_cover }}-360.webp 360w, https://scm-ai-manager.onrender.com/scm/auction/show/{{ sc_cover }}-720.webp 720w" sizes="(max-width:520px) 54vw, min(52vw,720px)" width="720" height="480" alt="" fetchpriority="high">
  {% endif %}
  <h1 class="s-title">{% if sc_kind == 'single' %}<span data-sc-en="Trading Cards">Thẻ lẻ</span>{% elsif sc_kind == 'box' %}Box &amp; Pack{% elsif sc_kind == 'supplies' %}<span data-sc-en="Supplies">Phụ kiện</span>{% elsif collection.name == 'All' %}Tất cả sản phẩm{% else %}{{ collection.name | escape }}{% endif %}</h1>
  {% if sc_kind == '' %}{% if collection.products.size > 1 %}{% include 'collection-sortby' %}{% endif %}

@@ -30,7 +30,8 @@ class Featured(unittest.TestCase):
     def test_cardshow_assets_are_small_metadata_free_and_allowlisted(self):
         root = '/scm/auction/show/'
         with client(None) as c:
-            self.assertEqual(len(feed.CARD_SHOW),4)
+            self.assertEqual(len(feed.CARD_SHOW),6)
+            self.assertTrue({'cardshow59-box-360.webp','cardshow59-box-720.webp'} <= feed.CARD_SHOW)
             for name in feed.CARD_SHOW:
                 r = c.get(root + name)
                 self.assertEqual(r.status_code,200)
@@ -42,7 +43,7 @@ class Featured(unittest.TestCase):
                 self.assertNotIn(b'EXIF',r.content)
                 self.assertNotIn(b'XMP ',r.content)
                 self.assertEqual(c.head(root+name).content,b'')
-            for name in ['release.json','p06.HEIC','home.bwt','cardshow58-box-721.webp']:
+            for name in ['release.json','p06.HEIC','home.bwt','cardshow58-box-721.webp','cardshow59-box-721.webp','cardshow59-single-720.webp']:
                 self.assertEqual(c.get(root+name).status_code,404)
 
     def test_static_spotlight_is_only_the_approved_front_without_a_live_auction(self):

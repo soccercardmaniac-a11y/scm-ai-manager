@@ -104,7 +104,7 @@ class StorefrontTest(TestCase):
         self.live.update(self.new)
         self.live.update(previous)
         self.cfg.pop('retire')
-        self.cfg.update(scope='cardshow58',previous=pins)
+        self.cfg.update(scope='cardshow59',previous=pins)
         with patch.object(app,'CARD_SHOW_FROM',pins):
             self.assertEqual(self.deploy()['updated'],2)
             self.assertEqual(self.live,self.new)
@@ -119,7 +119,7 @@ class StorefrontTest(TestCase):
 
     def test_cardshow_manifest_never_migrates_base_sapo(self):
         self.cfg.pop('retire')
-        self.cfg.update(scope='cardshow58',previous=app.CARD_SHOW_FROM)
+        self.cfg.update(scope='cardshow59',previous=app.CARD_SHOW_FROM)
         for key in (app.CAT,app.INDEX):
             base=self.live[key]
             self.live.update(self.new)

@@ -25,8 +25,8 @@ SEARCH = 'templates/search.bwt'
 # Read back from the last live storefront release. The Cardshow job cannot
 # re-install base theme files, touch the catalog or overwrite later shop edits.
 CARD_SHOW_FROM = {
-    CAT: '7299a18118baf70c10b77f6c5b8a43542044963da894758360ade1826f3a8800',
-    INDEX: 'c46ff37d8d0e096d1dc00a738e2ce8cb1e3324df622a3fc79aa70444f434d339',
+    CAT: 'c7f6e1d9de7ce1e9288a86e64e54379d216bdc1acd578e7f88ee4eda8bf49cc2',
+    INDEX: '05e21d14a6c9532c785c0e04a79ceca2cf4fc9843f420cb94afa48046bbeec78',
 }
 RETAIL = "{% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}"
 
@@ -127,7 +127,7 @@ def apply(client,api,asset,read_daka,report):
         report['state']='expired'
         return
     bases, targets = templates()
-    cardshow = request.get('scope')=='cardshow58'
+    cardshow = request.get('scope')=='cardshow59'
     check(request['targets']=={k:digest(v) for k,v in targets.items()}, 'artifact')
     check((cardshow and request.get('previous')==CARD_SHOW_FROM and 'retire' not in request)
           or ('scope' not in request and request.get('retire')==PID), 'artifact')
