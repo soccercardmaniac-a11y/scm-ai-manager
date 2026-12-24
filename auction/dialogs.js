@@ -1,5 +1,73 @@
 // Optional dialogs. Keep the Sapo template small and regular bidding independent of these actions.
-export function open(name,item,{make,button,p,pair,show,submit,labelOf,vnd,when,steps,state,sharePath}){
+export function open(name,item,{make,button,p,pair,show,submit,labelOf,vnd,when,steps,state,sharePath,en,logged,login,ask,lock,problem,body,emailLabel}){
+function range({low,high,setPrice}){
+ const form=make('form'),error=p('');
+ function field(name,value){
+  const label=make('label',name),input=make('input');
+  input.inputMode='numeric';input.placeholder='Không giới hạn';input.value=value===null?'':value.toLocaleString('vi-VN');
+  label.append(input);form.append(label);return input
+ }
+ const from=field('Từ (₫)',low),to=field('Đến (₫)',high);
+ const apply=make('button','Áp dụng','sl-btn');
+ form.append(error,apply,button('Bỏ khoảng giá',()=>setPrice(null,null),'sl-btn sl-alt'));
+
+ const read=input=>{
+  const s=input.value.trim();
+  return !s?null:/^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(s)?Number(s.replaceAll('.','')):NaN
+ };
+ form.onsubmit=e=>{
+  e.preventDefault();
+  const a=read(from),b=read(to);
+  if([a,b].some(x=>x!==null&&!Number.isSafeInteger(x)))error.textContent='Nhập số tiền bằng đồng, ví dụ 100.000.';
+  else if(a!==null&&b!==null&&a>b)error.textContent='Giá thấp nhất không được cao hơn giá cao nhất.';
+  else setPrice(a,b)
+ };
+ error.setAttribute('role','alert');error.className='sl-range-error';form.className='sl-range';
+ show('Khoảng giá',p('Lọc theo giá đang hiển thị, bao gồm cả hai mốc.'),form)
+}
+
+function mail(saved=false){
+ const t=(vi,english)=>en?english:vi;
+ const title=t('Email khi bị vượt giá','Outbid emails');
+ if(!logged)return show(title,p(t('Đăng nhập để thay đổi thông báo đấu giá.','Sign in to manage your auction alerts.')),login(t('Đăng nhập SCM','Sign in to SCM')));
+ if(state.manager)return show(title,p(t('Thông báo này dành cho người đặt giá.','These alerts are for bidders.')));
+ const prefs=state.outbidMail;
+ if(typeof prefs?.enabled!=='boolean'||typeof prefs.available!=='boolean')
+  return show(title,p(t('Chưa tải được cài đặt. Hãy đóng và cập nhật lại trang.','Settings could not be loaded. Close this window and refresh the page.')));
+ const {enabled,available}=prefs;
+ const status=make('div',undefined,'sl-state');
+ status.setAttribute('role','status');
+ if(saved)status.textContent=enabled?t('Đã bật email khi bị vượt giá.','Outbid emails turned on.'):t('Đã tắt email khi bị vượt giá.','Outbid emails turned off.');
+ const copy=available?t('Khi có người vượt giá của bạn, email sẽ cho biết giá hiện tại, giờ chốt và đường dẫn đặt giá lại.','When you lose the lead, the email shows the current price, closing time and a link to bid again.')
+  :t('SCM đang tạm dừng gửi email khi bị vượt giá.','Outbid emails are temporarily paused.');
+ const rows=[p(copy),pair(t('Nhận thông báo','Email notifications'),enabled?t('Đang bật','On'):t('Đã tắt','Off'))];
+ if(available&&state.email?.present)rows.push(p(emailLabel()));
+ if(saved)rows.push(status);
+ if(available||enabled){
+  const save=button(enabled?t('Tắt thông báo','Turn off alerts'):t('Bật thông báo','Turn on alerts'),async()=>{
+   if(save.disabled||!body.contains(save))return;
+   const error=document.getElementById('sl-error');
+   save.disabled=true;lock(true);status.hidden=true;error.textContent='';
+   save.textContent=t('Đang lưu…','Saving…');
+   try{
+    const reply=await ask('outbidMail',{enabled:!enabled,lang:en?'en':'vi'},true);
+    if(!body.contains(save))return;
+    const next=reply.outbidMail;
+    if(next?.enabled!==!enabled||typeof next.available!=='boolean')throw Error('service');
+    state.outbidMail=next;
+    mail(true);
+   }catch(e){
+    if(!body.contains(save))return;
+    save.disabled=false;save.textContent=label;
+    if(e.message==='session')problem(e);
+    else error.textContent=t('Chưa xác nhận được thay đổi. Hãy thử lại.','The change could not be confirmed. Please try again.');
+   }finally{lock(false)}
+  },enabled?'sl-btn sl-alt':'sl-btn');
+  const label=save.textContent;
+  rows.push(save);
+ }
+ show(title,...rows)
+}
 function history(){
  const rows=state.wallet.history||[];
  const list=rows.map(r=>pair(r.name+(r.lot?' · '+r.lot:'')+' · '+when(r.at),r.amount?(r.amount>0?'+':'')+vnd(r.amount):r.held<0?vnd(-r.held)+' từ cọc':r.pending<0?vnd(-r.pending):'Đã ghi nhận'));
@@ -45,5 +113,5 @@ function share(i){
    catch(e){if(e.name!=='AbortError')result.textContent='Bạn có thể sao chép liên kết ở trên.'}
   },'sl-btn sl-alt'))
 }
- return {history,withdraw,recent,priceGuide,share}[name](item)
+ return {history,withdraw,recent,priceGuide,share,mail,range}[name](item)
 }

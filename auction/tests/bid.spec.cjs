@@ -12,10 +12,10 @@ const lot={sale:true,proxy:true,deposit:0,id:'box',title:'DAKA Barcelona 2025–
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined})});
 after(async()=>{if(browser)await browser.close()});
-async function shop(t,{logged=true,manager=false,lots=[{...lot}],wallet=null,phone=confirmed,email=emailOnFile,clock=false,change,path='/dau-gia',width=375}={}){
+async function shop(t,{logged=true,manager=false,lots=[{...lot}],wallet=null,phone=confirmed,email=emailOnFile,outbidMail,clock=false,change,path='/dau-gia',width=375}={}){
  const page=await browser.newPage({viewport:{width,height:832}}),calls=[],errors=[];
  const state={verified:logged,manager,live:true,opened:false,lots,wallet,now};
- if(logged&&!manager)Object.assign(state,{phone,email});
+ if(logged&&!manager)Object.assign(state,{phone,email,outbidMail});
  page.setDefaultTimeout(2800);page.on('pageerror',e=>errors.push(e.message));
  const html=markup.replace(/{% comment %}.*{% endcomment %}/,'')
   .replace(/{% assign scm_page[\s\S]*?{% endif %}/,()=>logged?proof(1):'<span id="sl-page" hidden>1</span>')
@@ -85,7 +85,7 @@ test('signed-in customer without wallet submits private maximum only after expli
  await field.fill('32783');await click('Xem lại giá');assert.match(await page.locator('#sl-body').innerText(),/12 giờ từ lúc thắng/);assert.match(await page.locator('#sl-body').innerText(),/vĩnh viễn/);await click('Sửa giá');await click('Xem lại giá');
  assert.deepEqual(calls.map(r=>r.op),['challenge','view']);
  await click('Xác nhận đặt giá');await page.waitForSelector('#sl-modal',{state:'hidden'});
- const req=calls.find(r=>r.op==='offer');assert.deepEqual(Object.keys(req).sort(),['key','lot','op','price','proof','terms','version']);assert.equal(req.terms,'responsibility-v1');
+ const req=calls.find(r=>r.op==='offer');assert.deepEqual(Object.keys(req).sort(),['key','lang','lot','op','price','proof','terms','version']);assert.equal(req.lang,'vi');assert.equal(req.terms,'responsibility-v1');
  assert.equal(req.price,32783);assert.equal(req.version,3);assert.equal(req.lot,lot.id);assert.match(req.key,/^[0-9a-f-]{36}$/);assert.equal(req.proof.responses.length,2);
  assert.match(await page.locator('#sl-notice').innerText(),/Bạn đang dẫn đầu/);
  for(const mode of ['Tất cả','Của tôi','Lưới','Đang mở']){
@@ -707,7 +707,7 @@ test('batch selection survives filters and refresh, then a single confirmation r
  const table=page.locator('#sl-batch-results');await table.waitFor();
  assert.equal(submitted(calls).length,1);
  const [req]=submitted(calls);
- assert.equal(req.op,'offerBatch');assert.equal(req.price,60000);assert.equal(req.terms,'responsibility-v1');
+ assert.equal(req.op,'offerBatch');assert.equal(req.lang,'vi');assert.equal(req.price,60000);assert.equal(req.terms,'responsibility-v1');
  assert.match(req.key,/^[0-9a-f-]{36}$/);assert.equal(req.proof.responses.length,2);
  assert.deepEqual(req.items.slice().sort((a,b)=>a.lot.localeCompare(b.lot)),[{lot:'box',version:4},{lot:'card',version:1},{lot:'pack',version:6}]);
  const result=id=>table.locator('tr[data-result-lot="'+id+'"]');
@@ -757,6 +757,7 @@ test('English batch review and results on mobile keep seller titles, distinct po
  await page.locator('#sl-batch-confirm').click();
  const results=page.locator('#sl-batch-results');
  await results.waitFor();
+ assert.equal(submitted(calls)[0].lang,'en');
  assert.match(await results.locator('tr[data-result-lot="box"]').innerText(),/winning/i);
  assert.match(await results.locator('tr[data-result-lot="box"]').innerText(),/Đang mở/);
  assert.match(await results.locator('tr[data-result-lot="two"]').innerText(),/outbid/i);
@@ -1010,4 +1011,82 @@ test('pending combined orders use the first deadline even on a later win',async 
  await page.waitForURL('https://shop.test/dau-gia?lang=en');
  await page.locator('#sl-filters [data-filter=wins]').click();
  await page.locator('.sl-lot').getByText(/Combined payment due by/).waitFor()
+});
+
+test('outbid email preferences save only after verified confirmation and never place an offer',async t=>{
+ const prefs={available:true,enabled:true};
+ let attempts=0;
+ const {page,calls,click}=await shop(t,{width:320,outbidMail:prefs,change:(req,s)=>{
+  assert.equal(req.op,'outbidMail');
+  assert.equal(req.lang,'vi');
+  assert.equal(req.proof.responses.length,2);
+  assert.deepEqual(Object.keys(req).sort(),['enabled','lang','op','proof']);
+  if(!attempts++)return {verified:true,outbidMail:s.outbidMail};
+  s.outbidMail={available:true,enabled:req.enabled};
+  return {verified:true,outbidMail:s.outbidMail}
+ }});
+ assert.ok(await mobileFits(page));
+ await click('Thông báo');
+ await page.getByRole('button',{name:'Tắt thông báo'}).waitFor();
+ assert.match(await page.locator('#sl-body').innerText(),/s•••@e•••.test/);
+ assert.ok(await mobileFits(page));
+ assert.equal(calls.some(c=>c.op==='outbidMail'),false);
+ await click('Tắt thông báo');
+ await page.locator('#sl-error').filter({hasText:'Chưa xác nhận'}).waitFor();
+ assert.doesNotMatch(await page.locator('#sl-body').innerText(),/Đã tắt/);
+ await page.getByRole('button',{name:'Tắt thông báo'}).evaluate(b=>{b.click();b.click()});
+ await page.getByText('Đã tắt email khi bị vượt giá.').waitFor();
+ assert.equal(attempts,2);
+ await click('Đóng');await click('Thông báo');await click('Bật thông báo');
+ await page.getByText('Đã bật email khi bị vượt giá.').waitFor();
+ assert.deepEqual(calls.filter(c=>c.op==='outbidMail').map(c=>c.enabled),[false,false,true]);
+ assert.equal(submitted(calls).length,0)
+});
+test('outbid email settings stay private and paused alerts can still be turned off through the email link',async t=>{
+ const paused={available:false,enabled:true};
+ for(const options of [{logged:false},{manager:true},{outbidMail:paused},{}]){
+  const {page,calls}=await shop(t,options);
+  assert.ok(await page.locator('#sl-mail').isHidden());
+  assert.equal(calls.some(c=>c.op==='outbidMail'),false)
+ }
+ const path='/dau-gia?thong-bao=1&lang=en';
+ const guest=await shop(t,{path,logged:false});
+ const login=guest.page.locator('#sl-body a');
+ await login.waitFor();
+ const redirect='/account/login?returnUrl='+encodeURIComponent(path);
+ assert.equal(await login.getAttribute('href'),redirect);
+ assert.equal(await guest.page.locator('[data-scm-account="guest"]').getAttribute('href'),redirect);
+ assert.equal(guest.calls.some(c=>c.op!=='view'),false);
+ const {page,click,calls}=await shop(t,{path,width:320,outbidMail:paused,change:(req,s)=>{
+  assert.equal(req.enabled,false);assert.equal(req.lang,'en');
+  s.outbidMail={available:false,enabled:false};
+  return {verified:true,outbidMail:s.outbidMail}
+ }});
+ await page.getByText('Outbid emails are temporarily paused.').waitFor();
+ assert.ok(await mobileFits(page));
+ assert.equal(calls.some(c=>c.op==='outbidMail'),false);
+ await click('Turn off alerts');
+ await page.getByText('Outbid emails turned off.').waitFor();
+ assert.equal(await page.getByRole('button',{name:'Turn on alerts'}).count(),0);
+ assert.equal(calls.filter(c=>c.op==='outbidMail').length,1);
+ assert.equal(submitted(calls).length,0)
+});
+test('an English bidder can enable outbid emails from the item view and place an ordinary bid in English',async t=>{
+ const item={...lot,shareCode:10097};
+ const {page,click,calls}=await shop(t,{path:'/dau-gia?page=10097&lang=en',lots:[item],width:1366,
+  outbidMail:{available:true,enabled:false},change:(req,s)=>{
+   if(req.op==='outbidMail'){
+    s.outbidMail={available:true,enabled:true};
+    return {verified:true,outbidMail:s.outbidMail}
+   }
+   return s
+  }});
+ await click('Alerts');
+ await click('Turn on alerts');
+ await page.getByText('Outbid emails turned on.').waitFor();
+ await click('Close');await click('Place bid');
+ await page.locator('#sl-body form button[type="submit"]').click();
+ await page.locator('#sl-body .sl-btn:not(.sl-alt)').click();
+ await page.locator('#sl-modal').waitFor({state:'hidden'});
+ assert.deepEqual(calls.filter(c=>!['view','challenge'].includes(c.op)).map(c=>[c.op,c.lang]),[['outbidMail','en'],['offer','en']])
 });

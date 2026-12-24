@@ -18,6 +18,19 @@ Khách đăng nhập bằng bất kỳ phương thức nào đều cần có ema
 
 Hiện khách không cần mã SMS hay mã cấp thủ công. Số tự khai chưa được xác thực và không dùng làm bằng chứng sở hữu số. Muốn yêu cầu xác minh lại khi đã chuẩn bị dịch vụ, đặt `SCM_BID_PHONE_VERIFY=1`. Việc thêm khóa SMS riêng lẻ không tự đổi điều kiện trả giá.
 
+## Email khi bị vượt giá
+
+Khi một người khác giành vị trí dẫn đầu, SCM báo cho người vừa bị vượt. Quy tắc này áp dụng cho cả lượt đơn và hàng loạt. Tự nâng Max Bid, lần đầu đặt thấp hơn người dẫn hoặc vẫn dẫn nhờ giá tự động đều không phát thư. Thư dùng ngôn ngữ đã lưu khi đặt giá và chỉ hiển thị thông tin công khai. Nút Đặt giá lại mở phiên để khách xác nhận.
+
+Trong Render, mở dịch vụ SCM AI Manager → Environment. Cấu hình một trong hai cách sau và triển khai lại. Giữ thông tin bí mật trong Render.
+
+- Resend — xác minh tên miền scmhobbystore.com rồi đặt `SCM_OUTBID_RESEND_KEY` bằng khóa chỉ có quyền gửi của tên miền này. Địa chỉ gửi là dau-gia@scmhobbystore.com.
+- Gmail — đặt `SCM_OUTBID_GMAIL_USER` bằng địa chỉ Gmail của cửa hàng và `SCM_OUTBID_GMAIL_APP_PASSWORD` bằng mật khẩu ứng dụng riêng cho SCM.
+
+Nếu thiếu cấu hình hoặc có cả hai loại khóa, hệ thống ngừng tạo thông báo. Chỉ sự kiện mới sau khi bật mới được xếp hàng. Trạng thái `outbid_mail=ready` cho biết tiến trình đã sẵn sàng, chưa xác nhận thư tới hộp thư khách. Có thể tắt gửi bằng cách gỡ khóa và triển khai lại.
+
+Khách đăng nhập tại `/dau-gia?thong-bao=1` để bật hoặc tắt email cho tài khoản của mình. Mặc định bật khi có dịch vụ gửi. Hệ thống bỏ qua email đang chờ nếu khách đã tắt, giành lại vị trí dẫn đầu, phiên đã đóng hoặc sự kiện quá 5 phút. Mỗi sự kiện thử tối đa 4 lần khi lỗi tạm thời. Nhật ký hàng chờ được dọn sau 7 ngày, không lưu địa chỉ hoặc nội dung thư trong hàng chờ.
+
 ## Cấu hình OTP khi kích hoạt lại
 
 Tạo [dự án eOTP](https://eotp.com.vn/app/register) cho website `scmhobbystore.com`. Chọn tích hợp API, SMS, 6 chữ số và 300 giây. Cần dự án đã duyệt, tắt chế độ thử và đủ số dư trước khi dùng. Xem [hướng dẫn eOTP](https://eotp.com.vn/docs/).

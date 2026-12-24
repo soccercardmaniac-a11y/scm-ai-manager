@@ -11,6 +11,7 @@ import re
 import sqlite3
 
 from scm_identity import Stop, require
+import scm_outbid
 
 
 DAY = 86400
@@ -275,6 +276,7 @@ def place(tx, cid, request, t, *, require_terms=False):
     if require_terms:
         require(request.get('terms')==scm_nonpayment.TERMS,'terms',409)
     _apply_offer(tx, cid, request, t)
+    scm_outbid.language(tx,cid,request.get('lang'))
 
 
 def place_batch(tx, cid, request, now):
@@ -286,7 +288,7 @@ def place_batch(tx, cid, request, now):
     import scm_nonpayment
     opid = _offer_key(cid, request)
     require(request.get('op') == 'offerBatch' and
-            request.keys() <= {'op','proof','key','terms','price','items'}, 'invalid')
+            request.keys() <= {'op','proof','key','terms','price','items','lang'}, 'invalid')
     require(request.get('terms') == scm_nonpayment.TERMS, 'terms')
     items = request.get('items')
     require(type(items) is list and 1 <= len(items) <= BATCH_LIMIT, 'invalid')
@@ -325,6 +327,8 @@ def place_batch(tx, cid, request, now):
             tx.do('RELEASE batch_item')
         tx.do('INSERT INTO scma_sale_batch(cid,opid,digest,errors,at) VALUES(?,?,?,?,?)',
               cid, opid, digest, json.dumps(errors), now())
+        if None in errors:
+            scm_outbid.language(tx,cid,request.get('lang'))
     return [dict(lot=item['lot'],accepted=False,error=reason) if reason else
             dict(lot=item['lot'],accepted=True) for item,reason in zip(items,errors)]
 
@@ -365,6 +369,7 @@ def _apply_offer(tx, cid, request, t):
     require(tx.do("""UPDATE scma_sale SET leader=?,price=?,bids=bids+1
                      WHERE lot=? AND status='open' AND bids=? AND stop>?""",
                   first['cid'], standing, key, version, t).rowcount == 1, 'price')
+    scm_outbid.changed(tx,lot,first['cid'],t)
 
 
 def _status(row, t):

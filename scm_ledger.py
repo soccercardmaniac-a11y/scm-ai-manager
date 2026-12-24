@@ -10,6 +10,7 @@ import scm_exercise
 import scm_proxy
 import scm_categories,scm_nonpayment
 import scm_auctions,scm_winpay,scm_phone,scm_signup,scm_contact
+import scm_outbid
 SCHEMA="""
 CREATE TABLE IF NOT EXISTS scma_member(cid TEXT PRIMARY KEY,created BIGINT NOT NULL,free BIGINT DEFAULT 0 NOT NULL CHECK(free>=0),held BIGINT DEFAULT 0 NOT NULL CHECK(held>=0),wait BIGINT DEFAULT 0 NOT NULL CHECK(wait>=0));
 CREATE TABLE IF NOT EXISTS scma_lot(id TEXT PRIMARY KEY,title TEXT NOT NULL,image TEXT NOT NULL,start BIGINT NOT NULL,stop BIGINT NOT NULL,opening BIGINT NOT NULL CHECK(opening>=1000000),step BIGINT NOT NULL CHECK(step>0),status TEXT NOT NULL,leader TEXT,price BIGINT NOT NULL,bids BIGINT NOT NULL DEFAULT 0,due BIGINT,paid INTEGER NOT NULL DEFAULT 0,variant TEXT,sku TEXT);
@@ -110,7 +111,7 @@ class Ledger:
                                scm_categories.SCHEMA,scm_nonpayment.SCHEMA,scm_partner.SCHEMA,
                                scm_partner_catalog.SCHEMA,scm_partner_orders.SCHEMA,
                                scm_partner_finance.SCHEMA,scm_partner_stack.SCHEMA,scm_partner_stock.SCHEMA,
-                               scm_stack_ship.SCHEMA):
+                               scm_stack_ship.SCHEMA,scm_outbid.SCHEMA):
                     for cmd in schema.split(';'):
                         if cmd.strip():tx.do(cmd)
     @contextmanager
@@ -496,6 +497,7 @@ class Ledger:
                     out['paymentHours']=scm_auctions.PAYMENT_HOURS
                     if cid:out['auctionBanned']=scm_nonpayment.blocked(tx,cid)
                     if cid:out['phone']=scm_phone.status(tx,cid,t)
+                    if cid:out['outbidMail']=scm_outbid.preference(tx,cid)
                     out.pop('pilot',None)
                     if out.get('wallet'):
                         w=out['wallet']
@@ -651,6 +653,7 @@ class Engine:
                         offers=scm_auctions.place_batch(tx,cid,data,self.db.now)
                     else:
                         scm_auctions.place(tx,cid,data,t,require_terms=True)
+                if scm_outbid.available():scm_outbid.wake.set()
                 result=dict(self.db.snapshot(cid),email=contact)
                 if op=='offerBatch':result['offerResults']=offers
                 scm_contact.with_sapo_phone(result['phone'],sapo_mask)
@@ -715,6 +718,7 @@ class Engine:
                 Thread(target=scm_winpay.worker,args=(self,),daemon=True).start()
                 Thread(target=scm_winpay.catalog_worker,args=(self,),daemon=True).start()
                 Thread(target=dispatch_worker,args=(self,),daemon=True).start()
+                Thread(target=scm_outbid.worker,args=(self,),daemon=True).start()
             Thread(target=worker,args=(self,),daemon=True).start()
         last_audit=0
         last_read=0

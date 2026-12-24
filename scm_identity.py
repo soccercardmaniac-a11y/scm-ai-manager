@@ -149,7 +149,7 @@ def install(mcp,key,secret,info,engine):
             from scm_signup import action as signup
             require(engine and engine.ready() and getattr(engine.db,'bid_mode',False),'sms_unavailable',503)
             return signup(engine.db,secret,data)
-        require(type(action) is str and action in ('role','emailSave','phoneSave','phoneRequest','phoneConfirm','offer','offerBatch','winCheckout','winBatch','winReceipt','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
+        require(type(action) is str and action in ('role','outbidMail','emailSave','phoneSave','phoneRequest','phoneConfirm','offer','offerBatch','winCheckout','winBatch','winReceipt','view','open','bid','practiceBid','join','topup','maxBid','withdraw','revoke','pay','holdTest','checkout','directQR'),'invalid',400)
         if not data.get('proof') and action=='view':
             if engine and engine.ready():return engine.public()
             return dict(verified=False,opened=False,live=False,lots=[],now=int(time.time()))
@@ -165,6 +165,11 @@ def install(mcp,key,secret,info,engine):
         require(not manager or action not in ('emailSave','phoneSave','bid','offer','offerBatch','winCheckout','winBatch','winReceipt'),'owner_bid',403)
         if engine and engine.ready():
             email=None
+            if action=='outbidMail':
+                import scm_outbid
+                require(not manager,'forbidden',403)
+                require(getattr(engine.db,'bid_mode',False),'offline')
+                return scm_outbid.save(engine.db,cid,data)
             if action in ('emailSave','phoneSave'):
                 require(getattr(engine.db,'bid_mode',False),'offline')
                 from scm_contact import save, save_phone
@@ -213,6 +218,7 @@ def install(mcp,key,secret,info,engine):
                 result['email']=email
                 if result.get('phone'):with_sapo_phone(result['phone'],sapo_mask)
             if manager:
+                result.pop('outbidMail',None)
                 phone=result.pop('phone',None)
                 if phone:result['phoneMode']=phone.get('mode')
             if action=='view' and data.get('desk') is True and not os.environ.get('SCM_AUCTION_OWNER_REF'):

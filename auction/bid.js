@@ -80,6 +80,7 @@ async function freshTicket(){
 }
 async function ask(op='view',data={},renew=false){
  const payload={...data,op,proof:await ticket(renew)};
+ if(op==='offer'||op==='offerBatch')payload.lang=en?'en':'vi';
  const control=new AbortController();const timer=setTimeout(()=>control.abort(),op==='phoneRequest'?50000:27000);
  try{
   const result=await fetch(api,{method:'POST',credentials:'omit',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error',headers:{'content-type':'application/json'},body:JSON.stringify(payload),signal:control.signal});
@@ -93,7 +94,7 @@ async function ask(op='view',data={},renew=false){
 async function dialog(name,item){
  try{
   const m=await import(base+'dialogs.js?v=1');
-  if(state&&!busy&&!modal.open)m.open(name,item,{make,button,p,pair,show,submit,labelOf,vnd,when,steps,state,sharePath})
+  if(state&&!busy&&!modal.open)m.open(name,item,{make,button,p,pair,show,submit,labelOf,vnd,when,steps,state,sharePath,en,logged,login,ask,lock,problem,body,emailLabel})
  }catch{message(msg.service)}
 }
 const labelOf=i=>i.practice?i.title.replace(/^\[Thử (?:2 phút|đến hết ngày)\] /,''):(i.title||'Sản phẩm đấu giá');
@@ -182,7 +183,11 @@ const validCode=n=>Number.isInteger(n)&&n>10000&&n<100000000;
 const pageNumber=params.get('page');
 const target=/^[1-9]\d{4,7}$/.test(pageNumber)?Number(pageNumber):0;
 const direct=validCode(target);
-const loginPath='/account/login?returnUrl='+(direct?encodeURIComponent(sharePath(target)):verifyVisit?encodeURIComponent(verifyPath):en?encodeURIComponent(home):home);
+const mailVisit=!direct&&!verifyVisit&&params.get('thong-bao')==='1';
+let mailStart=mailVisit;
+const mail=button(en?'Alerts':'Thông báo',()=>dialog('mail'),'sl-link');
+mail.hidden=true;mail.id='sl-mail';pick('cart').before(mail);
+const loginPath='/account/login?returnUrl='+(mailVisit?encodeURIComponent('/dau-gia?thong-bao=1'+(en?'&lang=en':'')):direct?encodeURIComponent(sharePath(target)):verifyVisit?encodeURIComponent(verifyPath):en?encodeURIComponent(home):home);
 const login=label=>link(label,loginPath);
 const contactOnly=()=>state?.phone?.mode==='contact';
 const phoneOK=()=>state?.phone?.verified===true||contactOnly()&&state.phone.present===true;
@@ -228,7 +233,7 @@ function tick(){
  if(state&&(expired||clock()>=nextClose)){render();syncPhone();if(!busy&&!reading)reload()}
 }
 function clearPersonal(){
- batch?.reset();batchToggle.hidden=true;
+ batch?.reset();batchToggle.hidden=mail.hidden=true;
  state=null;proof=null;last=0;misses=0;message('');renderKey='';readSequence++;
  phoneScreen='';phoneSignature='';phoneBlocked=false;
  for(const b of pick('filters').children)delete b.dataset.n;
@@ -536,31 +541,7 @@ function menu(name,values){
 const order=menu('Sắp xếp',{default:'Sắp xếp mặc định',end:'Kết thúc sớm nhất',start:'Mới mở nhất',up:'Giá thấp đến cao',down:'Giá cao đến thấp',popular:'Nhiều lượt đặt nhất'});
 const kind=menu('Loại sản phẩm',{'':'Loại sản phẩm',...kinds});
 const query=make('input');query.type='search';query.placeholder='Tìm theo tên phiên';query.setAttribute('aria-label',query.placeholder);query.oninput=refreshList;
-const priceButton=button('Khoảng giá',()=>{
- const form=make('form'),error=p('');
- function field(name,value){
-  const label=make('label',name),input=make('input');
-  input.inputMode='numeric';input.placeholder='Không giới hạn';input.value=value===null?'':value.toLocaleString('vi-VN');
-  label.append(input);form.append(label);return input
- }
- const from=field('Từ (₫)',low),to=field('Đến (₫)',high);
- const apply=make('button','Áp dụng','sl-btn');
- form.append(error,apply,button('Bỏ khoảng giá',()=>setPrice(null,null),'sl-btn sl-alt'));
- function setPrice(a,b){low=a;high=b;modal.close();refreshList()}
- const read=input=>{
-  const s=input.value.trim();
-  return !s?null:/^(?:\d+|\d{1,3}(?:\.\d{3})+)$/.test(s)?Number(s.replaceAll('.','')):NaN
- };
- form.onsubmit=e=>{
-  e.preventDefault();
-  const a=read(from),b=read(to);
-  if([a,b].some(x=>x!==null&&!Number.isSafeInteger(x)))error.textContent='Nhập số tiền bằng đồng, ví dụ 100.000.';
-  else if(a!==null&&b!==null&&a>b)error.textContent='Giá thấp nhất không được cao hơn giá cao nhất.';
-  else setPrice(a,b)
- };
- error.setAttribute('role','alert');error.className='sl-range-error';form.className='sl-range';
- show('Khoảng giá',p('Lọc theo giá đang hiển thị, bao gồm cả hai mốc.'),form)
-},'sl-price-filter');
+const priceButton=button('Khoảng giá',()=>dialog('range',{low,high,setPrice(a,b){low=a;high=b;modal.close();refreshList()}}),'sl-price-filter');
 for(const [mode,label,path] of [[false,'Danh sách','M3 5h18M3 12h18M3 19h18'],[true,'Lưới','M3 3h7v7H3zM14 3h7v7h-7zM3 14h7v7H3zM14 14h7v7h-7z']]){
  const b=button('',()=>{
   grid=mode;refreshList();
@@ -664,6 +645,7 @@ function lot(i){
 }
 const filters=[['all','Tất cả'],['open','Đang mở'],['mine','Của tôi'],['winning',en?'Winning':'Đang thắng'],['outbid',en?'Outbid':'Đang thua'],['wins','Đã thắng']];
 const positionOf=i=>logged&&state.verified&&!state.manager&&!stale()&&active(i)?i.leading?'winning':i.myMax>0?'outbid':'':'';
+function lock(v){busy=v;if(v)readSequence++;root.querySelector('[data-sl="close"]').disabled=v}
 let batch;
 const batchToggle=button(en?'Bulk bid':'Đấu giá hàng loạt',async()=>{
  if(!state||busy)return;
@@ -674,7 +656,7 @@ const batchToggle=button(en?'Bulk bid':'Đấu giá hàng loạt',async()=>{
   const mod=await import(base+'batch.js?v=1');
   if(!state||modal.open||busy)return;
   batch??=mod.mount({root,lots,modal,body,pick,make,p,pair,button,show,labelOf,vnd,when,allowed,cap,en,ask,paint,problem,positionOf,paymentHours,choose,link,validCode,sharePath,
-   toggle:batchToggle,get:()=>state,redraw:()=>{renderKey='';render()},lock:v=>{busy=v;if(v)readSequence++;root.querySelector('[data-sl="close"]').disabled=v}});
+   toggle:batchToggle,get:()=>state,redraw:()=>{renderKey='';render()},lock});
   batch.toggle()
  }catch{message(msg.service)}
  finally{batchToggle.disabled=false}
@@ -828,8 +810,10 @@ function paint(data){
  if(!Array.isArray(data.lots)||!Number.isFinite(data.now))throw Error('service');
  offset=data.now*1000-Date.now();
  state=data;misses=0;
+ mail.hidden=!(logged&&state.verified&&!state.manager&&(mailVisit||state.outbidMail?.available));
  if(phoneOK())phoneBlocked=false;
  render();tick();syncPhone();
+ if(mailStart&&!modal.open){mailStart=false;dialog('mail')}
  if(verifyStart&&!state.auctionBanned&&phoneStage()&&!modal.open){
   verifyStart=false;openPhone()
  }
@@ -937,7 +921,7 @@ lang.onchange=()=>{
 if(en)import(base+'english.js?v=4').then(m=>{
  tr=m.translate;m.start(root)
 }).catch(()=>{lang.value='vi';message('English is unavailable. Please refresh to try again.')});
-if(!logged&&(verifyVisit||direct||en))root.querySelector('[data-scm-account="guest"]').href=loginPath;
+if(!logged&&(verifyVisit||direct||en||mailVisit))root.querySelector('[data-scm-account="guest"]').href=loginPath;
 pick('refresh').onclick=()=>reload(true);
 pick('steps').onclick=priceGuide;
 window.addEventListener('pageshow',e=>{if(e.persisted){clearPersonal();reload(true)}});
