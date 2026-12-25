@@ -36,6 +36,30 @@ class StorefrontTest(TestCase):
             app.run(self,lambda *_:{'themes':self.mains},lambda c,t,k:self.live[k],lambda _:self.item,info)
         return info['storefront']
 
+    def test_legal_footer_isolated_and_reversible(self):
+        self.cfg.pop('retire')
+        self.cfg.update(scope='legal81',previous=app.LEGAL_FROM)
+        self.live[app.FOOT]=before=app.pre_order(self.live[app.FOOT])
+        self.assertEqual(app.digest(before),app.LEGAL_FROM[app.FOOT])
+        self.live[app.FOOT]+='manual edit'
+        self.assertEqual(self.deploy()['reason'],'theme_conflict')
+        self.assertFalse(self.writes)
+        self.live[app.FOOT]=before
+        self.fail=app.FOOT
+        self.assertEqual(self.deploy()['rollback'],[app.FOOT])
+        self.assertEqual(self.live[app.FOOT],before)
+        snapshot=self.live.copy()
+        self.assertEqual(self.deploy()['updated'],1)
+        foot=self.live[app.FOOT]
+        for text in ('01E8039624','40 ngõ 29 Vũ Thạnh','/chinh-sach','/dieu-khoan#dau-gia',
+                     '/dieu-khoan#khieu-nai','/dieu-khoan#doi-tra','/dieu-khoan#giao-hang',
+                     '/dieu-khoan#thanh-toan','sc81-accept','https://online.gov.vn/'):
+            self.assertIn(text,foot)
+        self.assertNotIn('Đã thông báo',foot)
+        self.assertEqual([k for k in snapshot if snapshot[k]!=self.live[k]],[app.FOOT])
+        self.assertEqual(self.deploy()['updated'],0)
+        self.assertEqual(self.item['published_on'],'2026-12-13')
+
     def test_expected_website_changes(self):
         self.assertIn('Đấu giá nổi bật',self.new[app.INDEX])
         self.assertNotIn('drop.',self.new[app.INDEX])

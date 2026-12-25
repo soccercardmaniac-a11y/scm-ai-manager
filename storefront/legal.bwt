@@ -1,0 +1,45 @@
+<div class="sc81-info">
+  <section aria-label="Chủ quản website">
+    <strong>Hộ kinh doanh thẻ sưu tập SCM Hobby Store</strong>
+    <p>Giấy chứng nhận đăng ký hộ kinh doanh số 01E8039624</p>
+    <address>40 ngõ 29 Vũ Thạnh, phường Ô Chợ Dừa, Hà Nội</address>
+    <a href="https://online.gov.vn/" target="_blank" rel="noopener noreferrer">Tra cứu tại Bộ Công Thương ↗</a>
+  </section>
+  <nav aria-label="Thông tin và chính sách">
+    <strong>Thông tin và chính sách</strong>
+    <a href="/gioi-thieu">Giới thiệu SCM</a>
+    <a href="/dieu-khoan">Điều kiện giao dịch</a>
+    <a href="/dieu-khoan#dau-gia">Quy định đấu giá</a>
+    <a href="/dieu-khoan#thanh-toan">Thanh toán</a>
+    <a href="/dieu-khoan#giao-hang">Giao hàng và kiểm hàng</a>
+    <a href="/dieu-khoan#doi-tra">Đổi trả và hoàn tiền</a>
+    <a href="/chinh-sach">Bảo vệ dữ liệu cá nhân</a>
+    <a href="/dieu-khoan#khieu-nai">Khiếu nại và giải quyết tranh chấp</a>
+  </nav>
+</div>
+<style>
+.s-foot .sc81-info{display:grid;grid-template-columns:minmax(0,1fr) minmax(0,1.6fr);gap:24px;border-top:1px solid #ffffff24;padding:28px 0;line-height:1.6;color:#cfdaeb;font-size:14px}
+.sc81-info strong{display:block;color:#fff;font-size:16px;margin-bottom:5px}
+.s-foot .sc81-info :is(p,address){color:inherit;font:inherit;margin:0 0 3px}
+.sc81-info nav{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));column-gap:16px;align-content:start}
+.sc81-info nav strong{grid-column:1/-1}
+.s-foot .sc81-info a{display:block;padding:4px 0;color:#cfdaeb;text-decoration:none;overflow-wrap:anywhere}
+.s-foot .sc81-info section a,.s-foot .sc81-info a:hover,.s-foot .sc81-info a:focus-visible{color:#67e8f9;text-decoration:underline;text-underline-offset:3px}
+body label.sc81-accept,#sl-body .sc81-agree{box-sizing:border-box;clear:both;width:100%;max-width:100%;margin:12px 0;padding:11px 12px;border:1px solid #cfdeed;border-radius:9px;background:#f3f8ff;font:400 14px/1.55 system-ui,sans-serif;color:#20364e;text-align:left;text-transform:none;white-space:normal;height:auto}
+body label.sc81-accept{display:flex;align-items:flex-start;gap:10px;cursor:pointer}
+body label.sc81-accept input[type=checkbox]{display:block;position:static;opacity:1;visibility:visible;appearance:auto;clip:auto;flex:none;width:18px;height:18px;margin:2px 0 0;padding:0;accent-color:#075ac1;cursor:pointer}
+body label.sc81-accept span{display:inline;padding:0;margin:0;font:inherit;color:inherit}
+body label.sc81-accept span::before,body label.sc81-accept span::after{content:none}
+body label.sc81-accept a,#sl-body .sc81-agree a,.sc81-page a{font:inherit;color:#064fa8;text-decoration:underline;text-underline-offset:2px}
+body label.sc81-accept:focus-within{outline:2px solid #075ac1;outline-offset:2px}
+body .sc81-page{max-width:820px;margin:0 auto 36px;font:400 16px/1.7 system-ui,sans-serif;color:#24384f;overflow-wrap:anywhere}
+body .sc81-page :is(h2,h3){color:#102943;font:700 21px/1.32 system-ui,sans-serif;margin:1.5em 0 .6em;text-transform:none;letter-spacing:normal}
+body .sc81-page p{font:inherit;color:inherit;margin:0 0 .85em}
+body :is(#thanh-toan,#giao-hang,#dau-gia,#doi-tra,#khieu-nai,.sc81-page h2){scroll-margin-top:120px}
+@media(max-width:760px){
+.s-foot .sc81-info{grid-template-columns:1fr;padding:20px 0;gap:20px}
+.s-foot .sc81-info nav{column-gap:12px}
+.s-foot .sc81-info a{padding:7px 0}
+body .sc81-page :is(h2,h3){font-size:19px}
+}
+</style>

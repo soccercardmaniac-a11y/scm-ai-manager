@@ -37,6 +37,7 @@ BANNER_FROM = {
 }
 COLLECTION_FROM = {CAT: 'b69b053f49eafe0e6fb0fa22aa1c6d2256d1bbc9915e873919381bc921792885'}
 MOBILE_ACCOUNT_FROM = {HEAD: '46ab83c6dcf55cbd76ef9d8c76e74f28793bd2503e1df26d6e469942e80a5207'}
+LEGAL_FROM = {FOOT: 'cca0bf3182f13c0305371dad48e1e40e71fce5360cce82b546a5d62f7c295199'}
 RETAIL = "{% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}"
 
 PRE = """{% assign sc_pre = false %}{% for sc_p in collections['pre-order'].products limit:50 %}{% unless sc_p.id == 100249666 %}{% assign sc_pre = true %}{% endunless %}{% endfor %}"""
@@ -80,6 +81,16 @@ def mobile_account(header):
     style = (ROOT/'storefront'/'mobile-account.css').read_text(encoding='utf8')
     check(not any(s in style for s in ('{{','{%','</style')), 'liquid_delimiter')
     return once(header, '<header class="s-bar s-ui">', '<style>'+style+'</style>\n<header class="s-bar s-ui">')
+
+
+def legal_footer(footer):
+    root = ROOT/'storefront'
+    legal = (root/'legal.bwt').read_text(encoding='utf8')
+    script = (root/'terms.js').read_text(encoding='utf8')
+    check(not any(x in legal+script for x in ('{{','{%','</script','<script')), 'legal_markup')
+    credit = '<div class="s-credit">'
+    footer = once(footer, credit, legal + credit)
+    return footer + '<script>' + script + '</script>\n'
 
 
 def templates():
@@ -126,7 +137,7 @@ def templates():
 {% assign sc_results = sc_results | plus: 1 %}{% endunless %}{% endfor %}
 {% if sc_results > 0 %}<p>{{ sc_results }} kết quả{% if paginate.pages > 1 %} trên trang này{% endif %}</p>""")
     out = {TILE:tile,CAT:catalog,INDEX:bundle(home),LIST:pre_order(menu(bases[LIST])),
-           FOOT:pre_order(bases[FOOT]),HEAD:header,SEARCH:search}
+           FOOT:legal_footer(pre_order(bases[FOOT])),HEAD:header,SEARCH:search}
     check(all(0 < len(v.encode()) < 78000 for v in out.values()), 'size')
     return bases,out
 
@@ -151,7 +162,7 @@ def apply(client,api,asset,read_daka,report):
     bases, targets = templates()
     scope = request.get('scope')
     prior_hashes = {'cardshow59':CARD_SHOW_FROM,'notice67':NOTICE_FROM,'banner73':BANNER_FROM,
-                    'covers74':COLLECTION_FROM,'mobile-account77':MOBILE_ACCOUNT_FROM}.get(scope)
+                    'covers74':COLLECTION_FROM,'mobile-account77':MOBILE_ACCOUNT_FROM,'legal81':LEGAL_FROM}.get(scope)
     check(request['targets']=={k:digest(v) for k,v in targets.items()}, 'artifact')
     check((prior_hashes and request.get('previous')==prior_hashes and 'retire' not in request)
           or ('scope' not in request and request.get('retire')==PID), 'artifact')
@@ -185,7 +196,7 @@ def apply(client,api,asset,read_daka,report):
     if not prior_hashes:
         p=product()
     prior={}
-    selected=prior_hashes if scope in ('notice67','banner73','covers74','mobile-account77') else targets
+    selected=prior_hashes if scope in ('notice67','banner73','covers74','mobile-account77','legal81') else targets
     for k in selected:
         v=targets[k]
         report['asset']=k
