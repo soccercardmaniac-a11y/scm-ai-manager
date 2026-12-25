@@ -37,7 +37,7 @@
 <ol>
 <li><strong>Cập nhật thông tin</strong><p>Dù đăng nhập bằng cách nào, bạn cần có email và số điện thoại. Không cần đặt cọc.</p></li>
 <li><strong>Đặt giá tối đa (Max Bid)</strong><p>SCM giữ kín mức tối đa bạn đặt và tự tăng giá vừa đủ để dẫn đầu.</p>
-<p class="sl-example"><b>Bid 3 lần vẫn thua?</b>Ví dụ, người khác đặt tối đa 100k. Bạn bid 30k, 50k rồi 70k, SCM tự nâng giá cho họ lên 75k. Cùng đặt 100k, họ vẫn dẫn vì đặt trước.</p>
+<p class="sl-example"><b>Đặt tối đa 100k, thắng với 75k?</b>Bạn đặt tối đa 100k. Người khác bid 30k, 50k rồi 70k. SCM tự nâng giá của bạn lên 75k, cao hơn một bước giá 5k. Nếu không ai bid thêm, bạn thắng với giá 75k. Nếu họ cũng đặt 100k, bạn thắng ở mức 100k vì đặt trước.</p>
 <button id="sl-steps" class="sl-link" type="button">Xem bảng bước giá <span aria-hidden="true">↗</span></button></li>
 <li><strong>Thanh toán trong 12 giờ từ lúc chốt</strong><p>SCM tự thêm món bạn thắng vào <a href="/cart#scm-wins">Giỏ thắng đấu giá</a> kèm ảnh, tên và giờ chốt. Bạn không thể xóa món đã thắng. Gộp tối đa 20 món bằng một mã QR trước hạn sớm nhất.</p><p>Nếu bạn không thanh toán đúng hạn, SCM sẽ <b>khóa vĩnh viễn quyền đấu giá</b> sau khi đối soát.</p></li>
 <li><strong>Giao hàng hoặc Keep Stack</strong><p>Bạn có thể yêu cầu gửi ngay. SCM sẽ gửi khi đủ hàng. Chọn Keep Stack để gom thêm món miễn phí, không giới hạn thời gian.</p><div class="sl-state">Gom thẻ, gửi một lần. Không phải trả phí ship cho từng thẻ.</div></li>

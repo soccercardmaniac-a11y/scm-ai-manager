@@ -611,17 +611,17 @@ test('the bid call to action stays visible to visitors and owner previews on bot
  }
 });
 
-test('guide explains proxy bids and priority on a tie, on mobile and desktop',async t=>{
- for(const [path,heading,reason] of [
-  ['/dau-gia','Bid 3 lần vẫn thua?',/vẫn dẫn vì đặt trước/],
-  ['/dau-gia?lang=en','Outbid after 3 bids?',/stay ahead because they bid first/]
+test('guide shows how your maximum can win for less and explains ties on mobile and desktop',async t=>{
+ for(const [path,heading,outcome,tie] of [
+  ['/dau-gia','Đặt tối đa 100k, thắng với 75k?',/Bạn đặt tối đa 100k.*Người khác.*30k.*50k.*70k.*75k.*5k.*Nếu không ai bid thêm, bạn thắng với giá 75k/s,/họ cũng đặt 100k, bạn thắng ở mức 100k vì đặt trước/],
+  ['/dau-gia?lang=en','Bid up to 100k and win for 75k?',/You set a maximum of 100k.*Someone else.*30k.*50k.*70k.*75k.*5k.*If no one bids again, you win for 75k/s,/match your 100k, you win at 100k because you bid first/]
  ]){
   const {page,calls}=await shop(t,{logged:false,path,width:320});
   const example=page.locator('.sl-rules li:nth-child(2) .sl-example');
   await example.getByText(heading,{exact:true}).waitFor();
   const text=await example.innerText();
-  assert.match(text,/100k.*30k.*50k.*70k.*75k.*100k/s);
-  assert.match(text,reason);
+  assert.match(text,outcome);
+  assert.match(text,tie);
   for(const width of [320,390,1366]){
    await page.setViewportSize({width,height:800});
    assert.ok(await example.evaluate(e=>e.offsetHeight>0&&e.scrollWidth<=e.clientWidth&&e.getBoundingClientRect().right<=innerWidth+1));
