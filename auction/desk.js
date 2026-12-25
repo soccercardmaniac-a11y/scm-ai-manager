@@ -120,6 +120,8 @@ export async function mount(host,ticket){
   pending:'Giao dịch đang xử lý. Vui lòng đối soát lại trước khi tiếp tục.',
   photo_format:'Định dạng ảnh chưa được hỗ trợ. Hãy chọn JPG, PNG hoặc WebP.',
   photo_read:'Không đọc được dữ liệu ảnh. Hãy tải ảnh gốc về thiết bị rồi chọn lại.',
+  sheet_box:'Danh sách box gần nhất đã thay đổi. Chưa đăng phiên.',
+  sheet_slab:'Danh sách slab quá hạn đã thay đổi. Chưa đăng phiên.',
   photo_size:'Ảnh vượt quá 20 MB. Hãy chọn bản nhỏ hơn.',
   photo_heic:'Trình duyệt chưa đọc được ảnh HEIC này. Hãy xuất ảnh sang JPEG rồi chọn lại.',
   photo_decode:'Trình duyệt không mở được ảnh này. Hãy thử bản gốc hoặc xuất lại dưới dạng JPEG.',
@@ -144,7 +146,7 @@ export async function mount(host,ticket){
  async function api(op,args={},write=false){
   const proof=await ticket(write);
   if(expired||!proof)throw Error('session');
-  const stop=new AbortController(),timeout=setTimeout(()=>stop.abort(),35000);
+  const stop=new AbortController(),timeout=setTimeout(()=>stop.abort(),op==='publishDec25'?160000:35000);
   try{
    const response=await fetch(endpoint,{method:'POST',body:JSON.stringify({...args,op,proof}),headers:{'content-type':'application/json'},credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal:stop.signal});
    const json=await response.json();
@@ -215,7 +217,7 @@ export async function mount(host,ticket){
   current=null;photos=[];dirty=false;
   if(tab==='phones'&&data.phoneMode==='contact')tab='lots';
   const notice=data.live&&data.saleMode?'':`<div class="info">${icon('lock')}<div><b>Tạm ngừng mở phiên mới.</b> Bạn vẫn có thể lưu nháp và đăng giới thiệu.</div></div>`;
-  page(head('Quản lý đấu giá','<a class="button" href="/dau-gia?doi-tac=1">Quản lý đối tác</a>'+(data.saleMode?btn('assignPartner','Gán đối tác'):'')+btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+storageInfo()+'<div id="pane"></div>');
+  page(head('Quản lý đấu giá','<a class="button" href="/dau-gia?doi-tac=1">Quản lý đối tác</a>'+(data.saleMode?btn('assignPartner','Gán đối tác'):'')+btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+(data.live&&data.dec25?'<div class="bar">'+btn('dec25','Xem lịch 34 phiên ngày 25/12')+'</div>':'')+storageInfo()+'<div id="pane"></div>');
   if(tab==='phones'&&data.phones)return phoneList();
   if(tab==='older')return previousPayments();
   if(tab==='dues')return paymentList();
@@ -862,9 +864,18 @@ export async function mount(host,ticket){
    if(result)result.scrollIntoView({block:'nearest'})
   }else tell(op==='publishNow'?'Đã mở phiên đấu giá.':'Đã cập nhật phiên.')
  }
+ async function dec25(){
+  const sheet=await api('previewDec25',{},true);
+  if(!sheet.token||sheet.rows?.length!==34||!sheet.rows.every((r,n)=>r.stop===1798214400+n*60&&r.kind===(n<9?'box':'single')))throw Error('changed');
+  const lines='<ol class="decision-lines">'+sheet.rows.map(r=>'<li><b>'+esc(date(r.stop).slice(0,5))+'</b> · '+esc(r.title)+'</li>').join('')+'</ol>';
+  if(!await ask('Mở 34 phiên đấu giá tối 25/12?', 'Mở ngay, khởi điểm 0₫. Chốt 9 box từ 23:00 đến 23:08 và 25 slab từ 23:09 đến 23:33, giờ Việt Nam. Không cấm người chơi và không thay đổi đơn cũ.', 'Mở 34 phiên','primary',lines+attest('Đăng lại đúng 25 thẻ chưa thanh toán và mở 9 box, mỗi loại 1 box. Không cấm người chơi.')))return;
+  await change('publishDec25',{token:sheet.token,checkedPayment:true,noBan:true});
+  tab='lots';filter='open';search='';await refresh();tell('Đã mở 34 phiên ngày 25/12.')
+ }
  async function doAction(action,id){
   if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;
   switch(action){
+   case 'dec25':return dec25();
    case 'approveWinner':case 'cancelWinner':case 'banWinner':case 'relist':return paymentDecision(action,id);
    case 'phoneIssue':return issuePhone(id);
    case 'assignPartner':return assignPartner(id);

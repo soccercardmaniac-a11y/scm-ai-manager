@@ -521,6 +521,8 @@ def overview(engine):
             withdrawals=tx.rows("SELECT id,cid,amount,at,status,payout FROM scma_withdrawal ORDER BY CASE WHEN status IN ('pending','approved') THEN 0 ELSE 1 END,at DESC"),
             review=tx.rows("SELECT lot,cid,oid,amount,code,kind,created FROM scma_intent WHERE status='review' ORDER BY created DESC"))
         if sale_mode:
+            import scm_dec25
+            if scm_dec25.available(tx,t):out['dec25']=True
             out.update(assignablePartners=_assignable(tx),housekeeping=engine.info.get('housekeeping'),maximum=scm_auctions.LIMIT,paymentHours=scm_auctions.PAYMENT_HOURS,phoneMode=scm_phone.mode(),
                        phones=[] if scm_phone.mode()=='contact' else scm_phone.queue(tx,t),
                        smsActive=scm_sms.ready(),smsLimit=scm_sms.daily_limit(),signupState=engine.info.get("store_signup"),
@@ -750,6 +752,9 @@ def mutate(engine,cid,data):
         if old:
             require(old['cid']==cid and old['digest']==digest,'duplicate')
             return {'id':old['subject'],'saved':True}
+    if op=='publishDec25':
+        import scm_dec25
+        return scm_dec25.publish(engine,cid,data,previous,digest)
     if op in scm_review.DECISIONS:
         require(getattr(db,'bid_mode',False) and ready(engine) and engine.provider is not None,'offline')
         return scm_review.decide(engine,cid,data,previous,digest)
@@ -795,6 +800,9 @@ def handle(secret,engine,info,data):
         info['desk_verified']=True
         return result
     if op=='detail':return payment_detail(engine,data)
+    if op=='previewDec25':
+        import scm_dec25
+        return scm_dec25.preview(engine,cid)
     if op=='reviewWinner':
         require(getattr(engine.db,'bid_mode',False) and ready(engine) and engine.provider is not None,'offline')
         throttle('review-winner:'+cid,30)
