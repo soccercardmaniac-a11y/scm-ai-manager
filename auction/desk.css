@@ -179,3 +179,19 @@ label.attest input{flex:none;width:19px;height:19px;accent-color:var(--blue);mar
 .assignment input[type=text]{margin-top:8px}
 .assignment-review{padding-left:20px;overflow-wrap:anywhere}
 .assignment-review li{padding-block:4px}
+.overdue .link{text-align:left;overflow-wrap:anywhere}
+.overdue>div:first-child{flex:1 1 300px}
+@media(max-width:600px){
+ .decision{width:100%;gap:8px}
+ .decision button{flex:1 1 auto;padding-inline:10px;min-height:44px}
+}
+.decision-lines{list-style:none;margin:12px 0;padding:0 12px;max-height:25vh;overflow:auto;background:#f4f8fd;border-radius:10px}
+.decision-lines li{padding-block:9px;overflow-wrap:anywhere}
+.decision-lines li+li{border-top:1px solid var(--border)}
+.decision-lines small{display:block}
+dialog label[for="reference"]{margin-bottom:4px}
+#ref-help{display:block;line-height:1.45}
+@media(max-width:600px){
+ dialog:has([name="manualReference"]){max-height:94dvh;padding:15px}
+ dialog:has([name="manualReference"]) p{margin:10px 0}
+}

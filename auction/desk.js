@@ -107,6 +107,15 @@ export async function mount(host,ticket){
   partner_inactive:'Đối tác không còn hoạt động. Hãy cập nhật lại danh sách.',
   partner_category:'Loại sản phẩm phải trùng với nhóm hàng của đối tác.',
   review:'Chưa thể xác nhận do giao dịch cần đối soát. Hãy kiểm tra lại đơn Sapo và thanh toán ngân hàng.',
+  review_changed:'Thông tin đã thay đổi. Hãy tải lại trước khi xử lý.',
+  review_sapo:'Chưa kết nối được Sapo. Hãy đối chiếu lại đơn trước khi tiếp tục.',
+  review_order:'Thông tin đơn không khớp hoặc có giao dịch khác. Hãy đối chiếu với Sapo.',
+  review_paid:'Đơn đã có giao dịch, không thể hủy.',
+  review_unpaid:'Chưa có xác nhận đã thanh toán trên Sapo.',
+  review_cancel:'Sapo chưa xác nhận hủy. Đối chiếu lại đơn trước khi tiếp tục.',
+  review_wait:'Đang đối soát, hãy tải lại sau.',
+  review_reference:'Mã giao dịch phải có 6–80 ký tự, chỉ gồm chữ không dấu, số, dấu chấm, gạch dưới, gạch chéo hoặc gạch ngang.',
+  review_duplicate:'Mã giao dịch đã được dùng. Hãy đối chiếu lại sao kê và đơn Sapo trước khi duyệt.',
   confirm:'Hãy kiểm tra thông tin và xác nhận lại thao tác.',
   pending:'Giao dịch đang xử lý. Vui lòng đối soát lại trước khi tiếp tục.',
   photo_format:'Định dạng ảnh chưa được hỗ trợ. Hãy chọn JPG, PNG hoặc WebP.',
@@ -157,8 +166,12 @@ export async function mount(host,ticket){
   finally{busy=false;main.inert=false;main.removeAttribute('aria-busy')}
  }
  function ask(title,text,button,kind='',field=''){
-  dialog.innerHTML=`<h2 id="question">${esc(title)}</h2><p class="lines">${esc(text)}</p><form method="dialog">${field}<div class="bar right"><button value="no" formnovalidate type="button" id="no">Quay lại</button><button class="${kind||'primary'}" value="yes" type="submit">${esc(button)}</button></div></form>`;
+  dialog.innerHTML=`<h2 id="question">${esc(title)}</h2><p class="lines">${esc(text)}</p><form method="dialog">${field}<div class="bar right"><button value="no" formnovalidate type="button" id="no">${button?'Quay lại':'Đóng'}</button>${button?`<button class="${kind||'primary'}" value="yes" type="submit">${esc(button)}</button>`:''}</div></form>`;
   $('#no').onclick=()=>dialog.close('no');dialog.returnValue='no';
+  // Let the owner read the amount and scope before opening the phone keyboard.
+  if(dialog.querySelector('[name="manualReference"]')){
+   $('#question').tabIndex=-1;$('#question').autofocus=true
+  }
   return new Promise(resolve=>{
    dialog.onclose=()=>{const result=dialog.returnValue==='yes'?{value:$('#reference')?.value.trim()}:null;dialog.replaceChildren();resolve(result)};
    dialog.showModal()
@@ -178,7 +191,7 @@ export async function mount(host,ticket){
  }
  function showTabs(){
   const n=data.withdrawals.filter(w=>['pending','approved'].includes(w.status)).length;
-  const d=data.items.filter(i=>i.status==='won'&&!i.paid||i.checkoutStatus==='review'||i.canConfirmUnpaid||i.waitReconciliation||i.canRelist).length;
+  const d=data.items.filter(i=>i.status==='won'&&!i.paid||i.checkoutStatus==='review'||i.canBanWinner||i.waitReconciliation||i.canRelist).length;
   const k=data.items.filter(i=>kept(i)&&!i.collectedAt).length;
   const links=[['lots','Phiên đấu giá',0],['dues','Thanh toán',d],['kept','Keep Stack',k]];
   if(data.phones&&data.phoneMode!=='contact')links.splice(2,0,['phones','Xác thực SĐT',data.phones.filter(r=>r.stage==='queued').length]);
@@ -222,7 +235,7 @@ export async function mount(host,ticket){
  function rows(start=0){
   const norm=v=>String(v).toLowerCase().normalize('NFD').replace(/\p{Diacritic}/gu,'').replaceAll('đ','d');
   const query=norm(search.trim());
-  const review=i=>i.checkoutStatus==='review'||i.waitReconciliation||i.canConfirmUnpaid||i.canRelist||i.relistConflict;
+  const review=i=>i.checkoutStatus==='review'||i.waitReconciliation||i.canBanWinner||i.canRelist||i.relistConflict;
   const pending=i=>i.status==='won'&&!i.paid||review(i);
   const track=i=>i.phase!=='archived'&&(pending(i)||['draft','preview','open','upcoming'].includes(i.status)||
     i.status!=='cancelled'&&i.photos.length&&i.stop>data.now-86400);
@@ -457,7 +470,8 @@ export async function mount(host,ticket){
   tell('Đã lưu nháp. Sản phẩm chưa hiển thị cho khách.')
  }
  const opLabel={collected:'Xác nhận đã giao',preview:'Đăng giới thiệu',publishSale:'Lên lịch đấu giá',publishNow:'Mở ngay',finishSale:'Kết thúc ngay',publish:'Đăng phiên cũ',hide:'Ẩn để chỉnh sửa',restore:'Khôi phục',archive:'Lưu trữ',cancel:'Hủy phiên',invoice:'Gắn sản phẩm thanh toán',save:'Lưu nháp',approved:'Duyệt yêu cầu',rejected:'Từ chối',sent:'Xác nhận đã chuyển'};
- Object.assign(opLabel,{assignPartner:'Gán đối tác',confirmUnpaid:'Xác nhận chưa thanh toán',relist:'Đăng lại',recheckWinner:'Kiểm tra lại thanh toán'});
+ Object.assign(opLabel,{assignPartner:'Gán đối tác',approveWinner:'Duyệt đơn',cancelWinner:'Hủy đơn',banWinner:'Cấm người chơi',relist:'Đăng lại',
+  confirmUnpaid:'Xác nhận chưa thanh toán',recheckWinner:'Đối soát thanh toán cũ'});
  function launch(i,now){
   const op=i.start>now?'publishSale':'publishNow';
   const fix=i.phase==='preview'?'Chọn Ẩn để chỉnh sửa':'Chọn Chỉnh sửa';
@@ -496,6 +510,13 @@ export async function mount(host,ticket){
  const centralStack='<a class="link" href="/dau-gia?doi-tac=1&amp;stack=scm">Keep Stack SCM</a>';
  const kept=i=>i.sale&&i.paid&&i.fulfillment==='stack';
  const order=i=>i.orderNumber?'#'+i.orderNumber+' · ID '+i.orderId:i.orderId?'ID '+i.orderId:'Chưa có đơn';
+ function manualNote(i){
+  if(i.manualPayment!==true)return '';
+  const tail=String(i.paymentReferenceTail||'').slice(-4);
+  const match={pending:'Chờ Sapo',matched:'Đã khớp Sapo',review:'Cần đối chiếu Sapo'}[i.manualMatch];
+  return '<small>SCM duyệt thủ công'+(tail?' · Mã giao dịch ••••'+esc(tail):'')+(match?' · '+esc(match):'')+'</small>'
+ }
+ const orderInfo=i=>esc(order(i))+(i.manualPayment===true?'<br>'+manualNote(i):'');
  const receiptHelp=i=>i.receiptCheck==='ready'?'Khách có thể chọn “Mở lại đơn thanh toán” trong Giỏ thắng đấu giá.':
   i.receiptCheck==='unavailable'?'Sapo chưa cung cấp đủ thông tin để mở lại đơn từ giỏ. Hãy kiểm tra đơn trong Sapo.':
   'Cần kiểm tra lại trạng thái đơn trong Sapo.';
@@ -503,19 +524,37 @@ export async function mount(host,ticket){
  const shipLink=(i,label)=>'<a class="link" href="/dau-gia?doi-tac=1&amp;ship=scm">'+esc(label)+'</a>';
  const method=i=>i.stackShipment?parcel(i):i.fulfillment==='stack'?(i.collectedAt?'Đã giao tại cửa hàng':'Keep Stack'):i.fulfillment==='ship'?'Giao hàng':'Chưa chọn';
  const payState=i=>i.checkoutStatus==='review'||i.waitReconciliation?'review':i.paid?'paid':i.status==='expired'?'expired':'unpaid';
- function overdue(i){
-  if(i.status!=='expired')return '';
-  const manage=(op,style='')=>btn(op,opLabel[op],style,i.id,'',!data.live);
-  if(i.waitReconciliation)return '<div class="bar">'+manage('recheckWinner')+'<small>Nếu đơn Sapo vẫn chờ thanh toán, hãy đối soát với ngân hàng trước khi xử lý đơn trên Sapo. Sau đó kiểm tra lại tại đây.</small></div>';
-  if(i.relistConflict)return '<p>Phiên gốc cần đối soát. Chưa thể đăng lại.</p>';
-  if(i.canConfirmUnpaid)return `<div class="stack"><p>${i.unpaidEvidence==='no_checkout'?'Khách chưa mở thanh toán.':'Đã đóng trang thanh toán riêng của phiên.'} ${i.banApplies?'Xác nhận sẽ khóa vĩnh viễn quyền đấu giá của người thắng.':'Lượt thắng có trước quy định mới. Không áp dụng khóa tài khoản.'}</p><div>${manage('confirmUnpaid','danger')}</div></div>`;
-  if(!i.unpaidConfirmedAt)return '';
-  return `<div class="stack"><p>Đã xác nhận chưa thanh toán lúc ${esc(date(i.unpaidConfirmedAt))}.${i.auctionBanned?' Tài khoản đã bị khóa quyền đấu giá.':''}</p><div>${i.relistedAs?btn('detail','Mở phiên đăng lại · '+i.relistedAs,'link',i.relistedAs):i.canRelist?manage('relist','primary'):''}</div></div>`
+ function paymentOps(i){
+  if(!i.sale||i.paid||!i.leader||!['won','expired'].includes(i.status)||i.relistConflict)return [];
+  if(payState(i)==='review')return ['approveWinner','cancelWinner'];
+  if(i.status!=='expired')return [];
+  const ops=[];
+  if(i.canBanWinner&&i.banApplies&&!i.auctionBanned)ops.push('banWinner');
+  if(i.canRelist&&!i.relistedAs)ops.push('relist');
+  return ops
+ }
+ function paymentButtons(i){
+  const ops=paymentOps(i);
+  if(!ops.length)return '';
+  return '<div class="bar decision">'+ops.map(op=>btn(op,opLabel[op],
+   ['cancelWinner','banWinner'].includes(op)?'danger':'primary',i.id,'',!data.live)).join('')+'</div>'
+ }
+ const groupScope=i=>i.checkoutGroupSize>1?'Đơn gộp '+i.checkoutGroupSize+' món. Duyệt hoặc hủy sẽ áp dụng cho cả đơn.':'';
+ function outcomeNote(i){
+  if(i.relistConflict)return 'Phiên gốc cần đối soát. Tạm dừng xử lý để tránh bán trùng.';
+  if(payState(i)==='review'){
+   return [groupScope(i),i.paid||i.status==='paid'?'Đã ghi nhận thanh toán. Hãy đối chiếu giao dịch với Sapo trước khi giao hàng.':
+    'Chỉ duyệt khi đã nhận đủ tiền. Chỉ hủy khi đã xác nhận khách chưa thanh toán.'].filter(Boolean).join(' ')
+  }
+  const notes=[i.unpaidConfirmedAt?'Đã xác nhận chưa thanh toán lúc '+date(i.unpaidConfirmedAt)+'.':'Đã quá hạn thanh toán.'];
+  if(i.auctionBanned)notes.push('Tài khoản đã bị cấm đấu giá.');
+  else if(i.banApplies===false)notes.push('Phiên này có trước quy định cấm đấu giá.');
+  if(i.canRelist)notes.push('Đăng lại tạo bản nháp riêng, không tự cấm người chơi.');
+  return notes.join(' ')
  }
  function saleSummary(i){
   const state=payState(i);
-  const payment=state==='review'?'Cần đối soát đơn trong Sapo trước khi giao hàng.':
-   state==='expired'?(i.unpaidConfirmedAt?'Đã quá hạn thanh toán. Lịch sử phiên được giữ nguyên.':'Đã hết hạn thanh toán. Hãy kiểm tra đơn Sapo và giao dịch ngân hàng trước khi xác nhận.'):
+  const payment=state==='review'||state==='expired'?outcomeNote(i):
    state==='unpaid'?(
     i.checkoutStatus==='pending'?'Đã có đơn Sapo, đang chờ xác nhận thanh toán. '+receiptHelp(i)+' Nếu khách đã chuyển tiền, không yêu cầu chuyển lại.':
     i.checkoutStatus==='ready'?'Đã chuẩn bị thanh toán trên Sapo. Chờ khách đặt đơn và thanh toán.':
@@ -523,6 +562,7 @@ export async function mount(host,ticket){
     i.winnerCart?'Đã đưa vào giỏ người thắng. Khách vào Giỏ thắng đấu giá, bấm Thanh toán, chọn giao hàng hoặc Keep Stack miễn phí rồi thanh toán qua QR Sapo.':
     'Chờ cập nhật trạng thái giỏ hàng.'):
 
+   i.manualPayment===true&&i.manualMatch!=='matched'?'SCM đã ghi nhận thanh toán. Hãy đối chiếu trên Sapo trước khi giao hàng hoặc đối soát với đối tác.':
    i.stackShipment?(i.stackShipment.state==='sent'?('Đã gửi qua '+i.stackShipment.carrier+' · Mã vận đơn '+i.stackShipment.tracking):'Khách đã yêu cầu giao tận nơi. Chỉ gửi sau khi hệ thống xác nhận phí 20.000₫ cho cả kiện.'):
    i.collectedAt?'Đã giao cho khách lúc '+date(i.collectedAt)+'.':
    kept(i)&&i.partnerName?'Kiểm tra tình trạng nhập kho và bàn giao trong Keep Stack SCM.':
@@ -530,8 +570,9 @@ export async function mount(host,ticket){
   return `<section id="sale-outcome" class="panel pad stack"><div class="bar between"><h2>Người thắng</h2>${paymentBadge(state)}</div>
    <div class="bar">${who(i.leader)}</div>
    <div class="stats">${stat('Giá thắng',cash(i.price))}${stat('Hạn thanh toán · giờ VN',date(i.deadline))}${stat('Đơn Sapo',order(i))}${stat('Cách nhận hàng',method(i))}</div>
-   <p class="note">${esc(payment)}</p>
-   ${overdue(i)}
+   <p class="note">${esc(payment)}${i.manualPayment===true?'<br>'+manualNote(i):''}</p>
+   ${paymentButtons(i)}
+   ${i.relistedAs?'<div>'+btn('detail','Mở phiên đăng lại · '+i.relistedAs,'link',i.relistedAs)+'</div>':''}
    ${i.stackShipment?shipLink(i,'Quản lý giao hàng Keep Stack'):state==='paid'&&kept(i)&&!i.collectedAt&&i.orderId?i.partnerName?centralStack:'<div>'+btn('collected',opLabel.collected,'',i.id,'check')+'</div>':''}
   </section>`
  }
@@ -649,7 +690,7 @@ export async function mount(host,ticket){
   const waiting=keptItems.filter(i=>!i.collectedAt);
   const handed=keptItems.filter(i=>i.collectedAt).sort((a,b)=>b.collectedAt-a.collectedAt);
   const rows=(items,done)=>grid(['Sản phẩm','Khách hàng','Đơn Sapo','Giá thắng',done?'Đã giao lúc':'Xử lý'],
-   items.map(i=>[lotLink(i),who(i.leader),esc(order(i)),cash(i.price),i.stackShipment?shipLink(i,parcel(i)):done?date(i.collectedAt):i.checkoutStatus==='review'?badge('review'):i.partnerName?centralStack:btn('detail','Xem để giao','link',i.id)]));
+   items.map(i=>[lotLink(i),who(i.leader),orderInfo(i),cash(i.price),i.stackShipment?shipLink(i,parcel(i)):done?date(i.collectedAt):i.checkoutStatus==='review'?badge('review'):i.partnerName?centralStack:btn('detail','Xem để giao','link',i.id)]));
   $('#pane').innerHTML=`<div class="stack"><section class="panel"><div class="pad"><h2>Đang xử lý Keep Stack · ${waiting.length}</h2><p class="muted">Chỉ giao khi đã nhận đủ hàng tại SCM. Phí gửi 20.000₫ mỗi kiện. Nhận tại SCM miễn phí.</p>${shipLink(null,'Quản lý giao hàng Keep Stack SCM →')}</div>
    ${waiting.length?rows(waiting,false):'<p class="pad muted">Không có món nào đang chờ khách nhận.</p>'}</section>
    ${handed.length?'<details class="panel"><summary>Đã bàn giao hoặc gửi đi · '+handed.length+'</summary>'+rows(handed,true)+'</details>':''}</div>`
@@ -659,13 +700,21 @@ export async function mount(host,ticket){
   const pending=wins.filter(i=>payState(i)==='unpaid');
   const due=pending.reduce((total,i)=>total+i.due,0);
   const review=wins.filter(i=>payState(i)==='review');
-  const overdue=wins.filter(i=>payState(i)==='expired'&&(i.canRelist||i.canConfirmUnpaid));
+  const overdue=wins.filter(i=>payState(i)==='expired'&&paymentOps(i).length);
   const history=wins.filter(i=>['paid','expired'].includes(payState(i))&&!overdue.includes(i));
   const table=items=>grid(['Phiên','Người thắng','Giá thắng','Hạn thanh toán','Trạng thái','Đơn Sapo','Nhận hàng'],
-   items.map(i=>[lotLink(i),who(i.leader),cash(i.price),i.sale?date(i.deadline):'Phiên cũ',paymentBadge(payState(i)),esc(order(i)),esc(method(i))]));
+   items.map(i=>[lotLink(i),who(i.leader),cash(i.price),i.sale?date(i.deadline):'Phiên cũ',paymentBadge(payState(i)),orderInfo(i),esc(method(i))]));
+  const actionable=(rows,title)=>!rows.length?'':`<section class="panel pad stack"><h2>${title} · ${rows.length}</h2>
+   ${rows.map(i=>`<div class="bar between overdue"><div>${lotLink(i)}
+    <small>${who(i.leader)} · ${cash(i.price)} · Hạn ${esc(date(i.deadline))}</small>
+    ${i.orderId?'<small>Đơn Sapo '+esc(order(i))+' · '+esc(method(i))+'</small>':''}
+    ${manualNote(i)}
+    ${payState(i)==='review'&&i.checkoutGroupSize>1?'<small>'+esc(groupScope(i))+'</small>':''}
+    ${i.relistedAs?'<small>'+btn('detail','Mở phiên đăng lại · '+i.relistedAs,'link',i.relistedAs)+'</small>':''}
+   </div>${paymentButtons(i)}</div>`).join('')}</section>`;
   $('#pane').innerHTML=`<div class="stack">
-   ${review.length?'<section class="panel"><h2 class="pad">Đơn thắng cần đối soát</h2>'+table(review)+'<p class="pad">Kiểm tra giao dịch Sapo trước khi giao hàng hoặc đăng lại.</p></section>':''}
-   ${overdue.length?`<section class="panel pad stack"><h2>Quá hạn thanh toán · ${overdue.length}</h2>${overdue.map(i=>`<div class="bar between overdue"><div><b>${esc(i.title)}</b><small>Khách #${esc(i.leader)} · ${cash(i.price)} · Hạn ${esc(date(i.deadline))}</small></div>${btn('detail',i.canRelist?'Xem để đăng lại':'Kiểm tra đơn',i.canRelist?'primary':'',i.id)}</div>`).join('')}</section>`:''}
+   ${actionable(review,'Đơn thắng cần đối soát')}
+   ${actionable(overdue,'Quá hạn thanh toán')}
    <section class="panel">${wins.length?`<div class="bar between pad"><h2>Chờ thanh toán · ${pending.length}</h2><b>Chờ thu ${cash(due)}</b></div>${pending.length?table(pending.sort((a,b)=>(a.deadline||0)-(b.deadline||0))):''}`:noItems('Chưa có phiên thắng','Khi chốt phiên, món hàng tự vào giỏ của người thắng. Khách có 12 giờ để thanh toán.')}</section>
    ${history.length?'<section class="panel"><h2 class="pad">Đã thanh toán và hết hạn</h2>'+table(history)+'</section>':''}
    </div>`
@@ -691,25 +740,72 @@ export async function mount(host,ticket){
   await change(op,{id,amount:w.amount,customer:w.cid,status:w.status,receipt:ok.value});
   await refresh();tell('Đã cập nhật yêu cầu rút tiền.')
  }
- async function processOverdue(op,id){
-  const i=current?.item;
-  if(!i?.sale||id!==i.id||i.status!=='expired'||!data.live)throw Error('changed');
-  const params={id,rev:i.rev,customer:i.leader,price:i.price,deadline:i.deadline,banApplies:i.banApplies};
-  if(op==='confirmUnpaid'){
-   if(!i.canConfirmUnpaid)throw Error('changed');
-   const warning=i.banApplies?'Tài khoản này sẽ bị khóa quyền đấu giá vĩnh viễn. Các đơn mua hàng khác vẫn được giữ nguyên.':'Quy định mới chưa áp dụng cho lượt thắng này. Tài khoản vẫn được đấu giá.';
-   if(!await ask('Xác nhận khách chưa thanh toán?',i.title+' · Khách #'+i.leader+'\nGiá thắng '+cash(i.price)+' · Hạn '+date(i.deadline)+'\n\n'+warning,
-       i.banApplies?'Xác nhận và khóa quyền đấu giá':'Xác nhận quá hạn','danger',
-       '<label class="attest"><input type="checkbox" required> Tôi đã đối chiếu đơn Sapo và tài khoản nhận tiền, xác nhận khách chưa thanh toán.</label>'))return;
-   params.checkedPayment=true
-  }else if(op==='relist'){
-   if(!i.canRelist)throw Error('changed');
-   if(!await ask('Đăng lại sản phẩm?',i.title+'\n\nTạo bản nháp mới với ảnh, mô tả, loại sản phẩm và giá khởi điểm '+cash(i.opening)+'. Bạn chọn lại giờ chốt trước khi mở phiên. Lượt trả giá và người thắng cũ vẫn thuộc phiên gốc.','Tạo bản nháp'))return
-  }else if(op!=='recheckWinner'||!i.waitReconciliation)throw Error('changed');
+ const attest=text=>'<label class="attest"><input type="checkbox" required> '+esc(text)+'</label>';
+ async function reviewDecision(op,params){
+  const r=await api('reviewWinner',params,true);
+  const approving=op==='approveWinner';
+  const manual=approving&&r.decision==='pending'&&r.canManual===true&&!!r.orderId;
+  const allowed=approving?(manual||r.decision==='paid'&&r.canApprove===true):
+   r.canCancel===true&&['pending','empty','void'].includes(r.decision);
+  const orderState={pending:'Chờ thanh toán',paid:'Đã thanh toán',void:'Đã hủy trên Sapo',empty:'Chưa có đơn Sapo',unsettled:'Chưa rõ trạng thái'};
+  if(!Array.isArray(r.items)||r.items.length!==r.count||!r.items.some(i=>i.id===params.id&&i.price===params.price)||
+     (params.orderId&&r.orderId!==params.orderId)||!Number.isSafeInteger(r.total)||r.total<0)throw Error('review_changed');
+  const info=['Khách #'+params.customer+' · '+(orderState[r.decision]||'Cần đối soát')];
+  if(r.orderId)info.push('Đơn Sapo · '+order(r)+(r.fulfillment?' · '+method(r):''));
+  info.push((r.orderId?'Tổng đơn':'Giá thắng')+' · '+cash(r.total)+' · '+r.count+' món đấu giá');
+  const lines='<ul class="decision-lines">'+r.items.map(item=>'<li>'+esc(item.title)+' · '+cash(item.price)+'<small>'+esc(item.id)+'</small></li>').join('')+'</ul>';
+  if(!allowed){
+   const message=approving?
+    (r.decision==='void'?'Đơn Sapo đã bị hủy. Nếu tiền đã về, hãy đối soát với Sapo.':
+     r.decision==='pending'?'Hãy đối chiếu khoản tiền thực nhận với ngân hàng. Chỉ duyệt khi Sapo có giao dịch hợp lệ cho toàn bộ đơn.':
+     r.decision==='empty'?'Chưa tìm thấy đơn Sapo. Nếu tiền đã về, hãy đối chiếu mã giao dịch với ngân hàng và Sapo trước khi xử lý.':
+     'Chưa xác minh được giao dịch. Hãy đối chiếu đơn và khoản tiền trên Sapo.'):
+    r.decision==='paid'?errors.review_paid:'Chưa thể hủy an toàn. Hãy kiểm tra trạng thái đơn, khoản thu và khoản hoàn trên Sapo.';
+   await ask(approving?'Chưa thể duyệt đơn':'Chưa thể hủy đơn',[...info,'',message].join('\n'),'','',lines);
+   return false
+  }
+  if(!r.reviewToken)throw Error('review_changed');
+  params.reviewToken=r.reviewToken;
+  const action=approving?'Duyệt':'Hủy';
+  info.push('',manual?'Duyệt thủ công chỉ ghi nhận thanh toán tại SCM. Sapo vẫn chờ thanh toán. Hãy đối chiếu trên Sapo trước khi giao hàng hoặc đối soát với đối tác.':
+   approving?'Ghi nhận đã thanh toán và chuyển sang xử lý hàng.':
+   (r.decision==='pending'?'Hủy đơn chưa thanh toán trên Sapo. ':'Đóng đối soát đơn chưa thanh toán. ')+
+   'Không hoàn tiền, không tự cấm người chơi hay đăng lại sản phẩm. Các món còn hạn có thể thanh toán riêng.');
+  const reference=manual?'<label for="reference">Mã giao dịch ngân hàng<input id="reference" name="manualReference" required autocomplete="off" autocapitalize="off" autocorrect="off" spellcheck="false" pattern="\\s*[A-Za-z0-9._\\/\\-]{6,80}\\s*" aria-describedby="ref-help" title="'+esc(errors.review_reference)+'"></label>'+
+   '<small id="ref-help">Dùng 6–80 ký tự (A–Z, a–z, 0–9, . _ / -). Không nhập số tài khoản, mật khẩu hay OTP.</small>':'';
+  const check=manual?'Tôi đã đối chiếu sao kê, xác nhận đúng khách #'+params.customer+', đúng đơn và nhận đủ '+cash(r.total)+', kể cả khi khách trả muộn.':
+   approving?'Tôi đã nhận đủ '+cash(r.total)+' và đồng ý ghi nhận cả trường hợp thanh toán muộn.':
+   'Tôi đã đối chiếu Sapo và tài khoản nhận tiền, xác nhận khách chưa thanh toán.';
+  const ok=await ask(action+(r.count>1?' cả đơn gộp '+r.count+' món?':' đơn?'),info.join('\n'),
+   approving?'Xác nhận duyệt đơn':'Xác nhận hủy đơn',approving?'primary':'danger',lines+reference+attest(check));
+  if(manual&&ok)params.manualReference=ok.value;
+  return ok
+ }
+ async function paymentDecision(op,id){
+  const inList=!current&&tab==='dues';
+  const i=inList?data.items.find(row=>row.id===id):current?.item;
+  if(!i||i.id!==id||!data.live||!paymentOps(i).includes(op))throw Error('changed');
+  const params={id,rev:i.rev,customer:i.leader,price:i.price,deadline:i.deadline};
+  const reload=()=>inList?refresh():details(id);
+  if(payState(i)==='review'){
+   params.orderId=i.orderId||null;
+   try{if(!await reviewDecision(op,params))return}
+   catch(e){if(e.message==='review_changed'||e.message==='changed')await reload();throw e}
+  }else{
+   const summary=i.title+' · '+id+'\nKhách #'+i.leader+' · Giá thắng '+cash(i.price)+'\nHạn thanh toán '+date(i.deadline);
+   const unpaid=attest('Tôi đã đối chiếu đơn Sapo và tài khoản nhận tiền, xác nhận khách chưa thanh toán.');
+   params.banApplies=!!i.banApplies;
+   if(op==='banWinner'){
+    if(!await ask('Cấm người chơi?',summary+'\n\nKhách #'+i.leader+' sẽ bị khóa quyền đấu giá vĩnh viễn. Đơn khác và hàng Keep Stack vẫn được giữ nguyên. Sản phẩm không tự đăng lại.',
+      'Xác nhận cấm đấu giá','danger',unpaid))return
+   }else if(!await ask('Đăng lại sản phẩm?',summary+'\n\nTạo bản nháp với ảnh, mô tả và giá khởi điểm '+cash(i.opening)+'. Chọn giờ chốt trước khi mở phiên mới. Thao tác này không thay đổi quyền đấu giá của khách.',
+     'Tạo bản nháp','primary',unpaid))return
+  }
+  params.checkedPayment=true;
   let result;
   try{result=await change(op,params)}
   catch(e){
-   if(['changed','review','pending'].includes(e.message))await details(id);
+   if(['changed','review','pending','review_changed','review_paid','review_wait','review_unpaid'].includes(e.message))await reload();
    throw e
   }
   if(op==='relist'){
@@ -718,9 +814,10 @@ export async function mount(host,ticket){
    tell('Đã tạo bản nháp đăng lại. Hãy chọn giờ kết thúc rồi lưu nháp.');
    return
   }
-  await details(id);
+  await reload();
   $('#sale-outcome')?.scrollIntoView({block:'nearest'});
-  tell(op==='confirmUnpaid'?'Đã xác nhận chưa thanh toán. Bạn có thể đăng lại sản phẩm.':'Đã kiểm tra trạng thái thanh toán.')
+  tell(params.manualReference?'SCM đã ghi nhận thanh toán. Hãy đối chiếu trên Sapo trước khi giao hàng hoặc đối soát với đối tác.':
+   {banWinner:'Đã cấm người chơi tham gia đấu giá.',approveWinner:'Đã duyệt đơn.',cancelWinner:'Đã hủy đơn.'}[op])
  }
  async function move(op,id){
   const i=current.item;
@@ -768,7 +865,7 @@ export async function mount(host,ticket){
  async function doAction(action,id){
   if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;
   switch(action){
-   case 'confirmUnpaid':case 'recheckWinner':case 'relist':return processOverdue(action,id);
+   case 'approveWinner':case 'cancelWinner':case 'banWinner':case 'relist':return paymentDecision(action,id);
    case 'phoneIssue':return issuePhone(id);
    case 'assignPartner':return assignPartner(id);
    case 'checkPhotos':return checkPhotos();

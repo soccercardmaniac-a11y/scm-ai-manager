@@ -1,8 +1,9 @@
 """Owner-confirmed overdue wins. No customer, inventory or checkout mutation.
 
-Offer agreements and nonpayment decisions are append-only. A confirmed case
-bars new auction offers only while the evidence still supports it. A late
-receipt or an unresolved provider discrepancy takes precedence over the ban.
+Offer agreements and nonpayment decisions are append-only. Relisting does
+not by itself bar a bidder. A separate ban is applied only while supported
+by the evidence. A late receipt or unresolved provider discrepancy takes
+precedence over the ban.
 """
 import secrets
 
@@ -23,6 +24,8 @@ CREATE TABLE IF NOT EXISTS scma_unpaid(
     CHECK(at>=deadline)
 );
 CREATE INDEX IF NOT EXISTS scma_unpaid_by_customer ON scma_unpaid(cid,banned);
+CREATE UNIQUE INDEX IF NOT EXISTS scma_staff_ban_by_lot ON scma_staff_log(subject)
+    WHERE action='banWinner';
 CREATE TABLE IF NOT EXISTS scma_relist(
     source TEXT PRIMARY KEY REFERENCES scma_unpaid(lot),
     child TEXT NOT NULL UNIQUE REFERENCES scma_item(id),
@@ -70,8 +73,13 @@ def _valid(tx,case):
 
 
 def blocked(tx,cid):
+    # Existing cases record a ban in the initial decision. If the manager
+    # relists first, desk.mutate appends the later ban to the staff log in
+    # the same transaction. Keep the original nonpayment record immutable.
     return bool(cid and any(_valid(tx,case) for case in tx.rows(
-        "SELECT * FROM scma_unpaid WHERE cid=? AND banned=1",cid)))
+        """SELECT u.* FROM scma_unpaid u WHERE u.cid=? AND (u.banned=1 OR EXISTS (
+           SELECT 1 FROM scma_staff_log l WHERE l.action='banWinner' AND l.subject=u.lot
+           AND l.at>=u.at))""",cid)))
 
 
 def source(tx,lot):
@@ -113,9 +121,11 @@ def details(tx,item):
     proof=_evidence(tx,lot,item['leader'],item['deadline'])
     expired=item['status']=='expired'
     safe=bool(expired and proof and not item.get('relistConflict') and (not case or _valid(tx,case)))
-    item.update(canConfirmUnpaid=safe and not case, canRelist=bool(safe and case and not child),
-                banApplies=bool(case['banned']) if case else _eligible(tx,lot,item['leader']),
-                auctionBanned=blocked(tx,item['leader']),
+    eligible=_eligible(tx,lot,item['leader'])
+    banned=blocked(tx,item['leader'])
+    item.update(canConfirmUnpaid=safe and not case, canRelist=bool(safe and not child),
+                canBanWinner=safe and eligible and not banned,
+                banApplies=eligible, auctionBanned=banned,
                 waitReconciliation=expired and not proof, unpaidEvidence=proof if expired else None,
                 unpaidConfirmedAt=case['at'] if case else None, relistedAs=child['child'] if child else None)
 
@@ -130,19 +140,30 @@ def _target(tx,data,t,op):
             for k in ('rev','price','deadline')),'changed')
     if op=='recheckWinner':
         return row
-    if op=='confirmUnpaid':
+    if op in ('confirmUnpaid','banWinner'):
         require(data.get('checkedPayment') is True,'confirm')
     check_source(tx,lot)
     row['evidence']=_evidence(tx,lot,row['leader'],row['deadline'])
     require(row['evidence'],'review')
-    row['banned']=_eligible(tx,lot,row['leader'])
-    require(data.get('banApplies') is row['banned'],'changed')
+    eligible=_eligible(tx,lot,row['leader'])
+    require(data.get('banApplies') is eligible,'changed')
     case=tx.one("SELECT * FROM scma_unpaid WHERE lot=?",lot)
+    require(not case or (case['at']<=t and _valid(tx,case)),'changed')
+    row['new_case']=not case
+    row['banned']=False
     if op=='confirmUnpaid':
+        # Old clients explicitly confirm a permanent ban if eligible.
         require(not case,'changed')
+        row['banned']=eligible
+    elif op=='banWinner':
+        require(eligible and not blocked(tx,row['leader']),'changed')
+        row['banned']=True
     else:
-        require(op=='relist' and case and _valid(tx,case) and
+        require(op=='relist' and
                 not tx.one("SELECT child FROM scma_relist WHERE source=?",lot),'changed')
+        # Only legacy clients relisting an already confirmed case can omit
+        # the checkbox. A direct relist always needs its own payment check.
+        require(data.get('checkedPayment') is True or (case and 'checkedPayment' not in data),'confirm')
     return row
 
 
@@ -180,10 +201,11 @@ def apply(tx,data,t,op,checked,cid):
         return data['id']
     row=_target(tx,data,t,op)
     lot=row['lot']
-    if op=='confirmUnpaid':
+    if row['new_case']:
         tx.do("""INSERT INTO scma_unpaid(lot,cid,manager,at,deadline,price,banned,evidence)
                  VALUES(?,?,?,?,?,?,?,?)""",lot,row['leader'],cid,t,row['deadline'],
               row['price'],int(row['banned']),row['evidence'])
+    if op!='relist':
         return lot
     import scm_categories
     draft='SCM-'+secrets.token_hex(6).upper()

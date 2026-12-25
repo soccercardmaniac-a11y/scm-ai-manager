@@ -2,7 +2,8 @@
 
 The authenticated cart is the sale row. Only a deliberate checkout request
 leases a single quantity of a dedicated shippable Sapo variant. Never touch
-normal merchandise. Only Sapo's authenticated order and bank reads settle it.
+normal merchandise. The automatic path requires verified QR receipts.
+Owner attestations on pending orders are isolated in scm_review.
 """
 from datetime import datetime, timezone, timedelta
 import base64
@@ -16,7 +17,7 @@ import threading
 import time
 import scm_nonpayment
 
-from scm_bank import bank_id, norm, GATEWAY, METHOD
+from scm_bank import bank_id, body, norm, GATEWAY, METHOD
 from scm_auctions import payment_hours
 from scm_evidence import canonical_id, instant, vnd
 from scm_identity import ADMIN, HOST, require, Stop
@@ -52,11 +53,24 @@ CREATE TABLE IF NOT EXISTS scma_win_batch(
  PRIMARY KEY(cid,selection,issued)
 );
 CREATE INDEX IF NOT EXISTS scma_batch_expiry ON scma_win_batch(expires);
+CREATE TABLE IF NOT EXISTS scma_win_receipt(
+ oid TEXT PRIMARY KEY, fingerprint TEXT NOT NULL UNIQUE,
+ origin TEXT NOT NULL CHECK(origin IN ('manual','sapo')), tail TEXT, at INTEGER NOT NULL,
+ total INTEGER, match_state TEXT NOT NULL DEFAULT 'pending' CHECK(match_state IN ('pending','matched','review'))
+);
+CREATE INDEX IF NOT EXISTS scma_win_match ON scma_win_receipt(origin,match_state,at);
 CREATE TABLE IF NOT EXISTS scma_win_group(
  oid TEXT NOT NULL, lot TEXT NOT NULL REFERENCES scma_winpay(lot),
  master TEXT NOT NULL REFERENCES scma_winpay(lot), PRIMARY KEY(oid,lot)
 )
 """
+
+def receipt_key(text):
+    # A bank statement and QR may use different case or punctuation.
+    upper=text.strip().upper()
+    normalized=re.sub(r'[^A-Z0-9]','',upper)
+    return hashlib.sha256(('SCM-win-ref:'+(normalized or upper)).encode()).hexdigest()
+
 
 def provider_id(line_id):
     # Keep the legacy UNIQUE constraints on both checkout and pickup lines.
@@ -530,6 +544,8 @@ def paid_group_ok(tx,oid,order):
             return not any(str(line.get('sku') or '').upper().startswith(('SCM-WIN-','SCMA-WIN-')) or
                      tx.one("SELECT 1 FROM scma_winpay WHERE variant=?",canonical_id(line.get('variant_id')))
                      for line in order['line_items'])
+        require(not tx.one("""SELECT 1 FROM scma_win_receipt WHERE oid=? AND origin='manual'
+                           AND match_state<>'matched'""",oid),'review')
         q=_row(tx,master['lot'])
         members=q.get('members') or [q]
         require(q['status']==q['state']=='paid' and order.get('financial_status')=='paid'
@@ -552,7 +568,7 @@ def paid_group_ok(tx,oid,order):
         return False
 
 
-def evidence(q,oid,o,rows,t):
+def evidence(q,oid,o,rows,t,*,owner_review=False):
     """Classify a fresh pair of provider reads. No client-supplied totals, flags or times."""
     require(oid and canonical_id(o.get('id'))==oid and q['cid']==q['leader']
             and (not q['oid'] or q['oid']==oid) and not o.get('test') and o.get('source_name')=='web'
@@ -578,17 +594,33 @@ def evidence(q,oid,o,rows,t):
     if o.get('financial_status')=='pending' and not o.get('paid_on') and not any(
             r.get('status')=='success' and r.get('kind') in ('sale','capture') for r in rows):
         return dict(state='pending' if t<q['deadline'] else 'review')
+    # Only the separately authenticated review flow can accept late money.
+    # Order creation, amounts, customer, receipt and real payment time still have to match.
+    if owner_review and o.get('financial_status')=='paid' and o.get('paid_on') in ('',None):
+        success=[r for r in rows if r['kind'] in ('sale','capture') and r.get('status')=='success']
+        require(len(success)==1,'review')
+        o=dict(o,paid_on=success[0].get('created_on'))
     ref=bank_id(o,rows)
     require(ref,'review')
     r=next(r for r in rows if r['kind'] in ('sale','capture') and r['status']=='success')
     paid=instant(o.get('paid_on'))
+    limit=t+1 if owner_review else min(q['deadline'],t+1)
     require(vnd(r.get('amount'))==amount and r.get('currency')=='VND' and
-            created<=instant(r.get('created_on'))<min(q['deadline'],t+1) and
-            created<=paid<min(q['deadline'],t+1),'review')
-    return dict(state='paid',fulfillment=delivery,ref=ref,receipt=str(r['id']),paid_at=int(paid))
+            created<=instant(r.get('created_on'))<limit and
+            created<=paid<limit,'review')
+    return dict(state='paid',fulfillment=delivery,ref=ref,receipt=str(r['id']),paid_at=int(paid),
+                fingerprint=receipt_key(body(r.get('receipt'))['reference']),total=amount)
 
 
-def _apply(tx,q,oid,result,t):
+def unused_receipt(tx,ref,receipt):
+    return (not tx.one('SELECT 1 FROM scma_bank WHERE reference_hash=?',ref)
+            and not tx.one('SELECT 1 FROM scma_intent WHERE receipt=?',receipt)
+            and not tx.one('SELECT 1 FROM scma_qr_test WHERE reference_hash=? OR receipt=?',ref,receipt)
+            and not tx.one('SELECT 1 FROM scma_shipment WHERE ref=? OR receipt=?',ref,receipt)
+            and not tx.one('SELECT 1 FROM scma_winpay WHERE ref=? OR receipt=?',ref,receipt))
+
+
+def _apply(tx,q,oid,result,t,*,owner_review=False):
     members=q.get('members') or [q]
     master=members[0]['lot']
     state=result['state']
@@ -599,11 +631,14 @@ def _apply(tx,q,oid,result,t):
             and not tx.one('SELECT 1 FROM scma_qr_test WHERE oid=?',oid),'review')
     if state=='paid':
         ref,receipt=result['ref'],result['receipt']
-        require(not tx.one('SELECT 1 FROM scma_bank WHERE reference_hash=?',ref)
-            and not tx.one('SELECT 1 FROM scma_intent WHERE receipt=?',receipt)
-            and not tx.one('SELECT 1 FROM scma_qr_test WHERE reference_hash=? OR receipt=?',ref,receipt)
-            and not tx.one('SELECT 1 FROM scma_shipment WHERE ref=? OR receipt=?',ref,receipt)
-            and not tx.one('SELECT 1 FROM scma_winpay WHERE ref=? OR receipt=?',ref,receipt),'review')
+        manual=bool(result.get('manual'))
+        require(not manual or owner_review,'review')
+        require(unused_receipt(tx,ref,receipt) and
+                not tx.one('SELECT 1 FROM scma_win_receipt WHERE fingerprint=? OR oid=?',result['fingerprint'],oid),
+                'review_duplicate' if manual else 'review')
+        tx.do("""INSERT INTO scma_win_receipt(oid,fingerprint,origin,tail,at,total,match_state)
+                 VALUES(?,?,?,?,?,?,?)""",oid,result['fingerprint'],'manual' if manual else 'sapo',
+              result.get('tail'),t,result['total'],'pending' if manual else 'matched')
     for m in members:
         lot=m['lot']
         require(m['state']!='paid' and m['status'] in ('won','expired'),'review')
@@ -614,8 +649,8 @@ def _apply(tx,q,oid,result,t):
         key=oid if lot==master else oid+':'+lot
         if state=='paid':
             require(tx.do("""UPDATE scma_sale SET status='paid' WHERE lot=? AND leader=? AND price=?
-                           AND status IN ('won','expired') AND deadline>?""",
-                           lot,q['cid'],m['price'],result['paid_at']).rowcount==1,'review')
+                           AND status IN ('won','expired') AND (deadline>? OR ?=1)""",
+                           lot,q['cid'],m['price'],result['paid_at'],int(owner_review)).rowcount==1,'review')
             # A single real bank reference and a single receipt remain globally
             # unique. Dependent rows use local line keys outside both namespaces.
             tx.do("""UPDATE scma_winpay SET state='paid',oid=?,ref=?,receipt=?,paid_at=?,fulfillment=?
@@ -818,7 +853,12 @@ def check(engine,lot):
             return
         with api.client() as c:
             if q['cleanup'] and (q['state']!='ready' or q['until_ts']<=t):_hide(db,api,c,q)
-            if q['state']=='paid' or not q['variant']:return
+            if q['state']=='paid':
+                if q['oid'] and (not q.get('members') or q['members'][0]['lot']==lot):
+                    from scm_review import match_manual
+                    match_manual(db,api,c,q)
+                return
+            if not q['variant']:return
             if q.get('members') and q['members'][0]['master']!=lot:return
             ids=_find(api,c,q,db)
             if len(ids)==1:
@@ -847,6 +887,12 @@ def sweep(engine):
                     AND p.checked<=? - CASE WHEN p.state IN ('ready','pending') THEN 10
                             WHEN p.state='review' THEN 120 ELSE 90 END)
              ORDER BY cleanup DESC,p.checked LIMIT 20""",now,now,now)
+        # Add at most two manual receipt reads without displacing active checkouts.
+        manual=tx.rows("""SELECT p.lot FROM scma_win_receipt r JOIN scma_winpay p ON p.oid=r.oid
+              WHERE r.origin='manual' AND r.match_state<>'matched' AND p.state='paid'
+              AND p.checked<=? - CASE WHEN r.at>? THEN 300 ELSE 21600 END
+              ORDER BY p.checked LIMIT 2""",now,now-86400)
+        due.extend(r for r in manual if r not in due)
     failed=False
     for row in due:
         try:check(engine,row['lot'])

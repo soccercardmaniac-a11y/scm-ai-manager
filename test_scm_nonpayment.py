@@ -37,7 +37,7 @@ class Nonpayment(TestCase):
     def action(self,op='confirmUnpaid',**change):
         data=cmd(op,id=self.lot,rev=2,customer='222',price=110000,deadline=self.deadline)
         if op!='recheckWinner':data['banApplies']=True
-        if op=='confirmUnpaid':data['checkedPayment']=True
+        if op in ('confirmUnpaid','banWinner'):data['checkedPayment']=True
         return {**data,**change}
 
     def execute(self,command):
@@ -61,8 +61,9 @@ class Nonpayment(TestCase):
         row=self.item()
         self.assertTrue(row['canConfirmUnpaid'])
         self.assertEqual(row['unpaidEvidence'],'no_checkout')
-        self.assertFalse(row['canRelist'] or self.blocked())
-        for op in ('recheckWinner','confirmUnpaid','relist'):
+        self.assertTrue(row['canRelist'] and row['canBanWinner'])
+        self.assertFalse(self.blocked())
+        for op in ('recheckWinner','confirmUnpaid','banWinner','relist'):
             self.assertRaisesRegex(Stop,'forbidden',desk.handle,KEY,self.engine,self.info,
                                    dict(self.action(op),proof=proof('222')))
         for field,value in [('checkedPayment',False),('checkedPayment',1),('confirm','relist'),
@@ -84,6 +85,75 @@ class Nonpayment(TestCase):
         other=scm_ledger.Ledger(self.db.path,self.db.gateway,clock=lambda:self.t)
         with other.tx() as tx:self.assertTrue(policy.blocked(tx,'222'))
         self.assertEqual(self.api.calls,0)
+
+    def test_direct_relist_then_optional_ban_is_independent_and_audited(self):
+        self.t=self.deadline
+        req=self.action('relist',checkedPayment=True)
+        draft=self.execute(req)
+        self.assertEqual(self.execute(req),draft)
+        item=self.item()
+        self.assertTrue(item['canBanWinner'] and item['banApplies'])
+        self.assertFalse(item['canRelist'] or item['auctionBanned'] or self.blocked())
+        self.assertEqual(item['relistedAs'],draft)
+        with self.db.tx() as tx:
+            original=tx.one('SELECT * FROM scma_unpaid WHERE lot=?',self.lot)
+            self.assertEqual(original['banned'],0)
+        self.t+=20
+        ban=self.action('banWinner')
+        with ThreadPoolExecutor(max_workers=3) as pool:
+            self.assertEqual(list(pool.map(self.execute,[ban]*3)),[self.lot]*3)
+        self.assertTrue(self.blocked())
+        self.assertFalse(self.item()['canBanWinner'] or self.item()['canRelist'])
+        self.assertRaisesRegex(Stop,'changed',self.execute,self.action('banWinner'))
+        other=scm_ledger.Ledger(self.db.path,self.db.gateway,clock=lambda:self.t)
+        with other.tx() as tx:
+            self.assertTrue(policy.blocked(tx,'222'))
+            self.assertEqual(tx.one('SELECT * FROM scma_unpaid WHERE lot=?',self.lot),original)
+            self.assertEqual(tx.rows("SELECT cid,subject,at FROM scma_staff_log WHERE action='banWinner'"),
+                             [dict(cid=OWNER,subject=self.lot,at=self.t)])
+
+    def test_explicit_ban_then_relist_both_require_correct_attestation(self):
+        self.t=self.deadline
+        for op in ('banWinner','relist'):
+            for change in [dict(checkedPayment=False),dict(checkedPayment=1),dict(checkedPayment=None),
+                           dict(checkedPayment=True,price=1),dict(checkedPayment=True,banApplies=False),
+                           dict(checkedPayment=True,customer='333')]:
+                self.assertRaises(Stop,self.execute,self.action(op,**change))
+        self.assertFalse(self.blocked())
+        self.assertIsNone(self.item()['unpaidConfirmedAt'])
+        self.execute(self.action('banWinner'))
+        self.assertTrue(self.blocked() and self.item()['canRelist'])
+        self.assertFalse(self.item()['canBanWinner'] or self.item()['relistedAs'])
+        self.assertRaisesRegex(Stop,'confirm',self.execute,self.action('relist',checkedPayment=False))
+        draft=self.execute(self.action('relist',checkedPayment=True))
+        self.assertEqual(self.item()['relistedAs'],draft)
+        self.assertTrue(self.blocked())
+        self.assertFalse(self.item()['canRelist'])
+
+    def test_late_payment_between_direct_relist_and_ban_wins(self):
+        order,rows=self.rows()
+        self.api.orders=[]
+        self.t=self.deadline
+        pay.sweep(self.engine)
+        draft=self.execute(self.action('relist',checkedPayment=True))
+        self.api.orders=[order]
+        self.assertRaisesRegex(Stop,'review',self.execute,self.action('banWinner'))
+        self.assertFalse(self.blocked())
+        self.assertEqual(self.won()['status'],'paid')
+        self.assertTrue(self.item(draft)['relistConflict'])
+
+    def test_late_receipt_overrides_an_independent_ban_record(self):
+        order,rows=self.rows()
+        self.api.orders=[]
+        self.t=self.deadline
+        pay.sweep(self.engine)
+        draft=self.execute(self.action('relist',checkedPayment=True))
+        self.execute(self.action('banWinner'))
+        self.assertTrue(self.blocked())
+        pay.record(self.db,self.lot,'501',order,rows)
+        self.assertFalse(self.blocked())
+        self.assertTrue(self.item(draft)['relistConflict'])
+        self.assertFalse(self.item()['canBanWinner'] or self.item()['canRelist'])
 
     def test_relist_copies_only_product_and_preserves_original_result(self):
         self.t=self.deadline
@@ -135,7 +205,10 @@ class Nonpayment(TestCase):
         self.lot=draft
         self.t+=30+43200
         self.assertFalse(self.item()['banApplies'])
+        self.assertFalse(self.item()['canBanWinner'])
+        self.assertTrue(self.item()['canRelist'])
         args=dict(banApplies=False,deadline=self.t,price=self.fields['opening'])
+        self.assertRaisesRegex(Stop,'changed',self.execute,self.action('banWinner',**args))
         self.assertRaises(Stop,self.execute,self.action(**dict(args,banApplies=True)))
         self.execute(self.action(**args))
         self.execute(self.action('relist',**args))
@@ -147,6 +220,9 @@ class Nonpayment(TestCase):
         self.api.rows=[]
         self.t=self.deadline
         self.assertTrue(self.item()['waitReconciliation'])
+        self.assertFalse(self.item()['canBanWinner'] or self.item()['canRelist'])
+        for op in ('banWinner','relist'):
+            self.assertRaisesRegex(Stop,'review',self.execute,self.action(op,checkedPayment=True))
         self.assertRaisesRegex(Stop,'review',self.execute,self.action())
         self.execute(self.action('recheckWinner'))
         self.assertEqual(self.item()['checkoutStatus'],'review')

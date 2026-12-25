@@ -24,6 +24,7 @@ import scm_checkout
 import scm_auctions
 import scm_categories
 import scm_nonpayment
+import scm_review
 import scm_phone
 import scm_sms
 
@@ -32,7 +33,7 @@ SERVICE = 'https://scm-ai-manager.onrender.com/scm/auction'
 IMAGE_LIMIT = 560 * 1024
 MAX_BODY = 3200000
 LEGACY_STARTS = ('publish','openPilot','exercise','testQr','privateQR')
-UNPAID_ACTIONS = ('confirmUnpaid','relist','recheckWinner')
+UNPAID_ACTIONS = ('confirmUnpaid','relist','recheckWinner','banWinner')
 DB_SCHEMA = (
     QR_TRIAL_SCHEMA,
     CHECKOUT_SCHEMA,
@@ -363,6 +364,11 @@ def lots(tx,now,sale_mode=False):
             item.update(sales[item['id']],opening=advertised)
             if not item['bids']:item['price']=advertised
             item.update(scm_winpay.admin(tx,item['id']))
+            if item.get('orderId') and item['checkoutStatus']=='paid':
+                proof=tx.one("""SELECT tail,match_state FROM scma_win_receipt
+                                WHERE oid=? AND origin='manual'""",item['orderId'])
+                if proof:
+                    item.update(manualPayment=True,paymentReferenceTail=proof['tail'],manualMatch=proof['match_state'])
         elif item['phase']=='listed':
             l=active.pop(item['id'])
             item.update(l)
@@ -744,6 +750,9 @@ def mutate(engine,cid,data):
         if old:
             require(old['cid']==cid and old['digest']==digest,'duplicate')
             return {'id':old['subject'],'saved':True}
+    if op in scm_review.DECISIONS:
+        require(getattr(db,'bid_mode',False) and ready(engine) and engine.provider is not None,'offline')
+        return scm_review.decide(engine,cid,data,previous,digest)
     checked=None
     if op in ('publish','invoice','openPilot','exercise'):
         with db.tx() as tx:
@@ -786,6 +795,10 @@ def handle(secret,engine,info,data):
         info['desk_verified']=True
         return result
     if op=='detail':return payment_detail(engine,data)
+    if op=='reviewWinner':
+        require(getattr(engine.db,'bid_mode',False) and ready(engine) and engine.provider is not None,'offline')
+        throttle('review-winner:'+cid,30)
+        return scm_review.preview(engine,cid,data)
     if op=='phoneIssue':
         require(getattr(engine.db,'bid_mode',False),'offline')
         throttle('phone-issue:'+cid,20)
