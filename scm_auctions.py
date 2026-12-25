@@ -403,7 +403,7 @@ def public(tx, cid, t):
                     step=increment(row['price']), bids=row['bids'], deposit=0, sale=True, proxy=True,
                     paymentHours=payment_hours(row),
                     status='won' if not winner and status in ('paid', 'expired') else status,
-                    next=_floor(row, cid, mine), participants=_people(tx, key),
+                    next=_floor(row, cid, mine),
                     recentBids=[dict(price=b['price'], at=b['at'], mine=b['cid'] == cid) for b in recent])
         if cid:
             item.update(leading=row['leader'] == cid, myMax=mine)

@@ -156,7 +156,8 @@
 #scm-live:not(.sl-product) .sl-details h2{font-size:16px;line-height:1.28;display:-webkit-box;-webkit-box-orient:vertical;-webkit-line-clamp:2;overflow:hidden}
 #scm-live .sl-grid h2{min-height:2.56em}
 #scm-live:not(.sl-product) .sl-price{display:grid;grid-template-columns:minmax(0,1fr) auto;align-items:center;column-gap:3px;margin:5px 0 7px}
-#scm-live:not(.sl-product) .sl-price p{font-size:13px;line-height:1.25}
+#scm-live:not(.sl-product) .sl-price p{font-size:13px;line-height:1.25;display:flex;flex-wrap:wrap;gap:1px 7px}
+#scm-live .sl-bids{color:#285f98;overflow-wrap:anywhere}
 #scm-live:not(.sl-product) .sl-price strong{font-size:22px;letter-spacing:-.6px;grid-column:1}
 #scm-live .sl-price .sl-share{grid-area:1/2/3/3;font-size:0;gap:0}
 #scm-live:not(.sl-product) .sl-lot .sl-btn{min-height:40px;font-size:15px;padding:8px 5px;border-radius:9px;margin-top:auto}

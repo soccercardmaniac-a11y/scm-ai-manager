@@ -70,7 +70,7 @@ async function fit(page,width){
   const rects=[...document.querySelectorAll('.sc-tile')].map(el=>el.getBoundingClientRect());
   return {overflow:document.documentElement.scrollWidth-innerWidth,
    columns:rects.filter(rect=>rect.top===rects[0].top).length,
-   clipped:[...document.querySelectorAll('.sc-tile,.sc-tabs,.sc-bottom,.sc-meta,.sc-live .s-heading')].some(el=>el.scrollWidth>el.clientWidth+1)}
+   clipped:[...document.querySelectorAll('.sc-tile,.sc-tabs,.sc-bottom,.sc-quote,.sc-bids,.sc-meta,.sc-live .s-heading')].some(el=>el.scrollWidth>el.clientWidth+1)}
  });
  assert.ok(result.overflow<=0&& !result.clipped,JSON.stringify({width,...result}));
  assert.equal(result.columns,width<=720?2:5)
@@ -83,9 +83,11 @@ test('home balances categories before sorting by bids, groups packs with boxes a
  const supply=tiles.nth(2);
  assert.equal(await supply.getAttribute('href'),'/dau-gia?page=70104');
  assert.equal(await supply.locator('small').innerText(),'Giá khởi điểm');
+ assert.equal(await supply.locator('.sc-bids').innerText(),'0 lượt đặt');
  assert.equal(await supply.locator('strong').innerText(),'0₫');
  assert.equal(await supply.locator('.sc-bid').innerText(),'Đấu giá');
  assert.equal(await tiles.first().locator('small').innerText(),'Giá hiện tại');
+ assert.equal(await tiles.first().locator('.sc-bids').innerText(),'8 lượt đặt');
  assert.equal(await tiles.first().locator('strong').innerText(),'125.000₫');
  for(const [label,expected] of [['Thẻ lẻ',[70105,70101]],['Box & Pack',[70102,70103,70107,70106]],['Supplies',[70104]],['Tất cả',[70105,70102,70104,70103,70107]]]){
   const button=page.getByRole('button',{name:label,exact:true});
@@ -104,11 +106,29 @@ test('English navigation, countdown links and prices stay local to the selected 
  assert.equal(await tiles.first().locator('.sc-bid').innerText(),'Place bid');
  assert.equal(await tiles.first().locator('small').innerText(),'Current bid');
  assert.equal(await tiles.nth(2).locator('small').innerText(),'Starting bid');
+ assert.equal(await tiles.first().locator('.sc-bids').innerText(),'8 bids');
+ assert.equal(await tiles.nth(2).locator('.sc-bids').innerText(),'0 bids');
  for(const width of [320,390,1366]){
   await page.setViewportSize({width,height:900});
   await page.clock.runFor(1000);
   assert.equal(await tiles.count(),width===1366?5:4);
   await fit(page,width)
+ }
+});
+test('collection counts update from the existing feed without exposing bidder totals or changing the link',async t=>{
+ for(const en of [false,true]){
+  const item=lot('single',70810,1,{participants:1});
+  const {page,tiles,response,requests}=await open(t,{kind:'single',lots:[item],en,clock:true,width:320});
+  const n=tiles.locator('.sc-bids');
+  await n.waitFor();
+  assert.equal(await n.innerText(),en?'1 bid':'1 lượt đặt');
+  const url=await tiles.getAttribute('href');
+  response.lots=[{...item,bids:32,participants:7}];
+  await page.clock.runFor(15000);
+  await n.getByText(en?'32 bids':'32 lượt đặt',{exact:true}).waitFor();
+  assert.equal(await tiles.getAttribute('href'),url);
+  assert.doesNotMatch(await tiles.innerText(),/người|bidder/i);
+  assert.equal(requests.length,2);
  }
 });
 for(const [kind,expected] of [['single',[70101,70105]],['box',[70102,70103,70106,70107]],['supplies',[70104]]]){
@@ -159,7 +179,8 @@ test('server-relative clock removes expired lots, clears empty filters and updat
 test('invalid, stale or unsupported feed rows cannot invent auctions or inject HTML',async t=>{
  const title='<img src=x onerror="window.bad=1"> & SCM';
  const lots=[lot('single',70401,1,{title}),null,lot('single',70402,0,{end:now}),lot('other',70403),
-  lot('box',70404,0,{price:-1}),lot('pack',70405,0,{image:'https://invalid.test/fake.jpg'}),lot('supplies','70406&lang=en')];
+  lot('box',70404,0,{price:-1}),lot('pack',70405,0,{image:'https://invalid.test/fake.jpg'}),lot('supplies','70406&lang=en'),
+  lot('box',70407,-1),lot('pack',70408,'4 bidders')];
  const {page,tiles,codes}=await open(t,{lots});
  await tiles.first().waitFor();
  assert.deepEqual(await codes(),[70401]);

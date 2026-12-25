@@ -105,6 +105,8 @@ test('compact bid buttons open the private maximum form in both languages withou
   const {page,calls}=await shop(t,{lots:[item],path:'/dau-gia'+suffix,width:320});
   const card=page.locator('.sl-lot');
   await card.locator('.sl-price').getByRole('button',{name:share,exact:true}).waitFor();
+  assert.equal(await card.locator('.sl-bids').innerText(),suffix?'3 bids':'3 lượt đặt');
+  assert.doesNotMatch(await card.innerText(),/\d+ (người|bidders?)/);
   assert.doesNotMatch(await card.innerText(),/Đặt từ|Minimum bid|25\.000|Xem nhanh|Quick view|Thẻ lẻ|Singles/);
   await card.getByRole('button',{name:bid,exact:true}).click();
   assert.equal(await page.locator('#sl-modal').getByLabel(label,{exact:true}).inputValue(),'25.000');
@@ -133,8 +135,9 @@ test('public cards never show order details even to the winner, who can still pa
   assert.equal(await page.locator('#sl-lots a[href="/cart"],#sl-lots time').count(),0);
   assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/thanh toán|Keep Stack|bàn giao|giữ món|93\.855/i);
   assert.doesNotMatch(await page.locator('#sl-wins').textContent(),/Keep Stack|bàn giao|hết hạn/i);
-  assert.match(await page.locator('[data-lot="paid"]').textContent(),/Đã kết thúc.+Giá chốt20\.000₫/);
-  assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/3 lượt đặt|2 người/)
+  assert.match(await page.locator('[data-lot="paid"]').textContent(),/Đã kết thúc.+Giá chốt 3 lượt đặt20\.000₫/);
+  assert.deepEqual(await page.locator('#sl-lots .sl-bids').allInnerTexts(),Array(5).fill('3 lượt đặt'));
+  assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/\d+ người/)
  };
  await checkCards();await click('Lưới');await checkCards();await click('Của tôi');await checkCards();
  await page.getByRole('searchbox').fill('Daka');await checkCards();
@@ -155,7 +158,8 @@ test('opening a shared link as its winner never surfaces private order, wallet o
  assert.match(await page.locator('#sl-lots').textContent(),/Đã kết thúc.+Giá chốt20\.000₫/);
  assert.equal(await page.locator('#sl-wins:visible,#sl-legacy:visible,#sl-alerts a,#sl-badge:visible,#sl-lots a[href="/cart"]').count(),0);
  assert.doesNotMatch(await page.locator('#sl-lots').textContent(),/thanh toán|Keep Stack|giữ món|83\.129|SCM999|Một món riêng khác/i);
- assert.match(await page.locator('.sl-stats').textContent(),/3 lượt đặt2 người/);
+ assert.match(await page.locator('.sl-stats').textContent(),/3 lượt đặt/);
+ assert.doesNotMatch(await page.locator('.sl-lot').textContent(),/\d+ người/);
  await click('3 lượt đặt');
  await page.locator('#sl-modal').waitFor();
  assert.match(await page.locator('#sl-modal').innerText(),/Lịch sử trả giá[\s\S]*20\.000₫/);

@@ -36,9 +36,10 @@
   pic.append(img);clock.dataset.end=lot.end;
   clock.dateTime=new Date(lot.end*1000).toISOString();
   meta.append(el('span','',lot.category==='single'?label.single:lot.category==='supplies'?'Supplies':lot.category==='box'?'Box':'Pack'),clock);
-  const bottom=el('span','sc-bottom'),money=el('span');
-  money.append(el('small','',lot.bids?say('Giá hiện tại','Current bid'):say('Giá khởi điểm','Starting bid')),el('strong','',lot.price.toLocaleString('vi-VN')+'₫'));
-  bottom.append(money,el('span','sc-bid',say('Đấu giá','Place bid')));
+  const bottom=el('span','sc-bottom'),quote=el('span','sc-quote');
+  quote.append(el('small','',lot.bids?say('Giá hiện tại','Current bid'):say('Giá khởi điểm','Starting bid')),
+   el('span','sc-bids',lot.bids+say(' lượt đặt',lot.bids===1?' bid':' bids')));
+  bottom.append(quote,el('strong','',lot.price.toLocaleString('vi-VN')+'₫'),el('span','sc-bid',say('Đấu giá','Place bid')));
   a.append(pic,meta,el('h3','sc-name',lot.title),bottom);
   return a
  }
@@ -112,7 +113,7 @@
    if(!Number.isSafeInteger(data.now)||!Array.isArray(data.lots))throw Error();
    epoch=data.now;stamp=performance.now();
    lots=data.lots.filter(l=>l&&Number.isSafeInteger(l.end)&&l.end>epoch&&l.end<1e11&&typeof l.title==='string'&&
-     Number.isSafeInteger(l.price)&&l.price>=0&&Number.isInteger(l.shareCode)&&l.shareCode>10000&&l.shareCode<1e8&&
+     Number.isSafeInteger(l.bids)&&l.bids>=0&&Number.isSafeInteger(l.price)&&l.price>=0&&Number.isInteger(l.shareCode)&&l.shareCode>10000&&l.shareCode<1e8&&
      l.image===site+'share/'+l.shareCode+'.jpg'&&families.includes(family(l)));
    draw()
   }catch{

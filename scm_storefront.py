@@ -38,6 +38,10 @@ BANNER_FROM = {
 COLLECTION_FROM = {CAT: 'b69b053f49eafe0e6fb0fa22aa1c6d2256d1bbc9915e873919381bc921792885'}
 MOBILE_ACCOUNT_FROM = {HEAD: '46ab83c6dcf55cbd76ef9d8c76e74f28793bd2503e1df26d6e469942e80a5207'}
 LEGAL_FROM = {FOOT: 'cca0bf3182f13c0305371dad48e1e40e71fce5360cce82b546a5d62f7c295199'}
+BID_COUNT_FROM = {
+    CAT: '9131109b6361bd72fd910f78f732f7ff13ab963332b00e45ceb79a7549d24eac',
+    INDEX: 'e095071dcdc6fa92f83b3527bdf9a93997e55e3e46af185237729834c92a4bbb',
+}
 RETAIL = "{% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}"
 
 PRE = """{% assign sc_pre = false %}{% for sc_p in collections['pre-order'].products limit:50 %}{% unless sc_p.id == 100249666 %}{% assign sc_pre = true %}{% endunless %}{% endfor %}"""
@@ -162,7 +166,8 @@ def apply(client,api,asset,read_daka,report):
     bases, targets = templates()
     scope = request.get('scope')
     prior_hashes = {'cardshow59':CARD_SHOW_FROM,'notice67':NOTICE_FROM,'banner73':BANNER_FROM,
-                    'covers74':COLLECTION_FROM,'mobile-account77':MOBILE_ACCOUNT_FROM,'legal81':LEGAL_FROM}.get(scope)
+                    'covers74':COLLECTION_FROM,'mobile-account77':MOBILE_ACCOUNT_FROM,'legal81':LEGAL_FROM,
+                    'bid-count86':BID_COUNT_FROM}.get(scope)
     check(request['targets']=={k:digest(v) for k,v in targets.items()}, 'artifact')
     check((prior_hashes and request.get('previous')==prior_hashes and 'retire' not in request)
           or ('scope' not in request and request.get('retire')==PID), 'artifact')
@@ -196,7 +201,7 @@ def apply(client,api,asset,read_daka,report):
     if not prior_hashes:
         p=product()
     prior={}
-    selected=prior_hashes if scope in ('notice67','banner73','covers74','mobile-account77','legal81') else targets
+    selected=prior_hashes if scope in ('notice67','banner73','covers74','mobile-account77','legal81','bid-count86') else targets
     for k in selected:
         v=targets[k]
         report['asset']=k

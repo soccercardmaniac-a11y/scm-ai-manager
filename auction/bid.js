@@ -602,7 +602,7 @@ function lot(i){
  const path=!direct&&validCode(i.shareCode)?sharePath(i.shareCode):'';
  if(i.image||i.photos?.length)article.append(galleryFor(i,path));else article.classList.add('sl-no-pic');
  const info=make('div',undefined,'sl-details'),head=make('div',undefined,'sl-head sl-status');
- const status=stale()&&active(i)?'Đang cập nhật':i.paused?'Tạm dừng':i.practice?'Phiên thử • Không bán':!sale(i)?'Xem trước':active(i)?'Đang mở':i.status==='upcoming'?(i.start>clock()?'Sắp mở':'Đang cập nhật'):i.status==='empty'?'Không có lượt đặt':i.status==='open'?'Đang chốt':'Đã kết thúc';
+ const status=stale()&&active(i)?'Đang cập nhật':i.paused?'Tạm dừng':i.practice?'Phiên thử • Không bán':!sale(i)?'Xem trước':active(i)?'Đang mở':i.status==='upcoming'?(i.start>clock()?'Sắp mở':'Đang cập nhật'):i.status==='open'?'Đang chốt':'Đã kết thúc';
  const flags=make('div',undefined,'sl-flags'),position=bidPosition(i);
  flags.append(make('span',status,active(i)&&!stale()?'sl-live':'sl-muted'));
  if(position)flags.append(position);
@@ -621,7 +621,10 @@ function lot(i){
  info.append(head,title);
  const amount=i.price??i.opening;
  const price=make('div',undefined,!direct&&amount>=1e7?'sl-price sl-long':'sl-price');
- price.append(p(stale()&&active(i)?'Giá gần nhất':!i.bids?'Giá khởi điểm':i.status==='open'?'Giá hiện tại':'Giá chốt'),make('strong',vnd(amount)));
+ const label=p();
+ label.append(make('span',stale()&&active(i)?'Giá gần nhất':!i.bids?'Giá khởi điểm':i.status==='open'?'Giá hiện tại':'Giá chốt'));
+ if(!direct&&Number.isSafeInteger(i.bids)&&i.bids>=0)label.append(' ',make('b',i.bids+' lượt đặt','sl-bids'));
+ price.append(label,make('strong',vnd(amount)));
  if(path)price.append(shareButton(i));
  info.append(price);
  if(position&&active(i)&&Number.isSafeInteger(i.myMax)&&i.myMax>0){
@@ -633,7 +636,6 @@ function lot(i){
   if(i.category&&kindsOf(i)!=='other')stats.append(make('span',kinds[i.category]));
   if(i.bids)stats.append(button(i.bids+' lượt đặt',()=>dialog('recent',i),'sl-link'));
   else stats.append(make('span','Chưa có lượt đặt'));
-  if(i.participants)stats.append(make('span',i.participants+' người'));
   if(validCode(i.shareCode))stats.append(shareButton(i));
   info.append(stats);
   if(i.end)info.append(pair('Kết thúc',when(i.end)));

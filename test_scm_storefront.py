@@ -60,6 +60,29 @@ class StorefrontTest(TestCase):
         self.assertEqual(self.deploy()['updated'],0)
         self.assertEqual(self.item['published_on'],'2026-12-13')
 
+    def test_bid_counts_release_only_two_shelves_without_touching_products(self):
+        self.assertEqual(set(app.BID_COUNT_FROM),{app.CAT,app.INDEX})
+        before={key:'old '+key for key in app.BID_COUNT_FROM}
+        pins={key:app.digest(v) for key,v in before.items()}
+        self.cfg.pop('retire')
+        self.cfg.update(scope='bid-count86',previous=pins)
+        self.live=before.copy()
+        self.assertEqual(self.deploy()['reason'],'artifact')
+        with patch.object(app,'BID_COUNT_FROM',pins),patch.object(app,'PID',None):
+            self.live[app.INDEX]+='changed'
+            self.assertEqual(self.deploy()['reason'],'theme_conflict')
+            self.assertFalse(self.writes)
+            self.live=before.copy()
+            self.fail=app.INDEX
+            self.assertEqual(self.deploy()['rollback'],[app.INDEX,app.CAT])
+            self.assertEqual(self.live,before)
+            self.writes.clear()
+            self.assertEqual(self.deploy(),dict(state='verified',verified=2,updated=2))
+            self.assertEqual(self.live,{k:self.new[k] for k in before})
+            self.assertEqual(self.deploy()['updated'],0)
+            self.assertEqual(len(self.writes),2)
+            self.assertTrue(self.item['published_on'])
+
     def test_expected_website_changes(self):
         self.assertIn('Đấu giá nổi bật',self.new[app.INDEX])
         self.assertNotIn('drop.',self.new[app.INDEX])

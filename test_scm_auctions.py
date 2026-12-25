@@ -98,12 +98,15 @@ class Auctions(unittest.TestCase):
             self.submit(B, offer(25998, 2))
         self.submit(B, offer(100000, 2))
         visible = self.card()
-        self.assertEqual((visible['price'], visible['participants'], visible['bids']), (110000, 2, 3))
+        self.assertEqual((visible['price'], visible['bids']), (110000, 3))
+        self.assertNotIn('participants', visible)
+        self.assertNotIn('participants', self.card(B))
         self.assertNotIn('myMax', visible)
         for secret in (A, B, '170001', '19999', '100000'):
             self.assertNotIn(secret, json.dumps(visible))
         with self.db.tx() as tx:
             report = sales.admin(tx, self.t)[KEY]
+            self.assertEqual(report['participants'], 2)
             self.assertEqual(report['leader'], A)
             log = sales.history(tx, KEY)
             self.assertEqual([x['price'] for x in log], [110000, 20999, 5001])
@@ -127,7 +130,7 @@ class Auctions(unittest.TestCase):
         self.assertEqual(self.card()['price'], 85000)
         self.submit(A, offer(300000, 3))
         self.assertEqual(self.card()['price'], 110000)
-        self.assertEqual(self.card()['participants'], 2)
+        self.assertNotIn('participants', self.card())
         self.assertEqual(self.card()['bids'], 4)
 
     def test_invalid_start_end_and_requests(self):

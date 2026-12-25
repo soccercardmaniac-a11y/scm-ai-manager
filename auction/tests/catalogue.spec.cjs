@@ -45,12 +45,14 @@ test('grid and list keep sharing beside the price and reserve extra information 
   await click(view);
   assert.equal(await cards.locator('.sl-price').getByRole('button',{name:'Chia sẻ',exact:true}).count(),5);
   assert.equal(await cards.locator('.sl-stats,.sl-more,details,.sl-description').count(),0);
-  assert.doesNotMatch((await cards.allInnerTexts()).join('\n'),/Chưa có lượt đặt|\d+ lượt đặt|\d+ người|Xem nhanh|Đặt từ|Bước giá hiện tại|Supplies/);
+  assert.doesNotMatch((await cards.allInnerTexts()).join('\n'),/Chưa có lượt đặt|\d+ người|Xem nhanh|Đặt từ|Bước giá hiện tại|Supplies/);
+  assert.deepEqual(await cards.locator('.sl-bids').allInnerTexts(),[4,8,0,2,6].map(n=>n+' lượt đặt'));
   for(const width of [320,390,1280]){
    await page.setViewportSize({width,height:840});
    const inline=await cards.locator('.sl-price').evaluateAll(prices=>prices.every(price=>{
     const label=price.querySelector('p').getBoundingClientRect(),share=price.querySelector('.sl-share').getBoundingClientRect();
-    return share.width>0&&share.left>=label.right-1&&share.top<label.bottom&&share.bottom>label.top
+    const bids=price.querySelector('.sl-bids');
+    return bids.offsetWidth>0&&bids.scrollWidth<=bids.clientWidth+1&&bids.getBoundingClientRect().right<=label.right+1&&share.width>0&&share.left>=label.right-1&&share.top<label.bottom&&share.bottom>label.top
    }));
    assert.ok(inline,view+' at '+width)
   }
@@ -58,7 +60,8 @@ test('grid and list keep sharing beside the price and reserve extra information 
  await page.locator('[data-lot="pack"] h2 a').click();
  const detail=page.locator('.sl-product [data-lot="pack"]');
  await detail.locator('.sl-description').waitFor();
- assert.match(await detail.locator('.sl-stats').textContent(),/Pack8 lượt đặt8 người/);
+ assert.match(await detail.locator('.sl-stats').textContent(),/Pack8 lượt đặt/);
+ assert.doesNotMatch(await detail.innerText(),/\d+ người/);
  assert.match(await detail.innerText(),/Bước giá hiện tại/);
  assert.match(await detail.innerText(),/Đặt từ\s*76\.000₫/)
 });
@@ -82,6 +85,7 @@ test('list and grid keep filters, square pictures, direct actions and live updat
  lots[0].price=80000;lots[0].bids=1;
  await page.locator('#sl-refresh').click();await page.locator('[data-lot="box"] .sl-price').getByText('80.000₫').waitFor();
  assert.ok(await page.locator('[data-lot="box"] .sl-price').getByText('Giá hiện tại').isVisible());
+ assert.equal(await page.locator('[data-lot="box"] .sl-bids').innerText(),'1 lượt đặt');
  assert.equal(await page.locator('.sl-lot :is(.sl-stats,details,.sl-description)').count(),0);
  await page.reload();await page.waitForSelector('.sl-grid .sl-lot');
  await click('Danh sách');assert.equal(await page.locator('.sl-grid').count(),0);
