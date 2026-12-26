@@ -180,6 +180,8 @@ def preflight(engine):
             except Exception:check='read_error'
         print('SCM SHIP CHECK',counts_by_source,len(remote),dict(counts),check,flush=True)
         engine.info['shipping_desk']='ready'
+        try:_receipt_check(engine,remote,known)
+        except Exception:pass
     except Exception:
         engine.info['shipping_desk']='check_source'
 
@@ -816,3 +818,64 @@ def handle(secret,engine,info,data):
         require(set(data)<={'op','page','proof'},'invalid')
         return _queue(engine,actor,data.get('page',1),owner=owner)
     return _pack(secret,engine,actor,data)
+
+def _receipt_check(engine,remote,known):
+    """Bounded read-only release check. Do not print identifiers, amounts or sale contents."""
+    import scm_winpay as w,scm_bank as b
+    import traceback
+    from collections import Counter
+    def cause(fn):
+        try:return fn()
+        except Exception as exc:
+            frames=traceback.extract_tb(exc.__traceback__)
+            return type(exc).__name__+'-'+'.'.join(str(f.lineno) for f in frames if f.name!='require')[-28:]
+    def yesno(d,k):
+        return bool(d.get(k))
+    db=engine.db
+    todo=[]
+    with db.tx() as tx:
+        for o in remote:
+            oid=str(o['id'])
+            r=feed.summary(tx,o,db.now())
+            if r and (r['number'] in ('#1045','#1048') or r['state'] in ('unpaid','review')):
+                d=dict(slot={'#1045':'A','#1048':'B'}.get(r['number'],'other'),state=r['state'],local=oid in known)
+                d['listcheck']=cause(lambda:feed._check(tx,o,db.now(),dict(r),oid,False))
+                todo.append((d,oid))
+    for d,oid in sorted(todo,key=lambda x:x[0]['slot'])[:9]:
+        try:
+            with engine.provider.client() as c:
+                o=engine.provider.read(c,'orders/'+oid+'.json')['order']
+                rows=engine.provider.read(c,'orders/'+oid+'/transactions.json')['transactions']
+            d.update(paid=o.get('financial_status')=='paid',timestamp=bool(o.get('paid_on')),
+                     email=bool(o.get('email')),qr=b.norm(o.get('gateway'))==b.norm(b.GATEWAY),
+                     method=feed.orders._delivery(o),test=bool(o.get('test')),fields=[k in o for k in
+                     ('refunds','fulfillments','test','payment_method_id','updated_on','total_outstanding','customer_id')])
+            d['tx']=[(r.get('kind') if r.get('kind') in ('sale','capture','authorization','void') else '?',
+                r.get('status') if r.get('status') in ('pending','success','error','failure') else '?',
+                [k for k,v in b.match(o,r).items() if not v],b.match(o,r)['rail'],
+                vnd(r.get('amount'))==vnd(o.get('total_price')),r.get('currency')=='VND',bool(r.get('receipt'))) for r in rows[:3]]
+            with db.tx() as tx:
+                d['full']=cause(lambda:feed._check(tx,o,db.now(),dict(customer=stack.buyer(o)),oid,True))
+                d['group']=w.paid_group_ok(tx,oid,o)
+                lots=[]
+                for i in o['line_items']:
+                    hit=tx.one('SELECT lot FROM scma_winpay WHERE variant=?',str(i.get('variant_id')))
+                    if not hit:continue
+                    m=w._row(tx,hit['lot'])
+                    lots.append([m['state'],m['status'],bool(m['oid']),w.provider_id(m['oid'])==oid,
+                      bool(m.get('collected_at')),m['sku']==i.get('sku'),m['cid']==stack.buyer(o),
+                      m.get('fulfillment'),m['pid']==str(i.get('product_id')),bool(tx.one('SELECT 1 FROM scma_relist WHERE source=?',m['lot']))])
+                if lots:
+                    d['lot']=lots[:2];d['n']=len(lots)
+                    past=tx.one('SELECT origin,match_state FROM scma_win_receipt WHERE oid=?',oid)
+                    if past:d['proof']=[past['origin'],past['match_state']]
+                    m=w._row(tx,(tx.one('SELECT lot FROM scma_winpay WHERE oid=?',oid) or hit)['lot'])
+                    q=w._bind_lines(tx,m,oid,o)
+                    d['total']=cause(lambda:w._amount(q,o)[1])
+                    d['auto']=cause(lambda:w.evidence(q,oid,o,rows,db.now())['state'])
+                    d['when']=cause(lambda:w.evidence(q,oid,o,rows,db.now(),owner_review=True)['paid_at']<q['deadline'])
+                    d['before']=cause(lambda:[w.instant(o['created_on'])>=m['started'],w.instant(o['created_on'])<m['deadline']])
+        except Exception as exc:
+            d['failure']=type(exc).__name__+str(traceback.extract_tb(exc.__traceback__)[-1].lineno)
+        print('SCM RECEIPT TEST',json.dumps(d,separators=(',',':')),flush=True)
+        time.sleep(0.55)
