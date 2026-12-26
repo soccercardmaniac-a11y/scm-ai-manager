@@ -3,6 +3,7 @@ import json
 import re
 import time
 from contextlib import contextmanager
+from urllib.parse import quote
 
 import httpx
 import scm_direct
@@ -242,20 +243,41 @@ def _label(order):
     return ' · '.join(x for x in (name[:100],'•••• '+digits[-4:] if len(digits)>=9 else '') if x)
 
 
+def tracking_url(tracking,carrier=''):
+    """Construct only a public SPX tracking link. Never forward a supplied URL."""
+    if (type(tracking) is str and re.fullmatch('[A-Za-z0-9][A-Za-z0-9./_-]{2,63}',tracking)
+            and (((not carrier or re.fullmatch(r'Sapo(?:\s*Express)?',orders._text(carrier),re.I))
+                  and tracking.upper().startswith('SPX')) or
+                 re.search(r'\b(?:SPX|Shopee\s*(?:Express|Xpress))\b',orders._text(carrier),re.I))):
+        return 'https://spx.vn/track?'+quote(tracking,safe='')
+    return ''
+
+
 def _tracking(order):
     records=order.get('fulfillments')
     if type(records) is not list or len(records)!=1 or type(records[0]) is not dict:return ''
     record=records[0]
-    if record.get('status') in ('cancelled','voided','failure','error'):return ''
+    if record.get('status') in ('cancelled','canceled','voided','failure','failed','error'):return ''
     code=orders._text(record.get('tracking_number'))
+    codes=record.get('tracking_numbers')
+    if codes:
+        if type(codes) is not list or len(codes)!=1:return ''
+        if code and code!=orders._text(codes[0]):return ''
+        code=orders._text(codes[0])
     return code if re.fullmatch('[A-Za-z0-9][A-Za-z0-9./_-]{2,63}',code) else ''
+
+
+def _carrier(order):
+    if not _tracking(order):return ''
+    company=orders._text(order['fulfillments'][0].get('tracking_company'))
+    return company if re.fullmatch(r'[\w .()-]{2,60}',company) else ''
 
 
 def _project(order):
     # Ignore all incidental fields returned by Sapo even on the full-page fallback.
     # Do not keep nested customer records, addresses, notes or receipt data.
     row={k:order[k] for k in orders.FIELDS.split(',') if k in order}
-    row.update(customer_id=stack.buyer(order),_label=_label(order),_tracking=_tracking(order))
+    row.update(customer_id=stack.buyer(order),_label=_label(order),_tracking=_tracking(order),_carrier=_carrier(order))
     for k in ('refunds','discount_codes','fulfillments'):
         row[k]=bool(order.get(k))
     for k,keys in (('line_items',_LINE),('shipping_lines',_METHOD)):
@@ -336,8 +358,10 @@ def _line(tx,line,partners,sellers,seen,delivery,oid):
         LEFT JOIN scma_partner_lot a ON a.lot=w.lot WHERE w.variant=?""",variant)
     seller=None
     if win:
+        # Several Stack lots may share one receipt. Only the selected lots
+        # must still be uncollected, checked by scm_partner_stack._verify.
         require(scm_winpay.provider_id(win['oid'])==oid and win['fulfillment']==delivery
-                and not win['collected_at'] and win['sku']==sku and variant not in variants
+                and (delivery=='stack' or not win['collected_at']) and win['sku']==sku and variant not in variants
                 and (line.get('product_id') is None or pid==win['pid']),'review')
         seller,name=win['cid'],win['title']
     elif variant in variants:
@@ -383,7 +407,8 @@ def _check(tx,order,now,row,oid,full):
     discount=vnd(order.get('total_discounts',0))
     require(fee>=0 and 0<=discount<=subtotal and subtotal-discount+fee==vnd(order.get('total_price'))>0,'review')
     if delivery=='stack':
-        row['state']='held'
+        row['state']='waiting' if not full and sellers and not all(
+            scm_intake.received(tx,seller,oid) for seller in sellers) else 'held'
         return
     # A method edit must not turn a reserved or already collected Stack into
     # a second, independently shippable order. Include local auction siblings.
@@ -408,8 +433,9 @@ def _row(tx,order,now,full):
     lines=order.get('line_items')
     if (not oid or not cid or not 0<created<now+1 or order.get('source_name')!='web'
             or order.get('currency')!='VND' or order.get('test') or order.get('cancelled_on')
-            or order.get('financial_status')=='voided' or type(lines) is not list
-            or tx.one('SELECT 1 FROM scma_direct WHERE oid=?',oid)):return
+            or order.get('financial_status')=='voided' or type(lines) is not list):return
+    direct=scm_direct._marker(tx,oid)
+    if direct and (direct['conflict'] or scm_intake.delivery_status(tx,oid)!='sent'):return
     visible=[]
     for line in lines:
         if type(line) is not dict:continue
@@ -426,10 +452,16 @@ def _row(tx,order,now,full):
     row=dict(id='o'+oid,customer=cid,label=_label(order) if 'customer' in order else order.get('_label',''),
              number='#'+number,created=int(created),kind='stack' if orders._delivery(order)=='stack' else 'ship',
              state='review',lines=visible,tracking='')
-    previous=tx.one('SELECT tracking FROM scma_outbound WHERE oid=?',oid)
-    if previous or order.get('fulfillment_status')=='fulfilled':
-        tracking=order.get('_tracking','') if type(order.get('fulfillments')) is bool else _tracking(order)
-        row.update(state='sent',tracking=previous['tracking'] if previous else tracking)
+    previous=direct or tx.one("""SELECT b.tracking,p.carrier FROM scma_outbound b
+                        LEFT JOIN scma_pack p ON p.tracking=b.tracking AND p.customer=?
+                          AND p.sent IS NOT NULL WHERE b.oid=?""",cid,oid)
+    if previous:
+        row.update(state='sent',tracking=previous['tracking'],carrier=previous['carrier'] or '')
+    elif order.get('fulfillment_status')=='fulfilled' or order.get('fulfillments'):
+        projected=type(order.get('fulfillments')) is bool
+        row.update(state='sent' if order.get('fulfillment_status')=='fulfilled' else 'review',
+                   tracking=order.get('_tracking','') if projected else _tracking(order),
+                   carrier=order.get('_carrier','') if projected else _carrier(order))
     elif order.get('financial_status') in ('pending','unpaid') and not order.get('paid_on'):
         row['state']='unpaid'
     else:
@@ -451,3 +483,10 @@ def verify(tx,order,now):
     require(row and row['kind']=='ship' and row['state']=='ready',
             'ship_waiting' if row and row['state']=='waiting' else 'changed')
     return dict(row,recipient=scm_direct._recipient(order))
+
+
+def verify_stack(tx,order,now):
+    """Authenticate the paid source. Eligibility of each uncollected lot is checked separately."""
+    row=_row(tx,order,now,True)
+    require(row and row['kind']=='stack' and row['state']=='held','changed')
+    return row

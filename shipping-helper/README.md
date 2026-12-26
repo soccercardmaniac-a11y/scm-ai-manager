@@ -1,23 +1,24 @@
-# Trợ lý SPX cho kho SCM · 1.1.0
+# SCM · Giao hàng SPX 2.0.0
 
-Dùng Chrome hoặc Edge trên máy tính và tài khoản có quyền giao hàng tại Sapo của SCM. Tiện ích chỉ hỗ trợ điền bản nháp. Nhân viên tự xác nhận gửi.
+Dùng trên Chrome hoặc Edge máy tính. Nhân viên cần quyền Giao hàng trên SCM và quyền xử lý vận chuyển trong Sapo của cửa hàng. Tài khoản SPX của shop phải được kết nối trong Sapo.
 
-## Cài hoặc cập nhật
+## Cài đặt một lần
 
-1. Giải nén gói SCM vào thư mục cố định. Gói gồm `manifest.json`, `discount.js`, `assistant.js` và `README.md`.
-2. Mở `chrome://extensions` hoặc `edge://extensions`, bật chế độ nhà phát triển và chọn **Tải tiện ích đã giải nén**. Nếu nâng cấp, thay các tệp trong thư mục đã cài, bấm **Tải lại** trên thẻ tiện ích rồi mở lại đơn từ SCM.
-3. Mở đơn qua liên kết của SCM. Sau khi đăng nhập Sapo, nếu cần, mở lại liên kết. Để gỡ, bấm **Xóa** trên trang tiện ích.
+1. Giải nén gói vào một thư mục cố định. Giữ nguyên 7 tệp, gồm manifest.json, bridge.js, worker.js, sapo.js, discount.js, assistant.js và README.md.
+2. Mở chrome://extensions hoặc edge://extensions, bật Chế độ dành cho nhà phát triển và chọn Tải tiện ích đã giải nén. Chọn thư mục chứa manifest.json. Nếu nâng cấp, thay toàn bộ tệp, bấm Tải lại và kiểm tra quyền mới của bản 2.0.
+3. Đăng nhập SCM và Sapo của SCM trong cùng hồ sơ trình duyệt. Tải lại trang Giao hàng tại https://scmhobbystore.com/dau-gia?doi-tac=1&giao-hang=1.
 
-## Mỗi kiện một vận đơn
+## Một kiện cho nhiều đơn
 
-1. Kiểm tra toàn bộ món trên phiếu, gồm cả Keep Stack đã gộp. Đối chiếu người nhận, điện thoại, địa chỉ, thanh toán và kiểm tra kiện chưa có vận đơn.
-2. Chọn đúng **Kênh vận chuyển**. Liên kết kết thúc bằng `#scm-ship-spx` chọn sẵn SPX qua Sapo Express. Đuôi `#scm-ship-spx-direct` chọn sẵn SPX trực tiếp. Đổi kênh cần xác nhận lại thông tin. Nếu Sapo chỉ ghi “SPX Express”, có nhiều tài khoản trùng tên hoặc kênh đã chọn khác với yêu cầu, hãy kiểm tra trực tiếp trên Sapo.
-3. Nhập số **gam** cả bì và tích xác nhận, sau đó bấm **Chuẩn bị phiếu và tìm mã**. Tiện ích chỉ điền 0đ khi ô COD trống và cho sửa. Nếu không xác nhận được COD 0đ, tiện ích dừng.
-4. Đối chiếu cân nặng, kích thước, kho, dịch vụ, kiểm hàng, người trả phí, COD 0đ, mã đã áp dụng và cước cuối cùng trên Sapo. Nhân viên tự xác nhận gửi một lần. Nếu mất kết nối, kiểm tra vận đơn trước khi thử lại.
-5. Về SCM, bấm **Lấy mã vận đơn từ Sapo**. Đối chiếu mã và chỉ xác nhận đã gửi khi thực sự bàn giao cho hãng.
+1. Mở khách hàng, chọn toàn bộ đơn đủ điều kiện rồi bấm **Giao hàng**. Khi có đơn giao ngay, SCM gộp cả Keep Stack đã thanh toán, sẵn tại kho của cùng người mua. Kiểm đếm từng món theo phiếu soạn. Địa chỉ gửi lấy từ đơn giao ngay. Nếu sai hoặc thiếu, sửa trên Sapo trước khi làm tiếp.
+2. Nhập cân nặng cả bì bằng gam. Kiểm tra tên, địa chỉ, điện thoại và COD 0đ. Phí khách đã trả được hiển thị riêng với cước SPX trừ của shop. Không thu phí lần hai.
+3. Chọn **Xem cước và mã giảm giá SPX**. Giữ tab Sapo do tiện ích mở. Kiểm tra mã, cước cuối, kích thước, kho, bảo hiểm và lịch lấy hàng. Bản này hỗ trợ dịch vụ SPX Chuẩn kết nối trực tiếp trong Sapo, Shop trả phí. Kích thước và lịch lấy theo phiếu Sapo. Nếu cần thay đổi, thao tác trên Sapo và kiểm tra lại cước trước khi gửi.
+4. Khi đã kiểm tra đúng kiện, bấm **Tạo vận đơn** và xác nhận số tiền. Chỉ xác nhận một lần. Sapo có thể gửi email vận chuyển cho khách. Chờ SCM cập nhật mã rồi chọn **In phiếu giao hàng**. Đối chiếu mã trên nhãn trước khi in. Phiếu soạn nội bộ dùng để kiểm hàng.
+5. Chỉ bấm **Xác nhận đã gửi** khi đã bàn giao đủ hàng cho hãng. Trong danh sách đã gửi, nhấp mã SPX để xem hành trình.
 
-## Mã giảm giá
+## Nếu thiếu thông tin
 
-Tiện ích so sánh số tiền tiết kiệm của các mã khả dụng hiện rõ trên Sapo. Mã phần trăm cần cước gốc và mức trần rõ ràng nếu có. Cước dự kiến sau giảm chỉ hiện khi xác định được cước gốc. Khi đã có mã, thiếu dữ liệu hoặc bảng giá thay đổi, kiểm tra tay. Sapo xác nhận phí cuối cùng.
-
-Tiện ích chỉ hoạt động trên trang đơn tương ứng của `scmgroup.mysapo.net`. Không lưu dữ liệu, đọc khóa, gọi API hoặc tự xác nhận vận chuyển. Thay đổi bản nháp có thể khiến Sapo tính lại phí. Đã kiểm tra bằng giao diện mô phỏng. Nếu Sapo đổi giao diện hoặc thiếu nhãn nhận diện, hãy kiểm tra trực tiếp.
+- Khi chưa có đơn giao ngay, có thể soạn Keep Stack trước. Đối chiếu địa chỉ và yêu cầu gửi với khách trước khi tạo vận đơn trên Sapo. Không tự tạo phiếu thu tiền.
+- Khi Sapo thiếu địa chỉ, voucher không rõ điều kiện hoặc cước thay đổi, kiểm tra trực tiếp trên Sapo. Nếu đã có vận đơn, dùng **Lấy mã vận đơn từ Sapo** trên đúng kiện.
+- Khi mất kết nối sau khi gửi, kiểm tra cả Sapo và SPX. Không bấm tạo lại. Nếu xác minh chưa có vận đơn sau tối thiểu 15 phút, chủ shop mới mở lại được thao tác.
+- Tiện ích chỉ dùng trong trang SCM và các tab đơn hàng hoặc phiếu giao hàng của shop. Mỗi thao tác dùng quyền ngắn hạn do SCM kiểm tra. Tiện ích không lấy mật khẩu, cookie hoặc khóa SPX. Để gỡ, chọn Xóa trên trang quản lý tiện ích.

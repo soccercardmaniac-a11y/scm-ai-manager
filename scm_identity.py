@@ -173,7 +173,9 @@ def install(mcp,key,secret,info,engine):
         # requests continue to verify identity and permissions independently.
         if action=='role':
             role=dict(verified=True,manager=manager)
-            if not manager and shipping_member(cid):role['shipping']=True
+            if not manager:
+                import scm_access
+                role.update(scm_access.account_roles(engine,cid))
             photos=getattr(engine,'grading_photos',None)
             if not manager and photos and photos.ready and photos.role(cid):role['gradingCamera']=True
             return role

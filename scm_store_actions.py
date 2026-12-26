@@ -120,7 +120,8 @@ PARTNER_CONTROL=r"""
     row.className='scm-wins-row';a.className='scm-wins';a.href=href;a.textContent=label;
     row.append(a);rows.push(row)
    }
-   if(role.manager===true)link('/dau-gia?doi-tac=1',en?'Manage partners':'Quản lý đối tác');
+   if(role.manager===true)link('/dau-gia?doi-tac=1',en?'Partners and staff':'Đối tác và nhân viên');
+   else if(role.partner===true)link('/dau-gia?doi-tac=1',en?'Partner warehouse':'Kho đối tác');
    if(role.manager===true||role.shipping===true)link('/dau-gia?doi-tac=1&giao-hang=1',en?'Shipping':'Giao hàng');
    if(role.manager===true)link('/grading?manage=1',en?'Manage grading':'Quản lý Grading');
    if(role.gradingCamera===true&&role.manager!==true)link('/grading?manage=1&photos=1'+(en?'&lang=en':''),en?'Grading photos':'Ảnh Grading');
@@ -135,6 +136,7 @@ PARTNER_CONTROL=r"""
 
 
 PREVIOUS_GRADING=(2413,'0dbe72e56370f3e9e35598462a506b6069392caf97a29f69e5e75ab9170baa0a')
+PREVIOUS_CAMERA=(2555,'f8cab8f3be0d1a661337b77309d310e14005ecbbd4195a3517a152f409363970')
 ACCOUNT_UI=(Path(__file__).parent/'storefront'/'account89.bwt').read_text(encoding='utf8').strip()
 PARTNER_CONTROL+='\n'+ACCOUNT_UI
 
@@ -150,7 +152,8 @@ def cart_block():
             +'<style>'+css+'</style><script>'+js+'</script></section>{% endif %}\n')
 
 
-OLD_CART_BLOCKS=((36020,'263a913a854ee74d13872a7185688cc58176f361fc5f4bb4d57913e609be8a76'),
+OLD_CART_BLOCKS=((35592,'eb02ce7c3042fabfd39d216fb650c856bce434c9581746bccc67768bf06f5a02'),
+                 (36020,'263a913a854ee74d13872a7185688cc58176f361fc5f4bb4d57913e609be8a76'),
                  (35383,'2820acf416310ae3bca3d2f12251e276cdff4ce37e29cdea0d15f3d669355040'),
                  (29206,'019f2c9d2920f9774b296c793bc829d4912b447fabc806bbb7861a3d36fdf1c2'),
                  (26590,'256e8f7535ac35ec3ae953972ec3fbc9b7c5797735aab677cc47e96cdb0fa3d0'),
@@ -174,7 +177,7 @@ def original(key,text):
         current=text.replace('\r\n','\n').rstrip('\r\n')
         suffix=len(PARTNER_CONTROL) if current.endswith(PARTNER_CONTROL) else next((
             length+len(tail) for tail in ('\n'+ACCOUNT_UI,'') if current.endswith(tail)
-            for length,expected in (PREVIOUS_GRADING,PREVIOUS_SHIPPING,PREVIOUS_CONTROL)
+            for length,expected in (PREVIOUS_CAMERA,PREVIOUS_GRADING,PREVIOUS_SHIPPING,PREVIOUS_CONTROL)
             if hashlib.sha256(current.removesuffix(tail)[-length:].encode()).hexdigest()==expected),0)
         if suffix:
             current=current[:-suffix]

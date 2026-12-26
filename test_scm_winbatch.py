@@ -424,6 +424,24 @@ class CombinedWins(Portal, TestCase):
             self.assertEqual(tx.one('SELECT COUNT(*) AS n FROM scma_outbound')['n'],1)
             self.assertEqual(tx.one('SELECT SUM(commission) AS total FROM scma_revenue')['total'],36000)
 
+    def test_immediate_tracking_carrier_is_bound_to_the_buyers_sent_parcel(self):
+        self.order(self.batch())
+        self.sweep()
+        with self.db.tx() as tx:
+            tx.do("INSERT INTO scma_outbound VALUES('501','111',?,'VN-501')",self.t)
+            tx.do("""INSERT INTO scma_pack(id,actor,customer,selection,anchor,signature,started,expires,
+                     carrier,tracking,sent) VALUES('pack','111','333','o501','501','test',?,?,
+                     'SPX Express','VN-501',?)""",self.t-60,self.t+900,self.t)
+            self.assertNotIn('deliveryCarrier',pay.winner(tx,self.ids[0],'222'))
+            tx.do("UPDATE scma_pack SET customer='222' WHERE id='pack'")
+            self.assertNotIn('deliveryTracking',pay.winner(tx,self.ids[0],'333'))
+            self.assertEqual(pay.admin(tx,self.ids[0])['deliveryCarrier'],'SPX Express')
+        for winner in self.view().values():
+            self.assertEqual((winner['deliveryTracking'],winner['deliveryCarrier']),('VN-501','SPX Express'))
+            self.assertNotIn('seller',winner)
+        for cid in (None,'333'):
+            self.assertNotIn('VN-501',str(self.db.snapshot(cid)))
+
     def test_two_wins_same_partner_one_direct_parcel_only_buyer_sees_tracking(self):
         import scm_partner_orders as orders
         import scm_direct
@@ -467,6 +485,12 @@ class CombinedWins(Portal, TestCase):
             self.assertFalse(tx.one("SELECT 1 FROM scma_intake"))
             self.assertFalse(tx.one("SELECT 1 FROM scma_outbound"))
             self.assertFalse(tx.one("SELECT 1 FROM scma_partner_payout"))
+            tx.do("UPDATE scma_direct SET carrier='SPX Express · Private 44' WHERE oid='501'")
+            for lot in ids:
+                delivered=pay.winner(tx,lot,'222')
+                self.assertEqual(delivered['deliveryCarrier'],'SPX Express')
+                self.assertNotIn('Private 44',str(delivered))
+                self.assertNotIn('deliveryCarrier',pay.winner(tx,lot,'333'))
 
     def test_two_wins_same_partner_keep_stack_still_go_to_scm(self):
         import scm_partner_orders as orders

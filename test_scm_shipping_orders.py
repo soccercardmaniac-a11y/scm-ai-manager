@@ -95,6 +95,34 @@ class ShippingOrders(unittest.TestCase):
         self.order['fulfillments'][0]['tracking_number']='https://invalid.example'
         self.assertEqual(self.show()['tracking'],'')
 
+    def test_spx_links_use_valid_code_and_never_forward_sapo_urls(self):
+        self.order.update(fulfillment_status='fulfilled',fulfillments=[dict(status='success',
+              tracking_numbers=['VN-1001'],tracking_company='SPX Express',tracking_url='https://invalid.example')])
+        rows,_=shipping.recent(self.engine)
+        self.assertNotIn('invalid.example',str(rows))
+        row=self.show(rows[0])
+        self.assertEqual(shipping.tracking_url(row['tracking'],row['carrier']),'https://spx.vn/track?VN-1001')
+        self.assertEqual(shipping.tracking_url('SPX12345'),'https://spx.vn/track?SPX12345')
+        self.assertEqual(shipping.tracking_url('VN1001','Viettel Post'),'')
+        for code in (None,'','SPX../?abc','SPX123#456','https://invalid.example'):
+            self.assertFalse(shipping.tracking_url(code,'SPX'))
+        self.order['fulfillments'][0]['tracking_numbers'].append('VN-1002')
+        self.assertFalse(self.show()['tracking'])
+
+    def test_sent_direct_parcel_visible_read_only(self):
+        self.order['line_items']=[self.line]
+        partner.dispatch(self.engine)
+        self.move('packed')
+        self.assertIsNone(self.show())
+        data=dict(op='directAddress',confirm='directAddress',id='1401')
+        parcel=scm_direct.handle(self.engine,self.cid,data)
+        scm_direct.handle(self.engine,self.cid,dict(data,op='sendDirect',confirm='sendDirect',
+                         binding=parcel['binding'],tracking='SPX02468',carrier='SPX'))
+        row=self.show()
+        self.assertEqual((row['state'],row['tracking'],row['carrier']),('sent','SPX02468','SPX'))
+        self.assertNotIn('recipient',row)
+        self.assertRaises(Stop,self.show,full=True)
+
     def test_discounted_retail_and_keep_stack_never_instant_ship(self):
         self.order.update(total_discounts=1000,total_price=89000,discount_codes=[{'code':'FED'}])
         self.assertEqual(self.show(full=True)['state'],'ready')

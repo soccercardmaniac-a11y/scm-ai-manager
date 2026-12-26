@@ -11,6 +11,12 @@ OLD=BASE.replace('</ul>',shop.LOGOUT+'</ul>')+shop.ACCOUNT_STYLE
 CART='<div>Giỏ hàng</div>'
 
 
+def before_email_access(current):
+    return current.replace("en?'Partners and staff':'Đối tác và nhân viên'",
+                           "en?'Manage partners':'Quản lý đối tác'").replace(
+        "   else if(role.partner===true)link('/dau-gia?doi-tac=1',en?'Partner warehouse':'Kho đối tác');\n",'')
+
+
 class AccountAction(TestCase):
     def setUp(self):
         self.enterContext(patch.dict(shop.BASELINES,{shop.ACCOUNT:shop.digest(BASE),shop.CART:shop.digest(CART)}))
@@ -53,11 +59,20 @@ class AccountAction(TestCase):
         current=BASE.replace('</ul>',shop.PHONE+shop.WINS+shop.LOGOUT+'</ul>')+shop.ACCOUNT_STYLE+shop.WINS_STYLE
         updated=shop.sale_updated(shop.ACCOUNT,current.replace('\n','\r\n'))
         self.assertEqual(updated,current+shop.PARTNER_CONTROL)
-        self.assertEqual(updated.count('Quản lý đối tác'),1)
+        self.assertEqual(updated.count('Đối tác và nhân viên'),1)
+        self.assertEqual(updated.count('Kho đối tác'),1)
         self.assertNotIn('SCM_AUCTION_OWNER_REF',updated)
         self.assertEqual(shop.original(shop.ACCOUNT,updated),BASE)
         self.assertEqual(shop.sale_updated(shop.ACCOUNT,updated),updated)
         self.assertRaises(shop.Stop,shop.sale_updated,shop.ACCOUNT,updated.replace("op:'role'","op:'view'"))
+
+    def test_email_access_upgrades_the_exact_prior_account_with_or_without_mobile_ui(self):
+        current=shop.sale_updated(shop.ACCOUNT,BASE)
+        prior=before_email_access(current)
+        for text in (prior,prior.removesuffix('\n'+shop.ACCOUNT_UI)):
+            self.assertEqual(shop.sale_updated(shop.ACCOUNT,text.replace('\n','\r\n')),current)
+            self.assertRaises(shop.Stop,shop.sale_updated,shop.ACCOUNT,text.replace('Quản lý đối tác','Edited'))
+        self.assertRaises(shop.Stop,shop.sale_updated,shop.ACCOUNT,prior.replace('sc89-styles','custom'))
 
     def test_shipping_replaces_only_exact_account_controls(self):
         current=shop.sale_updated(shop.ACCOUNT,BASE)

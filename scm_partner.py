@@ -7,6 +7,7 @@ import os
 import shutil
 import time
 
+import scm_access
 import scm_contact
 import scm_desk
 import scm_nonpayment
@@ -17,7 +18,7 @@ import scm_partner_stack as stack
 import scm_partner_stock as stock
 from scm_identity import require, verify, throttle, is_manager
 
-SCHEMA = """
+SCHEMA = scm_access.SCHEMA + """
 CREATE TABLE IF NOT EXISTS scma_partner(
  cid TEXT PRIMARY KEY, name TEXT NOT NULL DEFAULT 'Kho Supplies',
  active INTEGER NOT NULL CHECK(active IN (0,1)), since BIGINT NOT NULL DEFAULT 0);
@@ -122,12 +123,12 @@ def _target(tx,data,t):
     return row['cid']
 
 
-def _permission(tx,cid,op,data,t):
+def _permission(tx,cid,op,data,t,*,email_target=None):
     who=data.get('id')
     require(type(who) is str and re.fullmatch('[1-9][0-9]{0,18}',who) and who!=cid,'invalid')
     require(data.get('confirm')==op,'confirm')
     if op=='grant':
-        require(data.get('wide',False) is False and who==_target(tx,data,t),'invalid_code')
+        require(data.get('wide',False) is False and who==(email_target or _target(tx,data,t)),'invalid_code')
         kind=data.get('kind','supplies')
         require(kind in ('supplies','single'),'invalid')
         old=_warehouse(tx,who)
@@ -144,6 +145,7 @@ def _permission(tx,cid,op,data,t):
             tx.do('INSERT INTO scma_partner_single(cid) VALUES(?)',who)
     else:
         require(tx.do('UPDATE scma_partner SET active=0 WHERE cid=? AND active=1',who).rowcount==1,'changed')
+    tx.do('DELETE FROM scma_access_preview WHERE cid=?',who)
     tx.do('DELETE FROM scma_partner_pair WHERE cid=?',who)
     tx.do('INSERT INTO scma_partner_audit VALUES(?,?,?,?)',cid,who,op,t)
     return dict(saved=True)
@@ -226,6 +228,10 @@ def handle(secret,engine,info,data):
     throttle('supplies:'+cid,100)
     db=engine.db
     op=data['op']
+    if op in scm_access.OPS:
+        require(owner,'forbidden',403)
+        throttle('access:'+cid,24)
+        return scm_access.handle(engine,cid,data)
     import scm_stack_ship,scm_intake
     # A warehouse account may still shop for itself. Only SCM can examine
     # customer custody or act on a shipping request for someone else.
@@ -260,7 +266,7 @@ def handle(secret,engine,info,data):
                                   ORDER BY p.active DESC,p.since DESC,p.cid""")
                 return dict(role='owner',capacity=_capacity(tx,db,t),partners=[dict(p,active=bool(p['active']),wide=False,
                             finance=finance.summary(tx,p['id']),rating=stack.rating(tx,p['id'])) for p in people],
-                            assignments=orders.owner_summary(tx,t))
+                            assignments=orders.owner_summary(tx,t),**scm_access.directory(tx,engine))
             if not active(tx,cid):return dict(role='member')
             p=require_partner(tx,cid)
             options=_categories(info,p['kind'])

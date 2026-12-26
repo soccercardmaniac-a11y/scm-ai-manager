@@ -937,12 +937,30 @@ def install(mcp,secret,engine,info):
     async def shipping_script(request):
         return Response(shipping_bundle,headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
 
+    @mcp.custom_route('/scm/auction/spx/redeem',methods=['POST'])
+    async def spx_capability(request):
+        # Only the extension worker needs access to this one-time exchange.
+        # No credentialed requests or cross-origin website access.
+        if not re.fullmatch('chrome-extension://[a-p]{32}',request.headers.get('origin','')):
+            return Response(status_code=403,headers=common)
+        try:
+            import scm_spx
+            size=request.headers.get('content-length','')
+            require(size.isdecimal() and 0<int(size)<=320 and request.headers.get('content-type')=='application/json','invalid',400)
+            payload=await request.json()
+            value=await run_in_threadpool(scm_spx.redeem,secret,engine,payload)
+            return JSONResponse(value,headers=common)
+        except Stop as exc:
+            return JSONResponse({'error':exc.reason},status_code=exc.status,headers=common)
+        except Exception:
+            return Response(status_code=409,headers=common)
+
     @mcp.custom_route('/scm/auction/shipping-helper.zip',methods=['GET'])
     async def shipping_helper(request):
         import io,zipfile
         buff=io.BytesIO()
         with zipfile.ZipFile(buff,'w',zipfile.ZIP_DEFLATED) as z:
-            for name in ('manifest.json','discount.js','assistant.js','README.md'):
+            for name in ('manifest.json','discount.js','assistant.js','bridge.js','worker.js','sapo.js','README.md'):
                 z.write(ROOT/'shipping-helper'/name,name)
         return Response(buff.getvalue(),headers={**common,'Content-Disposition':'attachment; filename="SCM-SPX.zip"'},
                         media_type='application/zip')

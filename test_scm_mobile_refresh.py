@@ -6,6 +6,7 @@ from unittest import TestCase
 from unittest.mock import patch
 import scm_grading_theme as g
 import scm_store_actions as s
+from test_scm_account_action import before_email_access
 
 class MobileTheme(TestCase):
     def setUp(self):
@@ -60,7 +61,8 @@ class MobileTheme(TestCase):
     def test_preserve_existing_account_and_staff_links(self):
         baseline='<section><ul><li>test</li></ul></section>'
         with patch.dict(s.BASELINES,{s.ACCOUNT:s.digest(baseline)}):
-            before=s.sale_updated(s.ACCOUNT,baseline).removesuffix('\n'+s.ACCOUNT_UI)
+            before=before_email_access(s.sale_updated(s.ACCOUNT,baseline)).removesuffix('\n'+s.ACCOUNT_UI)
+            self.assertEqual(hashlib.sha256(before[-s.PREVIOUS_CAMERA[0]:].encode()).hexdigest(),s.PREVIOUS_CAMERA[1])
             before=before.replace("""   if(role.gradingCamera===true&&role.manager!==true)link('/grading?manage=1&photos=1'+(en?'&lang=en':''),en?'Grading photos':'Ảnh Grading');
 """,'')
             self.assertTrue(hashlib.sha256(before[-s.PREVIOUS_GRADING[0]:].encode()).hexdigest()==s.PREVIOUS_GRADING[1])

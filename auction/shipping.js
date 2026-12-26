@@ -13,6 +13,7 @@ const icons={
  close:'M6 6l12 12M18 6 6 18',
  ok:'m4 12 5 5L20 6',
  print:'M6 9V3h12v6M6 18H3V9h18v9h-3M6 14h12v7H6zM17 11h1',
+ external:'M5 19 19 5M7 5h12v12',
  copy:'M8 8h12v13H8zM4 16H3V3h12v1'
 };
 const icon=id=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+icons[id]+'"/></svg>';
@@ -27,6 +28,7 @@ const errors={
  ship_phone:'Số điện thoại người nhận chưa hợp lệ. Vui lòng báo quản lý kiểm tra.',
  ship_address:'Kiểm tra lại địa chỉ. Chỉ gộp đơn khi trùng người nhận, số điện thoại và nơi giao.',
  incomplete_stack:'Chưa thể gộp đủ Keep Stack. Hãy kiểm tra các món đang chờ hoặc đã có yêu cầu gửi riêng.',
+ confirm_stack:'Hãy xác nhận với khách việc gửi Keep Stack và địa chỉ nhận hàng.',
  wrong_tracking:'Mã vận đơn không khớp. Hãy kiểm tra đúng kiện đã tạo trên Sapo.',
  different_customer:'Chỉ gộp đơn của cùng một khách hàng.',ship_busy:'Đơn đang được xử lý. Hãy cập nhật lại.',
  expired:'Phiếu soạn đã hết hạn. Hãy cập nhật và kiểm tra lại đơn. Nếu đã có mã vận đơn, không tạo mã mới.',
@@ -43,16 +45,68 @@ const errors={
  disk:'Kho lưu ảnh tạm thời chưa sẵn sàng. Hãy báo quản lý.',
  slow:'Bạn thao tác quá nhanh. Vui lòng đợi một phút.',
  invalid:'Vui lòng kiểm tra các đơn và thông tin vừa chọn.',
+ spx_unavailable:'Không kết nối được Trợ lý SPX. Kiểm tra tiện ích và tài khoản Sapo.',
+ spx_quote:'Không xác minh được báo giá SPX. Hãy lấy lại báo giá.',
+ spx_pending:'Chưa xác minh được kết quả tạo vận đơn. Hãy kiểm tra trên Sapo và lấy lại mã. Không tạo đơn mới.',
  service:'Chưa thể tải dữ liệu giao hàng. Hãy thử lại.'
 };
 const reason=e=>Object.hasOwn(errors,e.message)?errors[e.message]:errors.service;
 const qty=lines=>lines.reduce((n,l)=>n+Number(l.quantity),0);
 const orderNumbers=r=>r.orders?.length?r.orders:[r.number];
 const uniqueOrders=rows=>new Set(rows.flatMap(orderNumbers)).size;
+const heldStack=r=>r.kind==='stack'&&r.state==='held'&&r.canPack===true;
+const selectable=r=>r.state==='ready'||heldStack(r);
+// Build the public carrier URL from the code. Never follow an arbitrary URL on a receipt.
+function trackingHTML(row){
+ const code=String(row.tracking||'').trim(),carrier=String(row.carrier||'').trim();
+ const spx=/\b(?:SPX|Shopee\s*(?:Express|Xpress))\b/i.test(carrier)||
+  ((!carrier||/^Sapo(?:\s*Express)?$/i.test(carrier))&&/^SPX/i.test(code));
+ if(!spx||!/^[A-Za-z0-9][A-Za-z0-9./_-]{2,63}$/.test(code))return '<b>'+esc(code)+'</b>';
+ const url='https://spx.vn/track?'+encodeURIComponent(code);
+ return '<a class="track" href="'+esc(url)+'" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="Theo dõi vận đơn '+esc(code)+' trên SPX">'+esc(code)+icon('external')+'</a>'
+}
+function sentSummary(rows){
+ const packages=new Map();
+ for(const r of rows)if(r.state==='sent'&&r.tracking&&!packages.has(r.tracking))packages.set(r.tracking,r);
+ if(!packages.size)return '';
+ return '<div class="sent-summary"><small>Vận đơn</small>'+[...packages.values()].slice(0,2).map(trackingHTML).join('')+
+  (packages.size>2?'<small>+ '+(packages.size-2)+' mã khác</small>':'')+'</div>'
+}
 // Only accept public product photos on our own media route or our Sapo store's path.
 const allowedImage=/^https:\/\/(?:scm-ai-manager\.onrender\.com\/scm\/auction\/media\/SCM-[A-F0-9]{12}\/[a-f0-9]{64}\.jpg|bizweb\.dktcdn\.net\/100\/731\/089\/products\/[a-zA-Z0-9_-][a-zA-Z0-9._-]{0,238}\.(?:jpg|jpeg|webp|png|gif|avif)(?:\?v=[0-9]{1,20})?)$/i;
 const imageOK=src=>typeof src==='string'&&src.length<=650&&allowedImage.test(src);
 const tokenOK=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
+const amountOK=n=>Number.isSafeInteger(n)&&n>=0;
+const money=n=>amountOK(n)?n.toLocaleString('vi-VN')+'₫':'Chưa xác định';
+const gramsOK=n=>Number.isInteger(n)&&n>=1&&n<=50000;
+function validQuote(q){
+ return tokenOK(q.quoteId)&&[q.base,q.discount,q.total].every(n=>amountOK(n)&&n<=50000000)&&
+  q.base-q.discount===q.total&&typeof q.voucher==='string'&&q.voucher.length<=90
+}
+// SCM signs one action at a time. No account proof, customer details or order lines on this bridge.
+function spxRequest(action,ticket){
+ return new Promise((resolve,reject)=>{
+  const requestId=crypto.randomUUID();
+  function finish(){
+   clearTimeout(timer);window.removeEventListener('message',receive)
+  }
+  function receive(e){
+   const result=e.data;
+   if(e.source!==window||e.origin!==location.origin||result?.type!=='scm-spx-result'||result.requestId!==requestId)return;
+   finish();
+   if(result.ok===true)resolve(result);
+   else{
+    const error=Error('spx_unavailable');
+    if(typeof result.message==='string')error.detail=result.message.trim().slice(0,220);
+    error.cancelled=result.cancelled===true;
+    reject(error)
+   }
+  }
+  const timer=setTimeout(()=>{finish();reject(Error('spx_unavailable'))},action==='ping'?1000:45000);
+  window.addEventListener('message',receive);
+  window.postMessage({type:'scm-spx-request',requestId,action,...(ticket?{ticket}:{})},location.origin)
+ })
+}
 const photoOK=value=>typeof value==='string'&&value.length<=226668&&/^\/9j\/[A-Za-z0-9+/]+={0,2}$/.test(value);
 const blank='<span class="no-picture" title="Chưa có ảnh" aria-hidden="true">'+icon('box')+'</span>';
 const thumb=line=>imageOK(line.image)?
@@ -104,13 +158,13 @@ function groups(rows){
   const g=byId.get(id);
   if(!g.label&&row.label)g.label=row.label;
   g.rows.push(row);
-  if(row.state==='ready')g.ready.push(row);
+  if(selectable(row))g.ready.push(row);
   g.n+=qty(row.lines);
   if(!g.counts[row.state])g.counts[row.state]=new Set();
   for(const number of orderNumbers(row))g.counts[row.state].add(number);
-  g.keys.push(row.number,...orderNumbers(row),row.tracking,row.label,...row.lines.flatMap(l=>[l.name,l.variant]));
+  g.keys.push(row.number,...orderNumbers(row),row.tracking,row.carrier,row.label,...row.lines.flatMap(l=>[l.name,l.variant]));
  }
- const rank=row=>['ready','waiting','review','held','pickup','unpaid','sent','collected'].indexOf(row.state);
+ const rank=row=>heldStack(row)?1:['ready','packable','waiting','review','held','pickup','unpaid','sent','collected'].indexOf(row.state);
  for(const g of byId.values()){
   g.rows.sort((a,b)=>rank(a)-rank(b)||b.created-a.created);
   g.search=searchKey([g.id,...g.keys].join(' '));
@@ -122,18 +176,18 @@ function groups(rows){
 export async function mount(host,ticket){
  const root=host.attachShadow({mode:'open'});
  const find=s=>root.querySelector(s);
- let all=[],page=0,more=false,limited=false,tab='all',open=null,pending=false,disposed=false,controller,prepared=null,expire,cleanupPrint;
+ let all=[],page=0,more=false,limited=false,tab='all',open=null,pending=false,disposed=false,controller,prepared=null,expire,quoteExpiry,cleanupPrint;
  const data=new Map(),selected=new Set();
  root.innerHTML='<style>'+css+'</style><main>'+
  '<header><div><a href="/account">'+icon('back')+' Tài khoản</a><h1>Giao hàng</h1></div>'+
  '<div class="sync"><small id="time"></small><button id="refresh">'+icon('refresh')+' Cập nhật</button></div></header>'+
  '<div id="status" role="status"></div><section id="work" hidden><div id="spxSettings"></div>'+
- '<details class="helper"><summary>Cài hoặc cập nhật Trợ lý SPX 1.1 trên Chrome / Edge</summary>'+
+ '<details class="helper"><summary>Cài hoặc cập nhật Trợ lý SPX 2.0 trên Chrome / Edge</summary>'+
  '<ol><li><a href="https://scm-ai-manager.onrender.com/scm/auction/shipping-helper.zip" target="_blank" rel="noopener noreferrer">Tải Trợ lý SPX ↓</a> và giải nén. Nếu đã cài bản cũ, thay nội dung thư mục tiện ích rồi chọn Tải lại.</li>'+
  '<li>Mở <b>chrome://extensions</b> hoặc <b>edge://extensions</b>, bật <b>Chế độ dành cho nhà phát triển</b>.</li>'+
  '<li>Chọn <b>Tải tiện ích đã giải nén</b> rồi mở thư mục chứa <b>manifest.json</b>.</li>'+
- '<li>Trong phiếu soạn, chọn kênh SPX rồi bấm <b>Tạo vận đơn trên Sapo</b>. Trên Sapo, nhập cân nặng cả bì, kiểm tra người nhận và bấm <b>Chuẩn bị phiếu và tìm mã</b> ở góc trái.</li></ol>'+
- '<p>Khi bạn mở Sapo từ phiếu soạn, tiện ích hỗ trợ mở biểu mẫu và chọn mã giảm cước tốt nhất nếu Sapo hiển thị rõ điều kiện và số tiền. Kiểm tra lại giá cước trước khi xác nhận trên Sapo.</p></details>'+
+ '<li>Đăng nhập Sapo, tải lại trang này rồi chọn các đơn của cùng một khách và bấm <b>Giao hàng</b>.</li></ol>'+
+ '<p>Với kiện có đơn giao ngay, cân cả bì và kiểm tra cước sau giảm trước khi tạo vận đơn. Nếu chưa kết nối được tiện ích, bạn vẫn có thể thao tác trên Sapo và lấy lại mã tại đây.</p></details>'+
  '<div class="tools"><label class="search">'+icon('search')+'<input type="search" id="query" aria-label="Tìm khách, đơn, sản phẩm hoặc vận đơn" placeholder="Tìm khách, mã đơn, sản phẩm, vận đơn…" autocomplete="off"></label>'+
  '<div id="total"></div></div><nav aria-label="Lọc theo trạng thái"></nav>'+
  '<p id="scope"></p><div id="list"></div><footer><button id="more" hidden>Tải thêm đơn</button></footer></section>'+
@@ -194,7 +248,7 @@ export async function mount(host,ticket){
  }
  function clear(){
   closePhoto();
-  clearTimeout(expire);cleanupPrint?.();cleanupPrint=null;prepared=null;
+  clearTimeout(expire);clearTimeout(quoteExpiry);cleanupPrint?.();cleanupPrint=null;prepared=null;
   dlg.inert=false;
   if(dlg.open)dlg.close();
   dlg.replaceChildren()
@@ -238,10 +292,16 @@ export async function mount(host,ticket){
  }
  function rowHTML(r,index){
   const sku=orderNumbers(r).join(', ');
-  const main='<span class="meta"><b>'+esc(sku)+'</b>'+pill(r.state)+'<small>'+(r.kind==='stack'?'Keep Stack':'Giao ngay')+' · '+esc(vn(r.created))+'</small></span>'+
-   '<ul>'+products(r.lines)+'</ul>'+(r.tracking?'<small>Vận đơn <b>'+esc(r.tracking)+'</b></small>':'')+
-   (r.state==='sent'&&tokenOK(r.parcelBinding)?'<button type="button" class="sent-picture" data-row="'+index+'">'+icon('picture')+' Xem ảnh kiện</button>':'');
-  return r.state==='ready'?'<div class="item selectable"><input type="checkbox" value="'+esc(r.id)+'" aria-label="Chọn '+esc(sku)+'" '+(selected.has(r.id)?'checked':'')+'><div>'+main+'</div></div>':'<div class="item locked"><div>'+main+'</div></div>'
+  const pending=r.spxRecovery;
+  const recovery=pending&&tokenOK(pending.binding)&&Array.isArray(pending.ids)&&pending.ids.length&&/^[1-9][0-9]{0,18}$/.test(pending.anchorId)?
+   '<details class="recovery"><summary>Kiểm tra vận đơn SPX đang chờ</summary>'+
+    '<a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="https://scmgroup.mysapo.net/admin/orders/'+esc(pending.anchorId)+'">Mở đơn trên Sapo '+icon('external')+'</a>'+
+    '<label class="check"><input type="checkbox">Tôi đã kiểm tra Sapo và SPX, chưa có vận đơn.</label>'+
+    '<button type="button" class="recover" data-row="'+index+'" disabled>Cho phép tạo lại vận đơn</button></details>':'';
+  const main='<span class="meta"><b>'+esc(sku)+'</b>'+pill(r.state)+'<small>'+(r.kind==='stack'?'Keep Stack':'Giao ngay')+(heldStack(r)?' · Có thể gộp':'')+' · '+esc(vn(r.created))+'</small></span>'+
+   '<ul>'+products(r.lines)+'</ul>'+(r.tracking?'<small>Vận đơn '+esc(r.carrier)+' '+trackingHTML(r)+'</small>':r.state==='sent'?'<small>Chưa có mã vận đơn</small>':'')+
+   (r.state==='sent'&&tokenOK(r.parcelBinding)?'<button type="button" class="sent-picture" data-row="'+index+'">'+icon('picture')+' Xem ảnh kiện</button>':'')+recovery;
+  return selectable(r)?'<div class="item selectable"><input type="checkbox" value="'+esc(r.id)+'" aria-label="Chọn '+esc(sku)+(heldStack(r)?' cùng các đơn Keep Stack đủ điều kiện':'')+'"><div>'+main+'</div></div>':'<div class="item locked"><div>'+main+'</div></div>'
  }
  function groupHTML(g,index){
   const count=g.ready.length,readyOrders=uniqueOrders(g.ready),expanded=g.id===open;
@@ -255,20 +315,28 @@ export async function mount(host,ticket){
     '<span class="orders">'+esc(numbers.slice(0,4).join(', '))+(numbers.length>4?' +'+(numbers.length-4):'')+'</span>'+
     '<span class="states">'+summary+'</span></button>'+
     (previews?'<div class="samples">'+previews+'</div>':'')+
-    (count&&!expanded?'<button class="pack primary">'+icon('truck')+' '+(readyOrders===1?'Soạn kiện':'Gộp '+readyOrders+' đơn')+'</button>':'')+
-   '</div>'+(expanded?'<section class="details">'+(count?'<div class="selection"><label><input type="checkbox" id="everything">Chọn tất cả ('+readyOrders+' đơn sẵn sàng)</label><button class="primary preview"></button><p id="autoStack" hidden>Đơn giao ngay sẽ tự gộp các món Keep Stack đã thanh toán và đủ điều kiện tại kho. Kiểm tra đủ món ở bước soạn kiện.</p></div>':'')+
-   '<p class="error" role="alert"></p>'+g.rows.map(rowHTML).join('')+'</section>':'')+'</article>'
+    (count&&!expanded?'<button class="pack primary">'+icon('truck')+' '+(g.ready.every(heldStack)?'Soạn Keep Stack':readyOrders===1?'Giao hàng':'Gộp '+readyOrders+' đơn')+'</button>':'')+
+   '</div>'+(expanded?'<section class="details">'+(count?'<div class="selection"><label><input type="checkbox" id="everything">Chọn tất cả ('+readyOrders+' đơn có thể soạn)</label><button class="primary preview"></button><p id="autoStack" hidden></p></div>':'')+
+   '<p class="error" role="alert"></p>'+g.rows.map(rowHTML).join('')+'</section>':(tab==='sent'||tab==='all'?sentSummary(g.rows):''))+'</article>'
  }
  function selection(){
   const checkbox=find('#everything');
   if(!checkbox)return;
   const ready=all.find(g=>g.id===open).ready;
-  checkbox.checked=selected.size===ready.length;
-  checkbox.indeterminate=selected.size>0&&!checkbox.checked;
-  const b=find('.preview');
-  b.disabled=!selected.size;
-  find('#autoStack').hidden=!ready.some(r=>r.kind==='ship'&&selected.has(r.id));
-  b.textContent=selected.size?'Soạn 1 kiện · '+uniqueOrders(ready.filter(r=>selected.has(r.id)))+' đơn':'Soạn kiện'
+  const immediate=ready.some(r=>r.kind==='ship'&&selected.has(r.id));
+  const picked=ready.filter(r=>selected.has(r.id)||(immediate&&heldStack(r)));
+  for(const input of root.querySelectorAll('.item.selectable>input')){
+   input.disabled=immediate&&heldStack(data.get(input.value));
+   input.checked=input.disabled||selected.has(input.value)
+  }
+  checkbox.checked=picked.length===ready.length;
+  checkbox.indeterminate=!!picked.length&&!checkbox.checked;
+  const b=find('.preview'),hint=find('#autoStack');
+  b.disabled=!picked.length;
+  hint.hidden=!immediate&&!ready.some(heldStack);
+  hint.textContent=immediate?'Giao ngay tự gộp tất cả món Keep Stack đã thanh toán và sẵn có của khách này. Hãy kiểm tra lại danh sách trên phiếu.':
+   'Có thể soạn chung tất cả món Keep Stack đủ điều kiện dù khách chưa tạo phiếu. Soạn kiện chưa thu phí hay gửi hàng.';
+  b.textContent='Giao hàng'+(picked.length?' · '+uniqueOrders(picked)+' đơn':'')
  }
  function render(){
   const keys=searchKey(find('#query').value).split(/\s+/);
@@ -296,24 +364,36 @@ export async function mount(host,ticket){
  list.onchange=e=>{
   const b=e.target;
   find('.details .error').textContent='';
+  if(b.closest('.recovery')){
+   b.closest('.recovery').querySelector('.recover').disabled=!b.checked;
+   return
+  }
   if(b.id==='everything'){
-   for(const el of root.querySelectorAll('.item input')){
+   for(const el of root.querySelectorAll('.item.selectable>input')){
     el.checked=b.checked;
     if(b.checked)selected.add(el.value);else selected.delete(el.value)
+   }
+  }else if(heldStack(data.get(b.value))){
+   for(const r of all.find(g=>g.id===open).ready.filter(heldStack)){
+    if(b.checked)selected.add(r.id);else selected.delete(r.id)
    }
   }else if(b.checked)selected.add(b.value);else selected.delete(b.value);
   selection()
  };
  list.onclick=e=>{
-  if(productClick(e)||pending)return;
+  if(productClick(e)||pending||e.target.closest('a'))return;
   const b=e.target.closest('button');
   if(!b){
    const item=e.target.closest('.item.selectable');
-   if(item&&!e.target.closest('input'))item.querySelector('input').click();
+   if(item&&!e.target.closest('input,.recovery'))item.querySelector('input').click();
    return
   }
   if(b.classList.contains('reset')){find('#query').value='';tab='all';reset();return}
   const index=b.closest('article').dataset.index,g=all[index];
+  if(b.classList.contains('recover')){
+   if(e.isTrusted&&!b.disabled&&b.closest('.recovery').querySelector('input').checked)recover(g.rows[Number(b.dataset.row)].spxRecovery);
+   return
+  }
   if(b.classList.contains('sent-picture'))return sentPhoto(g.rows[Number(b.dataset.row)]);
   if(b.classList.contains('preview'))return preview(g);
   selected.clear();
@@ -324,6 +404,16 @@ export async function mount(host,ticket){
   toggle.focus({preventScroll:true});toggle.scrollIntoView({block:'nearest'});
   if(selected.size)preview(g)
  };
+ async function recover({ids,binding}){
+  const note=find('.details .error');
+  busy(true);note.textContent='Đang kiểm tra lại đơn…';
+  try{
+   const result=await call('spxTicket',{action:'reset',confirm:'reset',ids,binding});
+   if(result.saved!==true)throw Error('service')
+  }catch(e){error(e,note);note.scrollIntoView({block:'nearest'});return}
+  finally{busy(false)}
+  if(!disposed)await queue(1,'Đã mở lại quyền tạo vận đơn cho kiện này.')
+ }
  async function sentPhoto(row){
   if(pending||row?.state!=='sent'||!tokenOK(row.parcelBinding))return;
   const note=find('.details .error');
@@ -336,15 +426,21 @@ export async function mount(host,ticket){
   finally{busy(false)}
  }
  async function preview(g){
-  const ids=g.ready.filter(r=>selected.has(r.id)).map(r=>r.id);
-  if(!ids.length||ids.length!==selected.size||pending)return;
+  const picked=g.ready.filter(r=>selected.has(r.id));
+  if(!picked.length||picked.length!==selected.size||pending)return;
+  // The server discovers the full set of eligible Stack items for this account.
+  // Immediate shipments already do this. Otherwise a single stable Stack ID suffices.
+  const ids=picked.filter(r=>!heldStack(r)).map(r=>r.id);
+  const held=picked.find(heldStack);
+  if(held&&!picked.some(r=>r.kind==='ship'))ids.push(held.stackId||held.id);
   const note=find('.details .error');
   if(ids.length>40){note.textContent='Mỗi kiện chọn tối đa 40 dòng. Hãy bỏ bớt đơn để tiếp tục.';note.scrollIntoView({block:'nearest'});return}
   busy(true);note.textContent='Đang kiểm tra hàng, thanh toán và địa chỉ…';
   note.scrollIntoView({block:'nearest'});
   try{
    const result=await call('preview',{ids});
-   if(!result.recipient||!result.binding||!Array.isArray(result.lines)||!Array.isArray(result.orders))throw Error('service');
+   if((!result.recipient&&result.stackOnly!==true)||!result.binding||!Array.isArray(result.lines)||!Array.isArray(result.orders))throw Error('service');
+   if((picked.every(heldStack)&&result.stackOnly!==true)||(result.cod!==undefined&&result.cod!==0))throw Error('changed');
    note.textContent='';
    prepared={...result,ids};
    showPackage()
@@ -381,13 +477,6 @@ export async function mount(host,ticket){
    find('#replace-photo').hidden=!revision;
    replace.checked=false;save.disabled=!!revision;
    save.textContent=revision?'Thay ảnh đã lưu':'Lưu ảnh kiện';
-   for(const key of ['#checkTracking','#release','#doRelease']){
-    const button=find(key);if(button)button.disabled=!!draft
-   }
-   if(draft&&find('#checkRelease')){
-    find('#checkRelease').hidden=true;
-    find('#release').hidden=!!find('#tracking').value.trim()||find('#handed').checked
-   }
    validate()
   }
   function message(text='',bad=false){
@@ -438,92 +527,254 @@ export async function mount(host,ticket){
   renderPhoto()
  }
  function showPackage(){
-  const {recipient:r,orders,lines,sapoUrl,anchor,extraCount,includedStack,tracking:existing,carrier:company}=prepared;
-  const hasShip=prepared.ids.some(id=>data.get(id)?.kind==='ship');
-  const link=typeof sapoUrl==='string'&&/^https:\/\/scmgroup\.mysapo\.net\/admin\/orders\/[0-9]+(?:#scm-ship-spx)?$/.test(sapoUrl)?sapoUrl:'';
-  const packing='<b>'+esc(orders.join(', '))+'</b><ul>'+products(lines)+'</ul>';
-  const destination='<b>'+esc(r.name)+' · '+esc(r.phone)+'</b><p>'+esc(r.address)+'</p>';
-  dlg.innerHTML='<header><h2 id="title">Soạn 1 kiện</h2><button id="close" aria-label="Đóng" autofocus>'+icon('close')+'</button></header>'+
+  const plan=prepared;
+  const {recipient:r,orders,lines,sapoUrl,anchor,anchorId,extraCount,includedStack,tracking:existing,carrier:company,
+   stackOnly,spxPending,goodsValue,shippingPaid,weightGrams}=plan;
+  const live=()=>!disposed&&prepared===plan;
+  const link=!existing&&!spxPending&&r&&typeof sapoUrl==='string'&&/^https:\/\/scmgroup\.mysapo\.net\/admin\/orders\/[0-9]+(?:#scm-ship-spx)?$/.test(sapoUrl)?sapoUrl.split('#')[0]:'';
+  const printUrl=existing&&/^[1-9][0-9]{0,18}$/.test(anchorId)?'https://scmgroup.mysapo.net/admin/orders/'+anchorId:'';
+  const canQuote=!!link&&plan.ids.includes('o'+anchorId)&&link.endsWith('/'+anchorId)&&plan.cod===0&&amountOK(goodsValue)&&goodsValue>0;
+  const problem=plan.addressIssue==='different_address'?'Các đơn có thông tin giao hàng khác nhau.':plan.addressIssue==='ship_phone'?'Số điện thoại chưa hợp lệ.':'Thiếu địa chỉ nhận hàng hợp lệ.';
+  const destination=r?'<b>'+esc(r.name)+' · '+esc(r.phone)+'</b><p>'+esc(r.address)+'</p>':
+   '<b>Chỉ soạn hàng</b><p>'+problem+' Xác nhận lại với khách và cập nhật thông tin trước khi giao.</p>';
+  const trackingCheck='<button id="checkTracking">'+icon('refresh')+' Lấy mã vận đơn từ Sapo</button><p id="lookup" role="status"></p>';
+  const addressCheck=stackOnly&&r?'<label class="check"><input type="checkbox" id="confirmStack">Khách đã đồng ý gửi các món Keep Stack đến địa chỉ trên.</label>':'';
+  const prices='<div class="prices"><div>Giá trị hàng<b>'+money(goodsValue)+'</b></div><div>Phí ship khách đã trả<b>'+money(shippingPaid)+'</b></div><div>Thu hộ (COD)<b>0₫</b></div></div>';
+  const booking=existing?
+   '<section class="booked bundled"><b>Vận đơn '+trackingHTML(plan)+'</b><p>Đối chiếu mã trên kiện trước khi bàn giao cho hãng.</p>'+
+   (printUrl?'<button id="printLabel" class="primary" hidden>'+icon('print')+' In phiếu giao hàng</button><a class="order-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="'+esc(printUrl)+'">Mở đơn trên Sapo để in '+icon('external')+'</a><p id="printStatus" role="status"></p>':'')+'</section>':
+   spxPending?'<p class="lease">'+errors.spx_pending+'</p>'+trackingCheck+
+    (plan.canResetSPX===true?'<section id="resetSPX"><label class="check"><input id="resetCheck" type="checkbox">Tôi đã kiểm tra Sapo và SPX, chưa có vận đơn.</label><button id="resetBooking" disabled>Cho phép tạo lại vận đơn</button></section>':''):
+   !link?'<p>Kiện chỉ lấy một phần đơn gốc. Hãy dùng vận đơn riêng cho đúng các món trên phiếu.</p>':
+   '<section id="spxRates"><h3>Vận chuyển SPX'+(anchor?' · '+esc(anchor):'')+'</h3>'+
+   '<div class="rate-inputs"><div id="spx-channel"><b>SPX trực tiếp qua Sapo</b><small>Tài khoản SPX của shop</small></div>'+
+   '<label>Cân cả bì (g)<input type="number" id="grams" inputmode="numeric" min="1" max="50000" step="1" placeholder="Nhập gam" autocomplete="off" value="'+(gramsOK(weightGrams)?weightGrams:'')+'"></label></div>'+
+   '<small id="spx-advice">Kiểm tra khối lượng thực tế sau khi đóng gói, từ 1 đến 50.000 g.</small>'+
+   (canQuote?'<div id="integrated" hidden><label class="check"><input type="checkbox" id="verified">Tôi đã kiểm tra người nhận, địa chỉ, cân nặng cả bì và thu hộ 0₫.</label>'+
+    '<button id="quote" disabled>Xem cước và mã giảm giá SPX</button>'+
+    '<div id="quoteReview" hidden><div class="prices"><div>Cước gốc<b id="base"></b></div><div>Giảm giá<b id="discount"></b></div><div>Cước cuối<b id="totalRate"></b></div></div>'+
+    '<p id="voucher"></p><div id="serviceInfo"></div><small>Báo giá có hiệu lực tối đa 3 phút. Sapo có thể gửi email vận chuyển cho khách.</small><button class="primary" id="book" disabled></button></div>'+
+    '<button id="manualSwitch">Chuyển sang thao tác trên Sapo</button></div>'+
+    '<small id="installSPX">Cài Trợ lý SPX 2.0 trên Chrome hoặc Edge rồi tải lại để xem cước và tạo vận đơn tại đây.</small>':'')+
+   '<p role="status" id="quoteStatus"></p><div id="manual"><small>Trên Sapo, kiểm tra địa chỉ, nhập cân nặng cả kiện, đặt thu hộ 0₫ và kiểm tra cước sau giảm. Nếu đã có vận đơn, chỉ lấy lại mã.</small>'+
+   '<a class="action" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer">'+icon('truck')+' Tạo vận đơn trên Sapo '+icon('external')+'</a></div></section>'+trackingCheck;
+  dlg.innerHTML='<header><h2 id="title">Giao hàng · 1 kiện</h2><button id="close" aria-label="Đóng" autofocus>'+icon('close')+'</button></header>'+
    '<div class="pad"><div class="spread"><h3>'+orders.length+' đơn · '+qty(lines)+' món</h3><button id="print">'+icon('print')+' In phiếu soạn</button></div>'+
-   (hasShip&&extraCount?'<div class="bundled">Đã tự gộp <b>'+esc(extraCount)+' món Keep Stack</b> · '+esc((includedStack||[]).join(', '))+'</div>':'')+
-   '<div class="packing">'+packing+'</div>'+
-   '<div class="address">'+destination+'<button id="copy">'+icon('copy')+' Chép thông tin nhận hàng</button></div>'+
-   '<p class="lease">'+(existing?'Đã giữ kiện có vận đơn trong 48 giờ.':'Giữ kiện '+Math.max(1,Math.ceil((prepared.remaining||900)/60))+' phút. Đóng phiếu vẫn giữ kiện.')+' Chọn lại đúng các đơn để mở phiếu. Nếu đã có mã, không tạo thêm vận đơn.</p>'+
-   (existing?'<div class="bundled"><b>Sapo đã có vận đơn '+esc(existing)+'</b>. Kiểm tra mã này trên kiện trước khi bàn giao.</div>':
-   '<h3>1. Tạo một vận đơn cho cả kiện</h3>'+
-   '<p>'+(anchor?'Dùng đơn '+esc(anchor)+'. ':'')+'Đối chiếu người nhận trên Sapo với phiếu này. Nếu sai, dừng và kiểm tra lại. Nhập cân nặng cả kiện, đặt thu hộ 0đ. Kiểm tra mã giảm và cước cuối trước khi xác nhận. Nếu đã có vận đơn, chuyển sang bước 2.</p>'+
-   (link?'<div id="spxRates"><label for="spx-channel">Kênh vận chuyển</label><select id="spx-channel"><option value="sapo">SPX qua Sapo Express</option><option value="direct">SPX trực tiếp · Tài khoản shop</option></select>'+
-   '<small id="spx-advice" role="status"></small></div><a class="action" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="'+esc(link)+'">'+icon('truck')+' Tạo vận đơn trên Sapo ↗</a><p><button id="checkTracking">'+icon('refresh')+' Lấy mã vận đơn từ Sapo</button></p><p id="lookup" role="status">Sau khi Sapo cấp mã, bấm lấy mã để giữ kiện đến khi bàn giao cho hãng.</p>':'<p>Kiện chỉ lấy một phần đơn gốc. Hãy dùng vận đơn riêng cho đúng các món trên phiếu.</p>'))+
+   (extraCount?'<div class="bundled">Gộp <b>'+esc(extraCount)+' món Keep Stack</b> · '+esc((includedStack||[]).join(', '))+'</div>':'')+
+   '<div class="packing"><b>'+esc(orders.join(', '))+'</b><ul>'+products(lines)+'</ul></div>'+
+   prices+'<div class="address">'+destination+(r?'<button id="copy">'+icon('copy')+' Chép thông tin nhận hàng</button>':'')+'</div>'+
+   (stackOnly&&!existing?'<p class="lease">Soạn Keep Stack khi khách chưa tạo phiếu sẽ không thu phí, tạo vận đơn hay ghi nhận đã gửi.</p>':'')+
+   addressCheck+(r?'<div class="dispatch" id="booking">'+booking+'</div>':'')+
    '<section id="parcel-camera"></section>'+
-   '<h3>'+(existing?'':'2. ')+'Ghi nhận bàn giao tại SCM</h3><p>Chỉ ghi nhận khi đã bàn giao cho hãng. Mã này được lưu cho toàn bộ kiện trên SCM.</p>'+
-   '<div class="fields"><label>Đơn vị vận chuyển<input id="carrier" value="'+esc(company||'SPX Express')+'" maxlength="60" autocomplete="off"></label>'+
-   '<label>Mã vận đơn<input id="tracking" value="'+esc(existing||'')+'" '+(existing?'readonly ':'')+'placeholder="Quét hoặc nhập mã" maxlength="50" autocomplete="off" autocapitalize="characters" spellcheck="false"></label></div>'+
-   '<label class="check"><input id="handed" type="checkbox">Tôi đã giao đủ '+qty(lines)+' món trong một kiện cho hãng vận chuyển.</label>'+
-   '<p class="error" role="alert"></p><button class="primary" id="send" disabled>'+icon('ok')+' Xác nhận đã gửi</button>'+
-   (existing?'':'<button id="release">Bỏ giữ kiện</button><div id="checkRelease" hidden><p>Chỉ bỏ giữ nếu chưa tạo vận đơn. Các đơn sẽ được mở cho nhân viên khác soạn hàng. Ảnh gắn với phiếu soạn, bỏ giữ kiện sẽ gỡ ảnh.</p><div class="spread"><button id="cancelRelease">Quay lại</button><button id="doRelease">Chưa tạo vận đơn, bỏ giữ</button></div></div>')+
+   (r&&!spxPending?'<section class="dispatch" id="handoff"><h3>Ghi nhận bàn giao tại SCM</h3><p>Chỉ xác nhận khi đã bàn giao cho hãng. Mã vận đơn sẽ áp dụng cho cả kiện.</p>'+
+    '<div class="fields"><label>Đơn vị vận chuyển<input id="carrier" value="'+esc(company||(!existing||/^SPX/i.test(existing)?'SPX Express':''))+'" maxlength="60" autocomplete="off"></label>'+
+    '<label>Mã vận đơn<input id="tracking" value="'+esc(existing||'')+'" '+(existing?'readonly ':'')+'placeholder="Quét hoặc nhập mã" maxlength="50" autocomplete="off" autocapitalize="characters" spellcheck="false"></label></div>'+
+    '<label class="check"><input id="handed" type="checkbox">Tôi đã giao đủ '+qty(lines)+' món trong một kiện cho hãng vận chuyển.</label>'+
+    '<button class="primary" id="send" disabled>'+icon('ok')+' Xác nhận đã gửi</button></section>':'')+
+   '<p class="error" role="alert"></p>'+
+   '<p class="lease">'+(existing?'Đã giữ kiện có vận đơn trong 48 giờ.':spxPending?'Kiện đang chờ xác minh vận đơn.':'Giữ kiện '+Math.max(1,Math.ceil((plan.remaining||900)/60))+' phút. Đóng phiếu vẫn giữ kiện.')+' Chọn lại đúng các đơn để mở phiếu. Nếu đã có mã, không tạo thêm vận đơn.</p>'+
+   (existing||spxPending?'':'<button id="release">Bỏ giữ kiện</button><div id="checkRelease" hidden><p>Chỉ bỏ giữ nếu chưa tạo vận đơn. Các đơn sẽ được mở cho nhân viên khác soạn hàng. Ảnh gắn với phiếu soạn, bỏ giữ kiện sẽ gỡ ảnh.</p><div class="spread"><button id="cancelRelease">Quay lại</button><button id="doRelease">Chưa tạo vận đơn, bỏ giữ</button></div></div>')+
    '</div>';
-  find('#close').onclick=clear;
-  if(!existing&&link){
-   const channel=find('#spx-channel'),openLink=find('a.action');
-   const update=()=>{
-    const direct=channel.value==='direct';
-    openLink.href=link.split('#')[0]+(direct?'#scm-ship-spx-direct':'#scm-ship-spx');
-    find('#spx-advice').textContent=direct?'Dùng tài khoản SPX đã kết nối trong Sapo. Mã riêng trên app SPX có thể không áp dụng tại đây.':'Dùng bảng cước của Sapo Express. Trợ lý so sánh mã đủ điều kiện trên phiếu Sapo nếu có.'
-   };
-   channel.onchange=update;update()
-  }
-  if(!existing){
-   const check=find('#checkRelease'),button=find('#release');
-   button.onclick=()=>{
-    if(pending)return;
-    check.hidden=false;button.hidden=true;find('#cancelRelease').focus();check.scrollIntoView({block:'nearest'})
-   };
-   find('#cancelRelease').onclick=()=>{button.hidden=false;check.hidden=true;button.focus()};
-   find('#doRelease').onclick=release;
-   const action=find('a.action');
-   if(action)find('#checkTracking').onclick=async()=>{
-    if(pending||!prepared)return;
-    busy(true);
-    try{
-     const fresh=await call('preview',{ids:prepared.ids});
-     if(fresh.binding!==prepared.binding)throw Error('changed');
-     if(!fresh.tracking){find('#lookup').textContent='Sapo chưa trả về mã. Nếu đã đặt vận chuyển, kiểm tra lại sau hoặc nhập mã bên dưới.';return}
-     const ids=prepared.ids;clear();prepared={...fresh,ids};showPackage()
-    }catch(e){if(!disposed)error(e,find('#lookup'))}
-    finally{busy(false)}
-   };
-   if(action)action.onclick=()=>{
-    action.hidden=true;check.hidden=true;button.hidden=!!tracking.value.trim()||handed.checked;
-    const p=document.createElement('p');p.className='lease';p.textContent='Dùng mã do Sapo cấp ở bước 2. Nếu gặp lỗi sau khi đặt vận chuyển, báo quản lý. Không tạo thêm vận đơn.';
-    action.after(p)
+  const carrier=find('#carrier'),tracking=find('#tracking'),handed=find('#handed'),consent=find('#confirmStack');
+  const grams=find('#grams'),verified=find('#verified'),action=find('a.action');
+  const releaseCheck=find('#checkRelease'),resetCheck=find('#resetCheck'),lookup=find('#lookup');
+  let quote=null,submitted=false,manual=false;
+  const allowed=()=>!!r&&(!consent||consent.checked);
+  const canRate=()=>canQuote&&allowed()&&!manual&&!submitted&&verified.checked&&gramsOK(grams.valueAsNumber)&&!tracking.value.trim()&&!handed.checked;
+  const hasQuote=()=>quote&&quote.grams===grams.valueAsNumber;
+  function validate(){
+   const draft=!!find('#photo-draft:not([hidden])');
+   const started=!!tracking?.value.trim()||handed?.checked||submitted;
+   if(r)find('#booking').hidden=!allowed();
+   if(handed){
+    find('#handoff').hidden=!allowed()||submitted;
+    find('#send').disabled=draft||!allowed()||submitted||!handed.checked||carrier.value.trim().length<2||!/^[A-Za-z0-9][A-Za-z0-9-]{3,49}$/.test(tracking.value.trim())
+   }
+   if(releaseCheck){
+    if(started||draft)releaseCheck.hidden=true;
+    find('#release').hidden=started||!releaseCheck.hidden;
+    find('#release').disabled=find('#doRelease').disabled=draft
+   }
+   if(lookup)find('#checkTracking').disabled=draft||!allowed();
+   if(resetCheck)find('#resetBooking').disabled=draft||!resetCheck.checked;
+   if(action){
+    find('#spxRates').hidden=started||manual;
+    if(allowed()&&!started&&!draft)action.href=link+'#scm-ship-spx-direct';
+    else action.removeAttribute('href');
+    if(canQuote){
+     find('#quote').disabled=draft||!canRate();
+     find('#book').disabled=draft||!canRate()||!hasQuote()
+    }
    }
   }
-  find('#copy').onclick=async e=>{
+  find('#close').onclick=clear;
+  if(r)find('#copy').onclick=async e=>{
    const b=e.currentTarget;
    try{await navigator.clipboard.writeText([r.name,r.phone,r.address].join('\n'));b.textContent='Đã chép'}
    catch{b.textContent='Hãy chọn và chép thủ công'}
   };
   find('#print').onclick=()=>printSlip(destination,'<b>'+esc(orders.join(', '))+'</b><ul>'+products(lines,false)+'</ul>');
-  const carrier=find('#carrier'),tracking=find('#tracking'),handed=find('#handed');
-  function validate(){
-   find('#send').disabled=!!find('#photo-draft:not([hidden])')||!handed.checked||carrier.value.trim().length<2||!/^[A-Za-z0-9][A-Za-z0-9-]{3,49}$/.test(tracking.value.trim())
+  if(consent)consent.onchange=()=>{if(handed)handed.checked=false;validate()};
+  if(handed){
+   for(const input of [carrier,tracking,handed])input.oninput=()=>{
+    if(input!==handed)handed.checked=false;
+    if(releaseCheck)releaseCheck.hidden=true;
+    validate()
+   };
+   find('#send').onclick=send
   }
-  for(const input of [carrier,tracking,handed])input.oninput=()=>{
-   if(input!==handed)handed.checked=false;
-   if(!existing){
-    find('#checkRelease').hidden=true;
-    find('#release').hidden=!!tracking.value.trim()||handed.checked
+  if(releaseCheck){
+   find('#release').onclick=()=>{
+    if(pending)return;
+    releaseCheck.hidden=false;validate();find('#cancelRelease').focus();releaseCheck.scrollIntoView({block:'nearest'})
+   };
+   find('#cancelRelease').onclick=()=>{releaseCheck.hidden=true;validate();find('#release').focus()};
+   find('#doRelease').onclick=release
+  }
+  if(action){
+   grams.oninput=()=>{
+    if(verified){
+     quote=null;verified.checked=false;find('#quoteReview').hidden=true;find('#quoteStatus').textContent=''
+    }
+    validate()
+   };
+   action.onclick=e=>{
+    if(!allowed()||!action.hasAttribute('href')){e.preventDefault();return}
+    manual=true;releaseCheck.hidden=true;
+    lookup.textContent='Dùng mã do Sapo cấp. Nếu gặp lỗi sau khi đặt vận chuyển, báo quản lý. Không tạo thêm vận đơn.';
+    validate()
    }
-   validate()
+  }
+  async function refresh(reset=false,retries=0){
+   const fresh=await call('preview',{ids:plan.ids});
+   if(fresh.binding!==plan.binding||!fresh.recipient||!!plan.stackOnly!==!!fresh.stackOnly||(fresh.cod!==undefined&&fresh.cod!==0))throw Error('changed');
+   // Sapo may still be assigning the code after submission. Retry reads only.
+   if(fresh.spxPending&&!fresh.tracking&&retries>0){
+    lookup.textContent='Đang chờ Sapo cấp mã vận đơn, hệ thống sẽ tự kiểm tra lại…';
+    await new Promise(resolve=>setTimeout(resolve,retries===2?1200:2500));
+    if(live())await refresh(false,retries-1);
+    return
+   }
+   if(!fresh.tracking&&!fresh.spxPending&&!reset){
+    lookup.textContent=submitted||spxPending?errors.spx_pending:'Sapo chưa trả về mã. Nếu đã đặt vận chuyển, kiểm tra lại sau hoặc nhập mã bên dưới.';
+    return
+   }
+   clear();prepared={...fresh,ids:plan.ids};showPackage();
+   if(fresh.tracking)find('.booked')?.scrollIntoView({block:'nearest'})
+  }
+  async function task(note,message,fn){
+   if(pending||!live()||!allowed())return;
+   busy(true);note.textContent=message;
+   try{await fn()}
+   catch(e){
+    if(!live())return;
+    if(['expired','changed'].includes(e.message)){clear();error(e);return}
+    if(e.detail)note.textContent=e.detail;
+    else error(e,note);
+    if(submitted&&live())lookup.textContent=(e.detail?e.detail+' ':'')+errors.spx_pending
+   }finally{busy(false)}
+  }
+  if(lookup)find('#checkTracking').onclick=()=>task(lookup,'Đang lấy mã từ Sapo…',()=>refresh());
+  if(resetCheck){
+   resetCheck.onchange=validate;
+   find('#resetBooking').onclick=e=>{
+    if(!e.isTrusted||!resetCheck.checked||e.currentTarget.disabled)return;
+    task(lookup,'Đang kiểm tra lại đơn…',async()=>{
+     const res=await call('spxTicket',{action:'reset',confirm:'reset',ids:plan.ids,binding:plan.binding});
+     if(res.saved!==true)throw Error('service');
+     await refresh(true)
+    })
+   }
+  }
+  async function request(action){
+   const params={action,confirm:action,ids:plan.ids,binding:plan.binding,
+    channel:'direct',grams:grams?.valueAsNumber??null,quoteId:''};
+   if(action==='book'){params.quoteId=quote.quoteId;params.total=quote.total}
+   const {ticket}=await call('spxTicket',params);
+   if(!live()||typeof ticket!=='string'||!/^[0-9a-f]{64}$/.test(ticket))throw Error('service');
+   if(action==='book'){submitted=true;validate();lookup.scrollIntoView({block:'nearest'})}
+   return spxRequest(action,ticket)
+  }
+  if(canQuote||printUrl){
+   spxRequest('ping').then(()=>{
+    if(!live())return;
+    if(printUrl)find('#printLabel').hidden=false;
+    if(canQuote){find('#integrated').hidden=false;find('#installSPX').hidden=true}
+   }).catch(()=>{})
+  }
+  if(printUrl)find('#printLabel').onclick=e=>{
+   if(e.isTrusted)task(find('#printStatus'),'Đang mở phiếu giao hàng…',async()=>{
+    await request('print');
+    if(live())find('#printStatus').textContent='Kiểm tra phiếu giao hàng và mã trên cửa sổ in.'
+   })
   };
-  find('#send').onclick=send;
+  if(canQuote){
+   const review=find('#quoteReview'),note=find('#quoteStatus');
+   function expireQuote(){
+    if(!live()||!quote||submitted)return;
+    quote=null;review.hidden=true;note.textContent='Báo giá đã hết hạn. Hãy lấy lại cước SPX.';validate()
+   }
+   find('#manualSwitch').onclick=()=>{
+    find('#integrated').hidden=true;
+    quote=null;review.hidden=true;verified.checked=false;note.textContent='';validate()
+   };
+   verified.onchange=()=>{quote=null;review.hidden=true;validate()};
+   find('#quote').onclick=e=>{
+    if(!e.isTrusted||e.currentTarget.disabled||!canRate())return;
+    quote=null;review.hidden=true;validate();
+    const weight=grams.valueAsNumber;
+    task(note,'Đang lấy cước và so sánh mã giảm giá SPX…',async()=>{
+     const result=await request('quote');
+     if(!live())return;
+     if(!validQuote(result)||weight!==grams.valueAsNumber)throw Error('spx_quote');
+     quote={grams:weight,quoteId:result.quoteId,total:result.total,until:Date.now()+180000};
+     clearTimeout(quoteExpiry);quoteExpiry=setTimeout(expireQuote,180000);
+     find('#base').textContent=money(result.base);
+     find('#discount').textContent=money(result.discount);
+     find('#totalRate').textContent=money(result.total);
+     find('#voucher').textContent=result.voucher?'Mã giảm giá · '+result.voucher:'Không áp dụng mã giảm giá';
+     const info=find('#serviceInfo');
+     info.replaceChildren();
+     for(const [label,value] of [['Nơi lấy hàng',result.pickup],['Kích thước kiện',result.dimensions],
+      ['Giá trị khai báo',amountOK(result.insured)?money(result.insured):''],
+      ['Email trên Sapo',typeof result.email==='boolean'?(result.email?'Bật':'Tắt'):'']]){
+      if(typeof value!=='string'||!value.trim())continue;
+      const line=document.createElement('p');
+      line.textContent=label+' · '+value.trim().slice(0,350);info.append(line)
+     }
+     find('#book').textContent='Xác nhận tạo vận đơn · '+money(result.total);
+     note.textContent='';review.hidden=false;validate();review.scrollIntoView({block:'nearest'})
+    })
+   };
+   find('#book').onclick=e=>{
+    if(!e.isTrusted||e.currentTarget.disabled||!canRate()||!hasQuote())return;
+    if(Date.now()>=quote.until){expireQuote();return}
+    task(lookup,'Đang tạo vận đơn SPX. Vui lòng giữ nguyên cửa sổ…',async()=>{
+     try{await request('book')}
+     catch(e){
+      if(!live()||!e.cancelled)throw e;
+      // Only permit a new quote after the operator cancelled before submission
+      // and a fresh server read shows neither a booking nor an attempt lock.
+      const weight=grams.value;
+      await refresh(true);
+      if(find('#quoteStatus')){
+       find('#grams').value=weight;
+       find('#quoteStatus').textContent=e.detail||'Đã dừng trước khi tạo vận đơn. Kiểm tra lại và lấy báo giá mới.';
+       find('#quoteStatus').scrollIntoView({block:'nearest'})
+      }
+      return
+     }
+     if(live())await refresh(false,2)
+    })
+   }
+  }
   parcelCamera(validate);
   dlg.showModal();dlg.scrollTop=0;
   function hideStale(){
    if(pending){expire=setTimeout(hideStale,3000);return}
    clear();show(reason(Error('expired')),'warn');status.scrollIntoView({block:'center'})
   }
-  expire=setTimeout(hideStale,Math.min(900,prepared.remaining||900)*1000)
+  expire=setTimeout(hideStale,Math.min(900,plan.remaining||900)*1000)
  }
  function printSlip(destination,packing){
   // Print the selected parcel only, never nearby customers or the rest of the shop.
@@ -536,13 +787,13 @@ export async function mount(host,ticket){
   const style=d.createElement('style');
   style.textContent='body{font:14px/1.45 Arial,sans-serif;overflow-wrap:anywhere}li{break-inside:avoid;margin:10px 0}ul{list-style:"□  ";padding-left:18px}h1{font-size:19px}';
   d.head.append(style);d.title='SCM • Phiếu soạn hàng';
-  d.body.innerHTML='<h1>SCM Hobby Store · Phiếu soạn hàng</h1>'+destination+'<hr>'+packing+'<hr><b>1 kiện · '+qty(prepared.lines)+' món · Thu hộ 0đ</b>';
+  d.body.innerHTML='<h1>SCM Hobby Store · Phiếu soạn hàng nội bộ</h1>'+destination+'<hr>'+packing+'<hr><b>1 kiện · '+qty(prepared.lines)+' món · Thu hộ 0đ</b>';
   const remove=()=>frame.remove();
   cleanupPrint=remove;w.onafterprint=remove;
   try{w.print()}catch{remove();find('dialog .error').textContent='Trình duyệt không hỗ trợ in phiếu.'}
  }
  async function release(){
-  if(!prepared||pending||prepared.tracking||find('#tracking').value.trim()||find('#handed').checked)return;
+  if(!prepared||pending||prepared.tracking||prepared.spxPending||find('#tracking')?.value.trim()||find('#handed')?.checked)return;
   const {binding,ids}=prepared;
   busy(true);
   let released=false;
@@ -556,20 +807,20 @@ export async function mount(host,ticket){
   if(released&&!disposed){await queue(1,'Đã bỏ giữ kiện.');status.scrollIntoView({block:'center'})}
  }
  async function send(){
-  if(!prepared||pending||find('#send').disabled||!find('#handed').checked)return;
+  if(!prepared||pending||find('#send').disabled||!find('#handed').checked||(prepared.stackOnly&&!find('#confirmStack')?.checked))return;
   const {binding,ids}=prepared;
   const carrier=find('#carrier').value.trim(),tracking=find('#tracking').value.trim();
   const note=find('dialog .error');
   busy(true);note.textContent='Đang ghi nhận vận đơn…';
   let notice='';
   try{
-   const result=await call('send',{confirm:'send',binding,ids,carrier,tracking});
+   const result=await call('send',{confirm:'send',binding,ids,carrier,tracking,...(prepared.stackOnly?{confirmStack:true}:{})});
    if(result.saved!==true)throw Error('service');
-   notice='Đã ghi nhận vận đơn '+(result.tracking||tracking)+' cho '+prepared.orders.length+' đơn tại SCM.';
+   notice={tracking:result.tracking||tracking,carrier,count:prepared.orders.length};
    clear()
   }catch(e){
    if(!disposed){
-    if(['ship_tracking','wrong_tracking','invalid'].includes(e.message)){
+    if(['ship_tracking','wrong_tracking','invalid','confirm_stack'].includes(e.message)){
      error(e,note);find('#handed').checked=false;find('#send').disabled=true
     }else{
      clear();error(e);
@@ -580,7 +831,9 @@ export async function mount(host,ticket){
    }
   }finally{busy(false)}
   if(notice&&!disposed){
-   await queue(1,notice);
+   const title='Đã ghi nhận vận đơn ',suffix=' cho '+notice.count+' đơn tại SCM.';
+   await queue(1,title+notice.tracking+suffix);
+   if(!disposed&&status.className==='good')status.innerHTML=title+trackingHTML(notice)+suffix;
    status.scrollIntoView({block:'center'})
   }
  }

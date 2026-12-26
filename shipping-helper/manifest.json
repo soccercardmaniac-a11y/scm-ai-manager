@@ -1,12 +1,15 @@
 {
   "manifest_version": 3,
-  "name": "SCM · Hỗ trợ chuẩn bị giao hàng",
-  "version": "1.1.0",
-  "description": "Chuẩn bị bản nháp SPX từ liên kết đóng gói của SCM. Nhân viên kiểm tra và tự xác nhận gửi.",
-  "content_scripts": [{
-    "matches": ["https://scmgroup.mysapo.net/admin/orders/*"],
-    "js": ["discount.js", "assistant.js"],
-    "run_at": "document_idle",
-    "all_frames": false
-  }]
+  "name": "SCM · Giao hàng SPX",
+  "version": "2.0.0",
+  "minimum_chrome_version": "102",
+  "description": "So sánh cước SPX, xác nhận tạo một vận đơn cho kiện SCM và mở phiếu giao hàng qua tài khoản Sapo của shop.",
+  "permissions": ["storage"],
+  "host_permissions": ["https://scm-ai-manager.onrender.com/*"],
+  "background": {"service_worker": "worker.js"},
+  "content_scripts": [
+    {"matches":["https://scmhobbystore.com/dau-gia*"],"js":["bridge.js"],"run_at":"document_idle"},
+    {"matches":["https://scmgroup.mysapo.net/admin/orders/*","https://scmgroup.mysapo.net/admin/shipments/*"],
+     "js":["discount.js","assistant.js","sapo.js"],"run_at":"document_idle"}
+  ]
 }

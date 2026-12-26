@@ -17,6 +17,18 @@ function button(label,fn,cls='sw-link'){
 function link(label,path){
  const a=text('a',label,'sw-link');a.href=path;return a
 }
+function trackingLine(tracking,company,prefix=''){
+ const code=String(tracking||'').trim(),carrier=String(company||'').trim();
+ const line=text('p',prefix+'Mã vận đơn ');
+ const spx=/\b(?:SPX|Shopee\s*(?:Express|Xpress))\b/i.test(carrier)||
+  ((!carrier||/^Sapo(?:\s*Express)?$/i.test(carrier))&&/^SPX/i.test(code));
+ if(spx&&/^[A-Za-z0-9][A-Za-z0-9./_-]{2,63}$/.test(code)){
+  const a=link(code,'https://spx.vn/track?'+encodeURIComponent(code));
+  a.target='_blank';a.rel='noopener noreferrer';a.referrerPolicy='no-referrer';
+  a.setAttribute('aria-label','Theo dõi vận đơn '+code+' trên SPX');line.append(a)
+ }else line.append(code);
+ return line
+}
 const vnd=n=>n.toLocaleString('vi-VN')+'₫';
 const zone='Asia/Ho_Chi_Minh';
 const closeFormat=new Intl.DateTimeFormat('en-GB',{timeZone:zone,day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
@@ -174,7 +186,8 @@ function card(i,check){
  }else if(i.status==='paid'||state==='paid'||i.paid){
   status.append(text('strong','Đã thanh toán','sw-paid'));
   if(i.stackShipment?.state==='sent'){
-   info.append(text('p','Đã gửi hàng · '+i.stackShipment.carrier+' · Mã vận đơn '+i.stackShipment.tracking))
+   const {tracking,carrier}=i.stackShipment;
+   info.append(tracking?trackingLine(tracking,carrier,'Đã gửi hàng · '+(carrier?carrier+' · ':'')):text('p','Đã gửi hàng.'))
   }else if(i.stackShipment){
    const phase={paid:'Đã trả phí giao hàng · SCM sẽ gửi khi đủ hàng',accepted:'SCM đang đóng gói',pending:'Đang xác nhận phí giao hàng',review:'Đang đối soát phí giao hàng'};
    info.append(text('p',phase[i.stackShipment.state]||'Đã yêu cầu gửi hàng'));
@@ -187,7 +200,7 @@ function card(i,check){
   else if(i.fulfillment==='ship'){
    const progress={ready:'SCM đã gom đủ hàng, đang chuẩn bị gửi.',sent:'SCM đã gửi hàng.'};
    info.append(text('p',progress[i.deliveryStatus]||'SCM đang chuẩn bị đơn và sẽ gửi khi đủ hàng.'));
-   if(i.deliveryStatus==='sent'&&i.deliveryTracking)info.append(text('p','Mã vận đơn '+i.deliveryTracking))
+   if(i.deliveryStatus==='sent'&&i.deliveryTracking)info.append(trackingLine(i.deliveryTracking,i.deliveryCarrier))
   }
  }else if(i.status==='expired'||i.deadline<=clock()){
   status.append(text('strong','Đã hết hạn thanh toán','sw-end'))

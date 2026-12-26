@@ -21,7 +21,7 @@ async function setup(t,who='owner',width=360){
   const ctx=c.getContext('2d');ctx.fillStyle='#19869b';ctx.fillRect(0,0,c.width,c.height);
   return c.toDataURL('image/jpeg').split(',')[1]
  });
- const status={staff:[],applicants:['44'],queue:[item],count:0,published:[],obsolete:[]};
+ const status={queue:[item],count:0,published:[],obsolete:[]};
  await p.addInitScript(()=>Object.defineProperty(window,'BarcodeDetector',{value:undefined,configurable:true}));
  await p.route('**/*',r=>{
   const q=r.request(),url=new URL(q.url()),json=data=>r.fulfill({headers,json:data});
@@ -45,11 +45,9 @@ async function setup(t,who='owner',width=360){
    if(body.proof?.challenge!==challenge||body.proof?.responses?.length!==2)errors.push('Missing proof');
    calls.push(op);
    if(op==='photo_access')return json({owner:who==='owner',allowed:['owner','staff'].includes(who),cid:'77'});
-   if(op==='photo_request')return json({ok:true,cid:'77'});
    if(op==='photo_status')return json(status);
    if(op==='photo_card'&&body.code===card.code)return json({card,revision});
    if(op==='photo_review'&&body.code===card.code)return json({card,revision,pending:true,stale:false,published:false,front:png,back:png});
-   if(op==='photo_grant'&&body.cid==='44'){status.staff=['44'];status.applicants=[];return json({ok:true})}
    if(op==='photo_approve'&&body.revision===revision&&body.code===card.code){status.queue=[];return json({ok:true})}
    errors.push(op);return r.abort()
   }
@@ -63,7 +61,7 @@ async function setup(t,who='owner',width=360){
  await p.goto('https://shop.test/grading?'+(who==='public'?'cert=SCGR1131':'manage=1&photos=1'));
  return {p,calls,gallery}
 }
-test('Owner reviews a complete pair, then verifies staff access on mobile',async t=>{
+test('Owner reviews a complete pair, then opens the shared access panel on mobile',async t=>{
  const {p,calls}=await setup(t,'owner',320);
  await p.locator('#code').waitFor();
  const fits=async()=>assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
@@ -73,22 +71,29 @@ test('Owner reviews a complete pair, then verifies staff access on mobile',async
  const approve=p.getByText('Duyệt và đăng',{exact:true});assert.ok(await approve.isDisabled());
  await p.locator('input[type=checkbox]').check();await approve.click();
  await p.getByText('Đã đăng ảnh SCGR1131').waitFor();assert.ok(calls.includes('photo_approve'));
- await p.locator('[data-id=staff]').click();await p.getByText('Cấp quyền',{exact:true}).click();
- await p.getByText('Thu hồi',{exact:true}).waitFor();assert.ok(calls.includes('photo_grant'));await fits();
+ const before=calls.slice();
+ await p.locator('[data-id=staff]').click();
+ const link=p.getByRole('link',{name:'Đối tác và nhân viên'});
+ assert.equal(await link.getAttribute('href'),'/dau-gia?doi-tac=1#phan-quyen');
+ await p.getByText(/Tra cứu email tài khoản SCM/).waitFor();
+ assert.equal(await p.locator('input[readonly]').count(),0);
+ assert.deepEqual(calls,before);await fits();
  await p.locator('[data-id=camera]').click();await p.locator('#code').waitFor();
  assert.equal(await p.locator('#code').count(),1);
 });
-test('No login or non-staff user, only explicit request can create an application',async t=>{
+test('Guests sign in and non-staff members get contact guidance without an application flow',async t=>{
  let {p,calls}=await setup(t,'guest');
  await p.getByText('Đăng nhập',{exact:true}).waitFor();assert.deepEqual(calls,[]);
- ({p,calls}=await setup(t,'applicant'));
- const b=p.getByText('Yêu cầu quyền chụp ảnh');await b.waitFor();assert.deepEqual(calls,['photo_access']);
- await b.click();await p.getByText('Đã gửi yêu cầu',{exact:true}).waitFor();
- assert.deepEqual(calls,['photo_access','photo_request']);assert.equal(await p.locator('#code').count(),0)
+ ({p,calls}=await setup(t,'member'));
+ await p.getByText(/liên hệ chủ cửa hàng.*email/).waitFor();
+ assert.deepEqual(calls,['photo_access']);
+ assert.equal(await p.locator('button,#code,[href*="phan-quyen"]').count(),0);
+ assert.doesNotMatch(await p.locator('main').innerText(),/#77|gửi yêu cầu/i)
 });
 test('Staff sees camera only, real local QR decoder reads SCGR1131 without native detection',async t=>{
  const {p,calls}=await setup(t,'staff');
  await p.locator('#code').waitFor();assert.equal(await p.locator('[data-id=review]').count(),0);
+ assert.equal(await p.locator('[data-id=staff],[href*="phan-quyen"]').count(),0);
  const base64=await p.evaluate(()=>{
   // Fixed QR v1 L for synthetic lookup fixture. One bit per cell, MSB first.
   const matrix=[2082175,1065281,1528925,1524061,1526621,1068609,2086271,5120,1963460,8858,1595099,1250193,1632853,5200,2088219,1070146,1529180,1524378,1529553,1072010,2086619];

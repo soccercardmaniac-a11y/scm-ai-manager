@@ -22,15 +22,26 @@ const err={
  ship_retry:'Chưa thể mở thanh toán. Hãy cập nhật Keep Stack và kiểm tra yêu cầu đã tạo. Nếu đã chuyển tiền, đừng chuyển lại.',
  unset_confirm:'Hãy cập nhật danh sách và xác nhận các đơn chưa có tỷ lệ.',stock_code:'Mã thẻ cần 1–48 ký tự, gồm chữ không dấu hoặc số. Có thể dùng thêm khoảng trắng, dấu chấm, gạch ngang và gạch dưới.',
  stock_conflict:'Thẻ đã có trong kho hoặc đang gắn với một phiên khác. Kiểm tra mã, tiêu đề và ảnh trước khi đăng.',
- partner_exists:'Đã có tài khoản quản lý Kho Supplies. Hãy kiểm tra tài khoản đang hoạt động.',
- kind_locked:'Tài khoản này chỉ có thể liên kết lại với nhóm hàng đã cấp trước đây.',
- session:'Phiên đăng nhập đã thay đổi. Hãy đăng nhập lại.',forbidden:'Tài khoản chưa có quyền thực hiện thao tác này.',
+ partner_exists:'Tài khoản đã có kho hoặc kho Supplies đã có người quản lý. Hãy cập nhật danh sách.',
+ kind_locked:'Tài khoản chỉ có thể được cấp lại quyền cho nhóm hàng cũ.',
+ email_invalid:'Hãy nhập đúng địa chỉ email của tài khoản SCM.',
+ email_not_found:'Không tìm thấy tài khoản SCM. Hãy kiểm tra email hoặc đề nghị người nhận đăng ký tài khoản.',
+ email_inactive:'Tài khoản SCM chưa hoạt động. Hãy đề nghị người nhận kích hoạt tài khoản.',
+ email_ambiguous:'Có nhiều tài khoản dùng email này. Hãy kiểm tra lại trên Sapo trước khi cấp quyền.',
+ email_changed:'Thông tin tài khoản đã thay đổi. Hãy tra cứu lại email.',
+ lookup_expired:'Kết quả đã hết hạn. Hãy tra cứu lại email.',
+ lookup_failed:'Chưa tra cứu được tài khoản trên Sapo. Vui lòng thử lại sau.',
+ role_exists:'Tài khoản đã có quyền này. Hãy cập nhật danh sách.',
+ self:'Bạn đang dùng tài khoản chủ cửa hàng và đã có quyền quản lý.',
+ blocked:'Tài khoản đang bị hạn chế. Hãy kiểm tra trước khi cấp quyền.',
+ grading_offline:'Chưa thể quản lý quyền chụp ảnh Grading. Vui lòng thử lại sau.',
+ session:'Phiên đăng nhập đã thay đổi. Hãy đăng nhập lại.',forbidden:'Tài khoản chưa có quyền thực hiện thao tác này. Hãy liên hệ chủ cửa hàng SCM nếu cần hỗ trợ.',
  service:'Chưa kết nối được với SCM. Vui lòng thử lại.',offline:'SCM đang tạm dừng thao tác này. Hãy thử lại sau.',
  invalid:'Kiểm tra lại các trường vừa nhập.',rate:'Bạn thao tác quá nhanh. Hãy chờ một chút rồi thử lại.',
  duplicate:'Dữ liệu đã thay đổi. Kiểm tra danh sách trước khi đăng lại.',review:'Cần SCM kiểm tra trước khi tiếp tục. Hãy liên hệ chủ cửa hàng.',
  orders_unavailable:'Chưa thể cập nhật đơn hàng từ Sapo. Hãy thử lại sau.',changed:'Trạng thái vừa thay đổi. Hãy cập nhật lại.',
- time:'Hãy chọn thời gian hợp lệ theo giờ Việt Nam.',invalid_code:'Mã không hợp lệ hoặc đã hết hạn. Hãy lấy mã mới.',
- expired:'Mã không còn hiệu lực. Hãy lấy mã mới.',photo:'Ảnh chưa hợp lệ. Vui lòng chọn ảnh khác.',
+ time:'Hãy chọn thời gian hợp lệ theo giờ Việt Nam.',
+ expired:'Phiên thanh toán đã hết hạn. Hãy cập nhật Keep Stack.',photo:'Ảnh chưa hợp lệ. Vui lòng chọn ảnh khác.',
  photo_count:'Hãy chọn từ 1 đến 4 ảnh.',duplicate_photo:'Ảnh này đã có trong danh sách.',
  photo_size:'Mỗi ảnh cần nhỏ hơn 20 MB.',photo_dimensions:'Kích thước ảnh không hợp lệ.',
  photo_heic:'Hãy lưu ảnh HEIC sang JPG rồi tải lại.',photo_bytes:'Ảnh quá lớn. Vui lòng chọn ảnh nhỏ hơn.',
@@ -71,19 +82,19 @@ const paths={
   root.innerHTML='<style></style><main tabindex="-1"><p>Đang kiểm tra quyền truy cập…</p></main><dialog aria-labelledby="prompt"></dialog><div role="status" id="notice" hidden></div>';
   $('style').textContent=css;
   const main=$('main'),dialog=$('dialog'),notice=$('#notice');
-  let data,tab='orders',page=1,photos=[],pending,dirty=false,ended=false,busy=false,polling=false,rows=[],noticeTimer,pairTimer,refreshTimer,serial=0;
+  let data,tab='orders',page=1,photos=[],pending,dirty=false,ended=false,busy=false,polling=false,rows=[],noticeTimer,refreshTimer,serial=0;
   let known=null,waiting=0,moreOrders=false;
   function tell(message,cls='bad',duration=10000){
    clearTimeout(noticeTimer);notice.className=cls;notice.textContent=message;notice.hidden=false;
    noticeTimer=setTimeout(()=>notice.hidden=true,duration)
   }
   function paint(html){
-   clearTimeout(pairTimer);main.innerHTML=html;
+   main.innerHTML=html;
    if(host.getBoundingClientRect().top<0)host.scrollIntoView({block:'start'})
   }
   function clear(){
    serial++;tool=null;data=pending=null;known=null;photos=[];rows=[];dirty=false;ended=true;
-   clearInterval(refreshTimer);clearInterval(deadlineTimer);clearTimeout(pairTimer);dialog.close();dialog.replaceChildren();
+   clearInterval(refreshTimer);clearInterval(deadlineTimer);dialog.close();dialog.replaceChildren();
    notice.textContent='';notice.hidden=true;main.replaceChildren()
   }
   function fail(e){
@@ -122,14 +133,9 @@ const paths={
    })
   }
   function member(){
-   paint(`<section class="center stack">${back}${personal}<div class="panel stack"><div class="title"><span class="symbol">${icon('shop')}</span><div><h2>Liên kết kho đối tác</h2><p class="muted">Dành cho đối tác Thẻ lẻ và Supplies của SCM</p></div></div><p>Đăng nhập đúng tài khoản dùng để quản lý kho. Tạo mã rồi gửi riêng cho chủ cửa hàng SCM để được cấp quyền.</p><div id="pair" role="status" class="tight"></div>${btn('pair','Tạo mã ghép nối','primary')}<p class="muted">Mã chỉ dùng một lần và hết hạn sau 10 phút. SCM không yêu cầu mật khẩu hay mã OTP.</p><div class="rule">${btn('refresh','Kiểm tra quyền đã cấp','back','','refresh')}</div></div></section>`)
-  }
-  async function pair(){
-   const value=await api('pair',{},true);
-   clearTimeout(pairTimer);
-   $('#pair').innerHTML=`<strong class="code">${esc(value.code)}</strong><p>Hết hạn lúc ${vn(value.expires)} (giờ Việt Nam).</p>`;
-   $('[data-action=pair]').textContent='Tạo mã mới';
-   pairTimer=setTimeout(()=>{if($('#pair'))$('#pair').textContent='Mã đã hết hạn. Bạn có thể tạo mã mới.'},Math.min(600000,Math.max(0,value.expires*1000-Date.now())))
+   paint(`<section class="center stack">${back}${personal}<div class="panel stack"><div class="title"><span class="symbol">${icon('shop')}</span><h2>Tài khoản chưa có quyền đối tác</h2></div>
+    <p>Để quản lý kho, hãy liên hệ chủ cửa hàng SCM và cung cấp email bạn dùng để đăng nhập SCM.</p>
+    ${btn('refresh','Kiểm tra lại quyền','primary','','refresh')}</div></section>`)
   }
   // Count from the server clock. An incorrect device time must not move the cutoff.
   let clockOffset=0;
@@ -160,7 +166,14 @@ const paths={
   }
   const deadlineTimer=setInterval(tickDeadlines,15000);
   const buckets={all:'Cần xử lý',direct:'Chờ đối tác giao thẳng',verify:'Xác minh giao thẳng',transfer:'Chờ chuyển',receive:'Kiểm nhận',send:'Giao ngay',review:'Kiểm tra',received:'Đã xử lý'};
-  const trackingLine=r=>r.route==='direct'&&r.tracking?`<small class="ship-tracking">${esc(r.carrier)} · ${esc(r.tracking)}</small>`:'';
+  function trackingHTML(tracking,company){
+   const code=String(tracking||'').trim(),carrier=String(company||'').trim();
+   const spx=/\b(?:SPX|Shopee\s*(?:Express|Xpress))\b/i.test(carrier)||
+    ((!carrier||/^Sapo(?:\s*Express)?$/i.test(carrier))&&/^SPX/i.test(code));
+   if(!spx||!/^[A-Za-z0-9][A-Za-z0-9./_-]{2,63}$/.test(code))return esc(code);
+   return `<a href="https://spx.vn/track?${encodeURIComponent(code)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="Theo dõi vận đơn ${esc(code)} trên SPX">${esc(code)}</a>`
+  }
+  const trackingLine=r=>r.route==='direct'&&r.tracking?`<small class="ship-tracking">${esc(r.carrier)} · ${trackingHTML(r.tracking,r.carrier)}</small>`:'';
   const dispatchState=(r,s)=>r.route==='review'?pill('Cần kiểm tra','amber'):r.route==='direct'&&s==='sent'?pill(r.verified?'Đã xác minh giao hàng':'Đã gửi khách',r.verified?'green':'blue')
    :r.received===true||r.arrived||r.intakeAt?pill('SCM đã nhận','green'):state(s);
   async function intake(view='all',n=1){
@@ -228,65 +241,152 @@ const paths={
    data={...data,kind:partner.kind,categories:partner.categories,delegate:partner};
    tab='products';compose()
   }
+  const rights={
+   single:{label:'Đối tác Thẻ lẻ',hint:'Đăng bán và đấu giá thẻ trong kho riêng.'},
+   supplies:{label:'Đối tác Supplies',hint:'Quản lý kho phụ kiện duy nhất của cửa hàng.'},
+   shipping:{label:'Nhân viên giao hàng',hint:'Soạn đơn, xem thông tin người nhận và cập nhật vận đơn.'},
+   grading:{label:'Nhân viên chụp ảnh Grading',hint:'Tra cứu slab và gửi ảnh. Chủ cửa hàng duyệt ảnh và quản lý điểm.'}
+  };
+  const accountCard=person=>`<div class="account-card">${person.name?`<b><bdi>${esc(person.name)}</bdi></b>`:''}
+   ${person.email?`<bdi dir="ltr">${esc(person.email)}</bdi>`:''}<small>Tài khoản SCM #${esc(person.id)}</small></div>`;
+  const staffRole=role=>role==='shipping'||role==='grading';
+  let jumpToAccess=location.hash==='#phan-quyen';
+  function accessPanel(){
+   const staff=(data.staff||[]).filter(p=>staffRole(p.role)),disabled=data.lookupReady===false;
+   return `<div class="stack">
+    <section class="panel stack" id="phan-quyen" aria-labelledby="access-title" tabindex="-1">
+     <div class="title"><span class="symbol">${icon('plus')}</span><h2 id="access-title">Cấp quyền theo email</h2></div>
+     <form id="lookup" class="tight">
+      <label>Email tài khoản SCM<input name="email" type="email" maxlength="254" required autocomplete="off" autocapitalize="none" spellcheck="false" placeholder="ten@example.com" aria-describedby="lookup-status" ${disabled?'disabled':''}></label>
+      <button type="submit" class="primary" ${disabled?'disabled':''}>Tra cứu tài khoản</button>
+      ${disabled?`<p class="muted">${err.lookup_failed}</p>`:''}
+      <p role="status" id="lookup-status" tabindex="-1"></p>
+     </form>
+     <div id="grant"></div>
+    </section>
+    <section class="panel stack" aria-labelledby="staff-heading"><h2 id="staff-heading">Quyền nhân viên</h2>
+    ${!data.gradingReady?`<p class="info">${err.grading_offline}</p>`:''}
+    ${staff.map(person=>`<article class="spread rule">
+     <div class="detail tight"><h3>${rights[person.role].label}</h3>${accountCard(person)}</div>
+     <button type="button" class="danger" data-action="revokeStaff" data-id="${esc(person.id)}" data-role="${person.role}" aria-label="Thu hồi quyền ${rights[person.role].label.toLowerCase()} của tài khoản #${esc(person.id)}" ${person.role==='grading'&&!data.gradingReady?'disabled':''}>Thu hồi quyền</button>
+    </article>`).join('')||`<p>${data.gradingReady?'Chưa cấp quyền cho nhân viên.':'Chưa cấp quyền giao hàng.'}</p>`}</section>
+   </div>`
+  }
   function owner(){
    const list=data.partners||[],names=new Map(list.map(i=>[String(i.id),i.name]));
    const c=data.capacity;
    paint(`<a class="back" href="/dau-gia?quan-tri=1">${icon('back')}Quản lý đấu giá</a>
-    ${header('Quản lý đối tác','Mỗi đối tác dùng một tài khoản SCM và quản lý kho riêng.',btn('intake','Nhập kho & giao hàng','primary','all','box')+btn('stack','Keep Stack SCM','','scm','box')+btn('refresh','Cập nhật','','','refresh'))}
+    ${header('Đối tác và nhân viên','Quản lý kho đối tác và phân quyền cho nhân viên SCM.',btn('intake','Nhập kho & giao hàng','primary','all','box')+btn('stack','Keep Stack SCM','','scm','box')+btn('refresh','Cập nhật','','','refresh'))}
     ${c?`<section class="panel tight overview"><h2>Tổng quan vận hành</h2><div class="row">
     <b>${list.filter(i=>i.active).length} kho đối tác</b><span>${c.live} phiên đang mở</span><span>${c.upcoming} phiên sắp mở</span><span>${c.visible} phiên hiển thị</span></div>
     <p>Trong 24 giờ qua có ${c.bidders} tài khoản gửi ${c.offers} mức giá hợp lệ.${c.totalMiB?' Ổ lưu trữ còn '+c.freeMiB+' / '+c.totalMiB+' MiB. Dữ liệu SQLite chiếm '+c.dbKiB+' KiB.':''}</p></section>`:''}
-    <div class="columns"><div class="stack">
-    <section class="panel stack"><h2>Tài khoản liên kết</h2>${list.length?list.map(i=>`<article class="spread rule"><div class="detail tight"><h3>${esc(i.name)}</h3><div class="row"><small>Tài khoản #${esc(i.id)}</small>${pill(kindLabel[roleOf(i)],roleOf(i)==='single'?'blue':'')}${pill(i.active?'Đang hoạt động':'Đã thu hồi',i.active?'green':'')}</div>
+    <div class="columns access-columns">${accessPanel()}<div class="stack">
+    <section class="panel stack"><h2>Kho đối tác</h2>${list.length?list.map(i=>`<article class="spread rule"><div class="detail tight"><h3>${esc(i.name)}</h3><div class="row"><small>Tài khoản #${esc(i.id)}</small>${pill(kindLabel[roleOf(i)],roleOf(i)==='single'?'blue':'')}${pill(i.active?'Đang hoạt động':'Đã thu hồi',i.active?'green':'')}</div>
+     ${i.email?`<small><bdi dir="ltr">${esc(i.email)}</bdi></small>`:''}
      <small>${rating(i.rating)} · Hoa hồng SCM · ${percent(i.finance?.rate)} · Cần trả ${money(i.finance?.totals.due)}</small>
-     <div class="row">${btn('finance','Doanh thu & hoa hồng','',i.id)}${i.active?btn('delegate','Đăng sản phẩm hộ','',i.id):''}</div></div>${i.active?btn('revoke','Thu hồi quyền','danger',i.id):''}</article>`).join(''):empty('shop','Chưa có đối tác','Sử dụng mã từ tài khoản của đối tác để bắt đầu.')}</section>
+     <div class="row">${btn('finance','Doanh thu & hoa hồng','',i.id)}${i.active?btn('delegate','Đăng sản phẩm hộ','',i.id):''}</div></div>${i.active?btn('revoke','Thu hồi quyền','danger',i.id):''}</article>`).join(''):empty('shop','Chưa có đối tác','Tra cứu email tài khoản SCM để cấp quyền quản lý kho.')}</section>
     <section class="panel stack"><h2>Đơn của đối tác</h2><p>Mở Nhập kho & giao hàng để kiểm nhận và theo dõi các đơn cần xử lý.</p>
     ${(data.assignments||[]).map(a=>`<div class="rule spread"><div class="tight detail"><b>${esc(a.number||a.id)} · ${esc(names.get(String(a.cid))||'Kho đối tác')}</b><small>Tài khoản #${esc(a.cid)} · ${vn(a.at)}${a.route==='direct'?' · Giao thẳng cho khách':a.route==='review'?' · Cần kiểm tra':a.mixed?' · Đơn nhiều kho':' · Chuyển về kho SCM'}</small>${trackingLine(a)}</div>${dispatchState(a,a.state)}</div>`).join('')||'<small>Chưa có đơn được phân công.</small>'}</section></div>
-    <section class="panel stack invite"><div class="title"><span class="symbol">${icon('plus')}</span><h2>Thêm đối tác</h2></div>
-    <p>Gửi riêng đường dẫn này để đối tác đăng nhập và chọn “Tạo mã ghép nối”. Bạn có thể duyệt nhiều kho Thẻ lẻ và một kho Supplies.</p>
-    <label>Trang ghép nối<input id="invite" readonly value="https://scmhobbystore.com/dau-gia?doi-tac=1"></label>
-    ${btn('copy','Sao chép đường dẫn')}
-    <form id="inspect" class="stack rule"><label>Mã ghép nối<input name="code" autocomplete="off" maxlength="16" required placeholder="12 ký tự"></label>${btn('inspect','Kiểm tra mã','primary')}</form>
-    <div id="grant"></div><p class="info">${scope} SCM quản lý thanh toán QR và tài khoản khách hàng.</p></section></div>`);
-   $('#inspect [name=code]').oninput=()=>$('#grant').replaceChildren()
+    </div>`);
+   const lookup=$('#lookup');
+   lookup.onsubmit=e=>{e.preventDefault();run(()=>lookupEmail().catch(accessError))};
+   lookup.elements.email.oninput=()=>{$('#grant').replaceChildren();$('#lookup-status').textContent=''};
+   if(jumpToAccess){
+    jumpToAccess=false;
+    const section=$('#phan-quyen');
+    requestAnimationFrame(()=>{section.focus({preventScroll:true});section.scrollIntoView({block:'start'})})
+   }
   }
-  async function inspect(){
-   const form=$('#inspect');
-   if(!form.reportValidity())return;
-   const code=form.elements.code.value.replace(/\s/g,'').toUpperCase();
-   if(!/^[A-F0-9]{12}$/.test(code))throw Error('invalid_code');
+  function accessMessage(text,cls=''){
+   const status=$('#lookup-status');
+   if(!status)return;
+   status.className=cls;status.textContent=text;
+   if(cls)requestAnimationFrame(()=>status.focus())
+  }
+  function accessError(e){
+   if(ended||e.message==='session'||e.message==='forbidden')throw e;
+   accessMessage(Object.hasOwn(err,e.message)?err[e.message]:err.service,'bad')
+  }
+  async function saveAccess(op,args,success){
    $('#grant').replaceChildren();
-   const result=await api('inspect',{code},true);
-   if(!result.id)throw Error('invalid_code');
-   const identity=`Tài khoản #${esc(result.id)}${result.label?' · '+esc(result.label):''}`;
-   const list=data.partners||[],former=list.find(i=>String(i.id)===String(result.id));
-   const locked=result.kind||former&&roleOf(former);
-   if(locked&&!Object.hasOwn(kindLabel,locked))throw Error('invalid_code');
+   accessMessage(op==='grantEmail'?'Đang xác minh lại tài khoản và cấp quyền…':'Đang thu hồi quyền…');
+   $('#lookup-status').scrollIntoView({block:'nearest'});
+   try{await api(op,args,true)}
+   catch(e){return accessError(e)}
+   // Do not leave the previous permissions on screen if the next read fails.
+   data=null;
+   await reload();accessMessage(success,'good')
+  }
+  async function lookupEmail(){
+   const form=$('#lookup'),result=$('#grant'),status=$('#lookup-status');
+   if(data.lookupReady===false||!form.reportValidity())return;
+   const email=form.elements.email.value.trim().toLowerCase();
+   result.replaceChildren();accessMessage('Đang tra cứu…');
+   let account;
+   try{account=await api('lookupEmail',{email},true)}
+   finally{status.textContent=''}
+   if(!form.isConnected||email!==form.elements.email.value.trim().toLowerCase())return;
+   if(!account.id||!account.token||!Array.isArray(account.roles)||account.email?.toLowerCase()!==email)throw Error('email_changed');
+   const list=data.partners||[],former=list.find(i=>String(i.id)===String(account.id));
+   const locked=account.kind||former&&roleOf(former);
+   if(locked&&!Object.hasOwn(kindLabel,locked))throw Error('email_changed');
    const occupied=list.some(i=>i.active&&roleOf(i)==='supplies');
-   const choice=(kind,description)=>`<label class="choice"><input type="radio" name="kind" value="${kind}" required ${locked===kind?'checked':''} ${(locked&&locked!==kind)||(occupied&&kind==='supplies')?'disabled':''}><span>${kindLabel[kind]}<small>${description}</small></span></label>`;
-   $('#grant').innerHTML=`<form class="stack rule"><div class="tight"><h3>${identity}</h3><p>Hãy đối chiếu với người bạn muốn cấp quyền.</p></div>
-    <fieldset class="tight"><legend>Nhóm hàng được phép đăng</legend>
-     ${choice('single','Thẻ sưu tầm bán lẻ và đấu giá')}
-     ${choice('supplies',occupied?'Đã có đối tác quản lý':'Phụ kiện bảo quản và trưng bày')}
-    </fieldset>
-    ${locked?'<small>Tài khoản đã liên kết chỉ có thể được cấp lại quyền cho nhóm hàng cũ.</small>':''}
-    <label>Tên kho đối tác<input name="name" placeholder="Tên kho để nhận diện đơn hàng" value="${esc(former?.name||'')}" required maxlength="60"></label>
-    <button class="primary" type="submit" ${locked==='supplies'&&occupied?'disabled':''}>Duyệt tài khoản</button></form>`;
-   $('#grant form').onsubmit=e=>{
+   function unavailable(key){
+    if(staffRole(key)){
+     if(account.roles.includes(key))return 'Đã có quyền này';
+     if(key==='grading'&&!data.gradingReady)return 'Tạm thời chưa thể cấp quyền';
+    }else{
+     if(locked&&locked!==key)return 'Tài khoản chỉ được quản lý kho '+kindLabel[locked];
+     if(account.roles.includes('partner')||former?.active)return 'Đã có quyền này';
+     if(key==='supplies'&&occupied)return 'Kho Supplies đã có người quản lý';
+    }
+    return ''
+   }
+   const choices=Object.entries(rights).map(([key,right])=>{
+    const reason=unavailable(key);
+    return `<label class="choice"><input type="radio" name="right" value="${key}" required ${reason?'disabled':''}>
+     <span>${right.label}<small>${reason||right.hint}</small></span></label>`
+   });
+   result.innerHTML=`<form class="stack rule">
+    <div class="account-preview tight" tabindex="-1"><h3>Kiểm tra tài khoản</h3>${accountCard(account)}</div>
+    <fieldset class="tight"><legend>Chọn quyền cần cấp</legend>${choices.join('')}</fieldset>
+    <label hidden>Tên kho đối tác<input name="name" placeholder="Tên kho để nhận diện đơn hàng" value="${esc(account.partnerName||former?.name||'')}" required maxlength="60" disabled></label>
+    <button type="submit" class="primary" disabled>Xem lại trước khi cấp quyền</button></form>`;
+   const grant=result.querySelector('form'),name=grant.elements.name,submit=grant.querySelector('button');
+   requestAnimationFrame(()=>grant.querySelector('.account-preview').focus());
+   grant.onchange=()=>{
+    const key=grant.elements.right.value;
+    name.disabled=name.parentElement.hidden=!Object.hasOwn(kindLabel,key);
+    submit.disabled=!Object.hasOwn(rights,key)||!!unavailable(key);
+   };
+   grant.onsubmit=e=>{
     e.preventDefault();
-    const name=e.target.elements.name.value.trim(),kind=e.target.elements.kind.value;
     run(async()=>{
-     if(!name||!Object.hasOwn(kindLabel,kind)||(locked&&locked!==kind))throw Error('invalid');
-     if(!await ask('Cấp quyền đối tác?',`<b>${identity}</b><p>${esc(name)} · ${kindLabel[kind]}</p><p>${scope}</p>`,'Xác nhận cấp quyền'))return;
-     await api('grant',{code,id:result.id,name,kind,wide:false,confirm:'grant'},true);
-     await reload();tell('Đã cấp quyền đối tác.','good')
+     const key=grant.elements.right.value,partner=Object.hasOwn(kindLabel,key);
+     if(!Object.hasOwn(rights,key)||unavailable(key)||partner&&!name.value.trim())throw Error('invalid');
+     const role=partner?'partner':key;
+     const args={id:account.id,email:account.email,token:account.token,role,confirm:'grant'};
+     if(partner)Object.assign(args,{kind:key,name:name.value.trim()});
+     const details=partner?`<b>Kho · ${esc(args.name)}</b><p>${scope}</p>`:`<p>${rights[key].hint}</p>`;
+     const label=rights[key].label;
+     if(!await ask('Cấp quyền “'+label+'”?',accountCard(account)+details,'Xác nhận cấp quyền'))return;
+     if(!grant.isConnected||form.elements.email.value.trim().toLowerCase()!==email)throw Error('email_changed');
+     await saveAccess('grantEmail',args,'Đã cấp quyền “'+label+'”.')
     })
    }
   }
+  async function revokeStaff(id,role){
+   if(!staffRole(role))throw Error('invalid');
+   const person=data.staff.find(p=>String(p.id)===id&&p.role===role);
+   if(!person)throw Error('changed');
+   const label=rights[role].label;
+   if(!await ask('Thu hồi quyền “'+label+'”?',accountCard(person)+'<p>Các quyền khác của tài khoản này vẫn được giữ nguyên.</p>','Xác nhận thu hồi',true))return;
+   await saveAccess('revokeStaff',{id,role,confirm:'revoke'},'Đã thu hồi quyền “'+label+'”.')
+  }
   async function revoke(id){
    const person=data.partners.find(p=>String(p.id)===id&&p.active);
-   if(!person||!await ask('Thu hồi quyền đối tác?',`<b>${esc(person.name)} · #${esc(id)}</b><p>Tài khoản sẽ mất quyền vào kho và xử lý đơn hàng. Hãy bàn giao các đơn đang xử lý cho SCM.</p>`,'Xác nhận thu hồi',true))return;
-   await api('revoke',{id,confirm:'revoke'},true);await reload();tell('Đã thu hồi quyền truy cập.','good')
+   if(!person||!await ask('Thu hồi quyền đối tác?',accountCard(person)+'<p>Tài khoản sẽ mất quyền vào kho và xử lý đơn hàng. Hãy bàn giao các đơn đang xử lý cho SCM.</p>','Xác nhận thu hồi',true))return;
+   await saveAccess('revoke',{id,confirm:'revoke'},'Đã thu hồi quyền đối tác.')
   }
   // The partner contract contains a route only. Never infer a destination from item names.
   const isDirect=o=>o.route==='direct';
@@ -718,7 +818,7 @@ const paths={
    const {id,state:s,fee,count,carrier,tracking}=ship;
    if(ship.bundled===true&&s==='sent'&&tracking){
     return `<section class="rule tight"><b>Gửi cùng đơn giao ngay · Không thu thêm phí</b>
-     <p>Đơn vị vận chuyển · ${esc(carrier)}</p><p>Mã vận đơn · <b class="ship-tracking">${esc(tracking)}</b></p></section>`
+     <p>Đơn vị vận chuyển · ${esc(carrier)}</p><p>Mã vận đơn · <b class="ship-tracking">${trackingHTML(tracking,carrier)}</b></p></section>`
    }
    if(!shipToken(id)||fee!==shipFee||!Number.isInteger(count)||count<1||count>40)return '<p>Vui lòng cập nhật danh sách.</p>';
    let action='',note='';
@@ -739,7 +839,7 @@ const paths={
    }else if(!mine&&s==='accepted')action=btn('shipAddress','Xem địa chỉ và gửi hàng','primary',id);
    else if(s==='review')note='Vui lòng liên hệ SCM để đối soát. Không thanh toán lại.';
    return `<section class="rule tight"><b>${count} mục · Phí gửi ${feeText}/kiện</b>${note?`<p>${esc(note)}</p>`:''}
-    ${s==='sent'&&tracking?`<p>Đơn vị vận chuyển · ${esc(carrier)}</p><p>Mã vận đơn · <b class="ship-tracking">${esc(tracking)}</b></p>`:''}
+    ${s==='sent'&&tracking?`<p>Đơn vị vận chuyển · ${esc(carrier)}</p><p>Mã vận đơn · <b class="ship-tracking">${trackingHTML(tracking,carrier)}</b></p>`:''}
     ${action?`<div class="row">${action}</div>`:''}</section>`
   }
   function getShip(id){
@@ -929,13 +1029,8 @@ const paths={
      case 'reconcile':
       await api('reconcile',{...(tool.id?{id:tool.id}:{}),orderId:id},true);
       await refreshTool();tell('Đã đối chiếu lại đơn với Sapo.','good');return;
-     case 'pair':return pair();
-     case 'inspect':return inspect();
+     case 'revokeStaff':return revokeStaff(id,b.dataset.role);
      case 'revoke':return revoke(id);
-     case 'copy':
-      try{await navigator.clipboard.writeText($('#invite').value);tell('Đã sao chép đường dẫn.','good')}
-      catch{setTimeout(()=>{$('#invite')?.select()},0);tell('Bạn có thể sao chép đường dẫn đã chọn.','good')}
-      break;
      case 'refresh':return reload();
      case 'tab':tab=id;page=1;return reload();
      case 'page':return orders(Number(id));
@@ -953,7 +1048,6 @@ const paths={
     }
    })
   });
-  main.addEventListener('submit',e=>{if(e.target.id==='inspect'){e.preventDefault();run(inspect)}});
   window.addEventListener('beforeunload',e=>{if(dirty){e.preventDefault();e.returnValue=''}});
   window.addEventListener('pagehide',clear);
   window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});

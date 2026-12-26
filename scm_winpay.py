@@ -111,8 +111,9 @@ def _stack_line(tx,lot):
     return row,ship
 
 
-def admin(tx,lot):
-    row=tx.one('SELECT state,fulfillment,oid,collected_at FROM scma_winpay WHERE lot=?',lot) or {}
+def admin(tx,lot,*,winner_cid=None):
+    row=tx.one('SELECT state,fulfillment,oid,collected_at,cid FROM scma_winpay WHERE lot=?',lot) or {}
+    if row and winner_cid is not None and row['cid']!=winner_cid:return {}
     state=row.get('state')
     oid=provider_id(row.get('oid'))
     result=dict(checkoutStatus=None if state=='hidden' else state, fulfillment=row.get('fulfillment'),
@@ -127,35 +128,49 @@ def admin(tx,lot):
         if group:
             result.update(checkoutGroup=group[0]['master'],checkoutGroupSize=len(group),
                           checkoutGroupDeadline=group[0]['deadline'])
+    if result['checkoutStatus']=='paid' and result['orderId'] and result['fulfillment']=='ship':
+        from scm_intake import delivery_status
+        # A buyer sees only the progress of the whole order.
+        cid=row['cid']
+        result['deliveryStatus']=delivery_status(tx,oid) or 'preparing'
+        if result['deliveryStatus']=='sent':
+            # An older manual dispatch may have no pack. Bind carrier details only
+            # to the matching buyer and handoff, including sibling wins.
+            tracking=tx.one("""SELECT d.tracking,d.carrier,d.direct FROM (
+                        SELECT b.oid,b.tracking,k.carrier,0 AS direct FROM scma_outbound b
+                        LEFT JOIN scma_pack k ON k.tracking=b.tracking AND k.customer=?
+                          AND k.sent=b.at AND k.actor=b.actor
+                        WHERE b.oid=? AND NOT EXISTS(SELECT 1 FROM scma_direct x WHERE x.oid=b.oid)
+                        UNION ALL
+                        SELECT a.oid,a.tracking,a.carrier,1 AS direct FROM scma_direct a
+                        JOIN scma_partner_dispatch p ON p.oid=a.oid AND p.cid=a.cid
+                         AND p.fingerprint=a.fingerprint AND p.state='sent' AND p.mixed=0 AND p.delivery='ship'
+                        JOIN scma_revenue r ON r.oid=a.oid AND r.cid=a.cid AND r.payment='paid'
+                        WHERE a.oid=? AND a.shipped IS NOT NULL AND a.tracking IS NOT NULL
+                         AND NOT EXISTS(SELECT 1 FROM scma_outbound b WHERE b.oid=a.oid)
+                         AND EXISTS(SELECT 1 FROM scma_partner_lot l WHERE l.lot=? AND l.cid=a.cid)
+                    ) d JOIN scma_winpay w ON d.oid=w.oid
+                       JOIN scma_sale s ON w.lot=s.lot WHERE w.cid=? AND s.leader=w.cid
+                       AND w.state='paid' AND s.status='paid' AND w.fulfillment='ship'""",cid,oid,oid,lot,cid)
+            if tracking:
+                result['deliveryTracking']=tracking['tracking']
+                if tracking['carrier']:
+                    carrier=tracking['carrier']
+                    if winner_cid is not None and tracking['direct']:
+                        # The partner can enter free text. Never expose their identity or notes.
+                        from scm_shipping_orders import tracking_url
+                        carrier='SPX Express' if tracking_url(tracking['tracking'],carrier) else 'Khác'
+                    result['deliveryCarrier']=carrier
     return result
 
 
 def winner(tx,lot,cid):
     # Only the matching authenticated winner can recognise a leftover native
     # cart copy. The durable, non-removable purchase is the sale, not that copy.
-    result=admin(tx,lot)
+    if not cid:return {}
+    result=admin(tx,lot,winner_cid=cid)
+    if not result:return {}
     if 'stackShipment' in result:result['stackShipment'].pop('seller')
-    if result['checkoutStatus']=='paid' and result['orderId'] and result['fulfillment']=='ship':
-        from scm_intake import delivery_status
-        # A buyer sees only the progress of the whole order.
-        oid=result['orderId']
-        result['deliveryStatus']=delivery_status(tx,oid) or 'preparing'
-        if result['deliveryStatus']=='sent':
-            # Resolve sibling wins to the same Sapo parcel. Never expose a warehouse
-            # identity, address, internal verification status or route to the buyer.
-            tracking=tx.one("""SELECT d.tracking FROM (
-                        SELECT oid,tracking FROM scma_outbound WHERE oid=?
-                        UNION ALL
-                        SELECT a.oid,a.tracking FROM scma_direct a
-                        JOIN scma_partner_dispatch p ON p.oid=a.oid AND p.cid=a.cid
-                         AND p.fingerprint=a.fingerprint AND p.state='sent' AND p.mixed=0 AND p.delivery='ship'
-                        JOIN scma_revenue r ON r.oid=a.oid AND r.cid=a.cid AND r.payment='paid'
-                        WHERE a.oid=? AND a.shipped IS NOT NULL AND a.tracking IS NOT NULL
-                         AND EXISTS(SELECT 1 FROM scma_partner_lot l WHERE l.lot=? AND l.cid=a.cid)
-                    ) d JOIN scma_winpay w ON d.oid=w.oid
-                       JOIN scma_sale s ON w.lot=s.lot WHERE w.cid=? AND s.leader=w.cid
-                       AND w.state='paid' AND s.status='paid' AND w.fulfillment='ship'""",oid,oid,lot,cid)
-            if tracking:result['deliveryTracking']=tracking['tracking']
     row=tx.one("""SELECT p.sku,p.variant FROM scma_winpay p JOIN scma_sale s ON p.lot=s.lot
                   LEFT JOIN scma_win_display d ON d.lot=p.lot
                   WHERE p.lot=? AND s.leader=? AND p.cid=s.leader AND p.variant IS NOT NULL

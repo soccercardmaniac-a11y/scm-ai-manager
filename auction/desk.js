@@ -554,8 +554,17 @@ export async function mount(host,ticket){
   if(i.canRelist)notes.push('Đăng lại tạo bản nháp riêng, không tự cấm người chơi.');
   return notes.join(' ')
  }
+ function trackingHTML(tracking,company){
+  const code=String(tracking||'').trim(),carrier=String(company||'').trim();
+  const spx=/\b(?:SPX|Shopee\s*(?:Express|Xpress))\b/i.test(carrier)||
+   ((!carrier||/^Sapo(?:\s*Express)?$/i.test(carrier))&&/^SPX/i.test(code));
+  if(!spx||!/^[A-Za-z0-9][A-Za-z0-9./_-]{2,63}$/.test(code))return esc(code);
+  return `<a href="https://spx.vn/track?${encodeURIComponent(code)}" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" aria-label="Theo dõi vận đơn ${esc(code)} trên SPX">${esc(code)}</a>`
+ }
  function saleSummary(i){
   const state=payState(i);
+  const sent=state==='paid'&&!(i.manualPayment===true&&i.manualMatch!=='matched')&&
+   (i.stackShipment?.state==='sent'?i.stackShipment:i.fulfillment==='ship'&&i.deliveryStatus==='sent'?{tracking:i.deliveryTracking,carrier:i.deliveryCarrier}:null);
   const payment=state==='review'||state==='expired'?outcomeNote(i):
    state==='unpaid'?(
     i.checkoutStatus==='pending'?'Đã có đơn Sapo, đang chờ xác nhận thanh toán. '+receiptHelp(i)+' Nếu khách đã chuyển tiền, không yêu cầu chuyển lại.':
@@ -565,14 +574,15 @@ export async function mount(host,ticket){
     'Chờ cập nhật trạng thái giỏ hàng.'):
 
    i.manualPayment===true&&i.manualMatch!=='matched'?'SCM đã ghi nhận thanh toán. Hãy đối chiếu trên Sapo trước khi giao hàng hoặc đối soát với đối tác.':
-   i.stackShipment?(i.stackShipment.state==='sent'?('Đã gửi qua '+i.stackShipment.carrier+' · Mã vận đơn '+i.stackShipment.tracking):'Khách đã yêu cầu giao tận nơi. Chỉ gửi sau khi hệ thống xác nhận phí 20.000₫ cho cả kiện.'):
+   sent?(sent.carrier?'Đã gửi qua '+sent.carrier:'Đã gửi hàng.'):
+   i.stackShipment?'Khách đã yêu cầu giao tận nơi. Chỉ gửi sau khi hệ thống xác nhận phí 20.000₫ cho cả kiện.':
    i.collectedAt?'Đã giao cho khách lúc '+date(i.collectedAt)+'.':
    kept(i)&&i.partnerName?'Kiểm tra tình trạng nhập kho và bàn giao trong Keep Stack SCM.':
    kept(i)?'Khách đã thanh toán. Giữ hàng tại cửa hàng đến khi khách nhận.':'Khách đã thanh toán. Xử lý giao hàng theo đơn Sapo.';
   return `<section id="sale-outcome" class="panel pad stack"><div class="bar between"><h2>Người thắng</h2>${paymentBadge(state)}</div>
    <div class="bar">${who(i.leader)}</div>
    <div class="stats">${stat('Giá thắng',cash(i.price))}${stat('Hạn thanh toán · giờ VN',date(i.deadline))}${stat('Đơn Sapo',order(i))}${stat('Cách nhận hàng',method(i))}</div>
-   <p class="note">${esc(payment)}${i.manualPayment===true?'<br>'+manualNote(i):''}</p>
+   <p class="note">${esc(payment)}${sent?.tracking?' · Mã vận đơn '+trackingHTML(sent.tracking,sent.carrier):''}${i.manualPayment===true?'<br>'+manualNote(i):''}</p>
    ${paymentButtons(i)}
    ${i.relistedAs?'<div>'+btn('detail','Mở phiên đăng lại · '+i.relistedAs,'link',i.relistedAs)+'</div>':''}
    ${i.stackShipment?shipLink(i,'Quản lý giao hàng Keep Stack'):state==='paid'&&kept(i)&&!i.collectedAt&&i.orderId?i.partnerName?centralStack:'<div>'+btn('collected',opLabel.collected,'',i.id,'check')+'</div>':''}

@@ -11,6 +11,7 @@ from starlette.testclient import TestClient
 from scm_identity import Stop,HOST
 import scm_desk
 import scm_shipping as pack
+import scm_spx
 import test_scm_stack_ship as sample
 from test_scm_partner import sign,KEY,OWNER
 STAFF='983'
@@ -43,6 +44,14 @@ class Parcels(unittest.TestCase):
         return self.act('send',who,confirm='send',ids=ids or ['o601'],carrier='SPX Express',
                         tracking=tracking,binding=prepared['binding'])
 
+    def spx(self,parcel,action='quote',who=STAFF,**changes):
+        params=dict(ids=['o601'],binding=parcel['binding'],action=action,confirm=action)
+        if action!='reset':params.update(grams=1150,channel='direct')
+        return self.act('spxTicket',who,**dict(params,**changes))
+
+    def redeem(self,ticket,action='quote'):
+        return scm_spx.redeem(KEY,self.f.engine,dict(ticket=ticket,action=action))
+
     def test_auth_and_scope(self):
         for who in [USER,'45']:
             with self.assertRaisesRegex(Stop,'forbidden'):self.act(who=who)
@@ -56,6 +65,282 @@ class Parcels(unittest.TestCase):
         self.assertNotRegex(json.dumps(q),'0905111345|address|phone|email')
         self.assertEqual(len(q['rows']),5)
         self.assertEqual([r['id'] for r in q['rows'] if r['state']=='ready'],['o601'])
+
+    def test_db_staff_without_env_rechecks_sapo_login_and_revocation(self):
+        with self.db.tx() as tx:
+            tx.do("INSERT INTO scma_staff_access VALUES(?,'shipping',1,'bidder983@example.net','Test')",STAFF)
+        with patch.dict(os.environ,SCM_SHIPPING_MEMBER='',SCM_SHIPPING_EMAIL=''):
+            self.assertTrue(self.act()['rows'])
+            for change in (dict(state='disabled'),dict(id='999'),dict(email='other@example.net'),dict(enabled=False)):
+                user=dict(id=STAFF,email='bidder983@example.net',state='enabled')
+                user.update(change)
+                with patch.object(self.f.api,'read',return_value={'customer':user}):
+                    with self.assertRaisesRegex(Stop,'forbidden'):self.act()
+        with self.db.tx() as tx:tx.do("UPDATE scma_staff_access SET active=0 WHERE cid=?",STAFF)
+        with self.assertRaisesRegex(Stop,'forbidden'):self.act()
+
+    def test_select_all_one_paid_immediate_three_stack_single_parcel(self):
+        # Four auction lots share one Keep Stack receipt. The other two
+        # retail receipts have never been opened in the buyer's Stack.
+        self.now['line_items'][0]['grams']=125
+        for oid in ('902','903'):
+            o=self.add(oid)
+            o.update(shipping_lines=[dict(title='Keep Stack',price=0)],total_price=120000)
+            o['shipping_address']['name']='Địa chỉ cũ'
+            o['line_items'][0].update(weight=50,weight_unit='g')
+        self.f.source.update(total_weight=800)
+        before=deepcopy(self.f.api.orders)
+        rows=self.act()['rows']
+        self.assertEqual({r['customer'] for r in rows},{USER})
+        self.assertEqual({r['stackId'] for r in rows if r.get('canPack')},{'h501','h902','h903'})
+        parcel=self.act('preview',ids=['o601'])
+        self.assertEqual((parcel['goodsValue'],parcel['shippingPaid'],parcel['cod']),(1060000,20000,0))
+        self.assertEqual(parcel['weightGrams'],1025)
+        self.assertEqual(parcel['anchorId'],'601')
+        self.assertFalse(parcel['stackOnly'])
+        self.assertEqual(parcel['recipient']['name'],'An')
+        self.assertCountEqual(parcel['orders'],['#601','#501','#902','#903'])
+        self.assertEqual(parcel['extraCount'],6)
+        self.assertEqual(len(parcel['lines']),7)
+        def exchange(action,**params):
+            return self.redeem(self.spx(parcel,action,**params)['ticket'],action)
+        quote=exchange('quote')
+        self.assertEqual((quote['order'],quote['grams'],quote['goods']),('601',1150,1060000))
+        self.assertNotIn('0905111345',str(quote))
+        book=exchange('book',quoteId=quote['quoteId'],total=15000)
+        self.assertTrue(self.redeem(book['arm'],'arm')['armed'])
+        self.assertTrue(self.act('preview',ids=['o601'])['spxPending'])
+        self.assertEqual(self.f.api.orders,before)
+        # Only Sapo fulfills the anchor. Simulate that response without a carrier call.
+        self.now.update(fulfillment_status='fulfilled',
+                        fulfillments=[dict(status='success',tracking_number='SPX010001',tracking_company='SPX')])
+        before=deepcopy(self.f.api.orders)
+        self.assertEqual(exchange('print')['tracking'],'SPX010001')
+        self.assertTrue(self.send(parcel)['saved'])
+        rows=self.act()['rows']
+        self.assertEqual({(r['state'],r['tracking'],r['trackingUrl']) for r in rows},
+                         {('sent','SPX010001','https://spx.vn/track?SPX010001')})
+        self.assertEqual(self.f.api.orders,before)
+        with self.db.tx() as tx:
+            self.assertEqual(tx.rows('SELECT * FROM scma_shipment'),[])
+            self.assertEqual(len(tx.rows('SELECT * FROM scma_pack WHERE sent IS NOT NULL')),1)
+
+    def test_spx_tickets_are_private_short_lived_and_action_specific(self):
+        parcel=self.act('preview',ids=['o601'])
+        for changes in (dict(grams=True),dict(grams=50001),dict(grams=0),dict(channel='other'),
+                        dict(ids=['o602']),dict(confirm='book'),dict(binding='a'*32)):
+            with self.assertRaises(Stop):self.spx(parcel,**changes)
+        with self.assertRaisesRegex(Stop,'forbidden'):self.spx(parcel,who=OWNER)
+        with self.assertRaisesRegex(Stop,'wrong_tracking'):self.spx(parcel,'print')
+        with self.assertRaisesRegex(Stop,'invalid'):self.spx(parcel,'book',quoteId='a'*32,total=-1)
+        first=self.spx(parcel)['ticket']
+        ticket=self.spx(parcel)['ticket']
+        with self.assertRaisesRegex(Stop,'expired'):self.redeem(first)
+        with self.assertRaisesRegex(Stop,'expired'):self.redeem(ticket,'arm')
+        with patch.dict(os.environ,SCM_SHIPPING_EMAIL='other@example.net'):
+            with self.assertRaisesRegex(Stop,'forbidden'):self.redeem(ticket)
+        with self.db.tx() as tx:
+            saved=str(tx.rows('SELECT * FROM scma_spx_ticket'))
+            self.assertNotIn(ticket,saved)
+            self.assertNotIn('0905111345',saved)
+        self.assertEqual(self.redeem(ticket)['binding'],parcel['binding'])
+        with self.assertRaisesRegex(Stop,'expired'):self.redeem(ticket)
+        ticket=self.spx(parcel)['ticket']
+        self.f.t+=91
+        with self.assertRaisesRegex(Stop,'expired'):self.redeem(ticket)
+
+    def test_spx_arm_rechecks_address_and_payment_then_prevents_double_booking(self):
+        parcel=self.act('preview',ids=['o601'])
+        quote=self.redeem(self.spx(parcel)['ticket'])
+        booking=self.spx(parcel,'book',quoteId=quote['quoteId'],total=12000)['ticket']
+        token=self.redeem(booking,'book')['arm']
+        with self.assertRaisesRegex(Stop,'expired'):self.redeem(booking,'book')
+        with patch.dict(self.now['shipping_address'],name='Người khác'):
+            with self.assertRaises(Stop):self.redeem(token,'arm')
+        with patch.dict(self.f.source,refunds=[{}]):
+            with self.assertRaises(Stop):self.redeem(token,'arm')
+        with self.db.tx() as tx:self.assertFalse(tx.rows('SELECT * FROM scma_spx_lock'))
+        self.assertTrue(self.redeem(token,'arm')['armed'])
+        with self.assertRaisesRegex(Stop,'expired'):self.redeem(token,'arm')
+        with self.assertRaisesRegex(Stop,'spx_pending'):self.spx(parcel)
+        with self.assertRaisesRegex(Stop,'spx_pending'):
+            self.spx(parcel,'book',quoteId=quote['quoteId'],total=12000)
+
+    def test_spx_reset_requires_owner_wait_current_customer_and_no_fulfillment(self):
+        parcel=self.act('preview',ids=['o601'])
+        with self.db.tx() as tx:
+            tx.do('INSERT INTO scma_spx_lock VALUES(?,?)',parcel['binding'],self.f.t)
+        with self.assertRaisesRegex(Stop,'forbidden'):self.spx(parcel,'reset')
+        with self.assertRaisesRegex(Stop,'spx_pending'):self.spx(parcel,'reset',OWNER)
+        self.f.t+=901
+        for changes in (dict(fulfillments=[{}]),dict(customer={'id':999}),
+                        dict(financial_status='pending'),dict(refunds=[{}]),dict(closed_on='closed')):
+            with patch.dict(self.now,changes):
+                with self.assertRaisesRegex(Stop,'wrong_tracking'):self.spx(parcel,'reset',OWNER)
+        self.assertTrue(self.spx(parcel,'reset',OWNER)['saved'])
+        with self.assertRaisesRegex(Stop,'spx_pending'):self.spx(parcel,'reset',OWNER)
+        with self.db.tx() as tx:
+            self.assertEqual(tx.one('SELECT expires FROM scma_pack WHERE id=?',parcel['binding'])['expires'],self.f.t+900)
+            self.assertFalse(tx.rows('SELECT * FROM scma_outbound'))
+        self.assertTrue(self.spx(parcel)['ticket'])
+
+    def test_spx_no_booking_from_old_stack_address_or_partial_value(self):
+        self.f.source['shipping_address']=deepcopy(self.now['shipping_address'])
+        parcel=self.act('preview',ids=['h501'])
+        with self.assertRaisesRegex(Stop,'ship_address'):self.spx(parcel,ids=['h501'])
+        self.act('release',ids=['h501'],binding=parcel['binding'],confirm='release')
+        self.f.action(USER,'requestPickup',id=self.f.kept[0])
+        partial=self.act('preview',ids=['o601'])
+        self.assertIsNone(partial['goodsValue'])
+        with self.assertRaisesRegex(Stop,'review'):self.spx(partial)
+
+    def test_stack_only_preparation_missing_address_no_dispatch(self):
+        ids=['h501']
+        parcel=self.act('preview',ids=ids)
+        self.assertTrue(parcel['stackOnly'])
+        self.assertEqual([parcel[k] for k in ('recipient','sapoUrl','anchorId','addressIssue')],
+                         [None,'','','ship_address'])
+        self.assertEqual((parcel['goodsValue'],parcel['shippingPaid'],parcel['weightGrams']),(700000,0,None))
+        self.assertEqual(len([line for line in parcel['lines'] if line.get('image')]),4)
+        self.assertFalse(any(r.get('canPack') for r in self.act(who=OWNER)['rows']))
+        with self.assertRaisesRegex(Stop,'ship_busy'):self.f.start([self.f.kept[0]])
+        with self.assertRaisesRegex(Stop,'confirm_stack'):self.send(parcel,ids)
+        with self.assertRaisesRegex(Stop,'ship_address'):
+            self.act('send',ids=ids,confirm='send',confirmStack=True,binding=parcel['binding'],
+                     carrier='SPX',tracking='SPX1001')
+        self.act('release',ids=ids,confirm='release',binding=parcel['binding'])
+        self.assertTrue(all(r['state']=='kept' and not r.get('ship') for r in self.f.mine()))
+
+    def test_stack_only_single_trigger_discovers_and_reopens_then_send(self):
+        self.f.source['shipping_address']=deepcopy(self.now['shipping_address'])
+        remote=self.add('917')
+        remote.update(shipping_lines=[dict(title='Keep Stack',price=0)],total_price=120000)
+        remote['shipping_address']['phone']='+84905111345'
+        ids=['h917']
+        parcel=self.act('preview',ids=ids)
+        self.assertEqual({r['stackId'] for r in self.act()['rows'] if r.get('canPack')},set(ids))
+        self.assertTrue(parcel['stackOnly'])
+        self.assertEqual(parcel['recipient']['phone'],'0905111345')
+        self.assertCountEqual(parcel['orders'],['#501','#917'])
+        self.assertTrue(parcel['anchorId'])
+        self.assertEqual(self.act('preview',ids=ids)['binding'],parcel['binding'])
+        self.assertEqual(self.f.api.calls,4)
+        newer=self.f.add_retail()
+        self.assertFalse(next(r for r in self.act()['rows'] if r['id']=='k'+newer).get('canPack'))
+        with self.assertRaisesRegex(Stop,'ship_busy'):self.act('preview',OWNER,ids=['h501'])
+        with self.assertRaisesRegex(Stop,'confirm_stack'):self.send(parcel,ids)
+        def send():
+            return self.act('send',ids=ids,confirm='send',confirmStack=True,
+                            binding=parcel['binding'],carrier='SPX Express',tracking='SPX1001')
+        remote['refunds']=[{}]
+        with self.assertRaises(Stop):send()
+        remote.pop('refunds')
+        remote['shipping_address']['name']='Khác'
+        with self.assertRaises(Stop):send()
+        remote['shipping_address']['name']='An'
+        self.assertTrue(send()['saved'])
+        self.assertTrue(send()['saved'])
+        self.assertEqual({r['ship']['tracking'] for r in self.f.mine() if r['ship']},{'SPX1001'})
+        self.assertEqual([r['id'] for r in self.f.mine() if not r['ship']],[newer])
+        with self.assertRaises(Stop):self.act('preview',ids=ids)
+        with self.db.tx() as tx:
+            self.assertEqual(tx.rows('SELECT * FROM scma_shipment'),[])
+            self.assertEqual(tx.rows('SELECT * FROM scma_outbound'),[])
+            self.assertNotIn('0905111345',str(tx.rows('SELECT * FROM scma_pack')))
+
+    def test_stack_ticket_and_unreserved_stack_exclude_pickup(self):
+        ticket=self.f.paid(self.f.kept[:1])
+        self.f.action(USER,'requestPickup',id=self.f.kept[1])
+        ids=['s'+ticket,'h501']
+        parcel=self.act('preview',ids=ids)
+        self.assertEqual(parcel['recipient'],sample.RECIPIENT)
+        self.assertEqual((parcel['extraCount'],parcel['shippingPaid'],parcel['goodsValue']),(2,20000,None))
+        self.assertFalse(parcel['anchorId'])
+        self.assertTrue(self.send(parcel,ids)['saved'])
+        self.assertEqual(sum(bool(r.get('ship')) for r in self.f.mine()),3)
+        self.assertEqual(sum(r['state']=='requested' for r in self.f.mine()),1)
+
+    def test_stack_uses_verified_customer_only_and_never_held_for_someone_else(self):
+        self.f.add_retail('333')
+        with self.assertRaisesRegex(Stop,'different_customer'):self.act('preview',ids=['h501','h1402'])
+        with self.assertRaisesRegex(Stop,'different_customer'):self.act('preview',ids=['o601','h1402'])
+        with self.assertRaises(Stop):self.act('preview',ids=['h601'])
+        self.f.start()
+        with self.assertRaises(Stop):self.act('preview',ids=['h501'])
+        self.assertFalse(any(r.get('canPack') for r in self.act()['rows'] if r['customer']==USER))
+
+    def test_stack_only_disagreeing_addresses_partial_and_refunded(self):
+        self.f.add_retail()
+        self.f.source['shipping_address']=deepcopy(self.now['shipping_address'])
+        self.f.retail['shipping_address']=dict(self.now['shipping_address'],address1='Khác rồi')
+        parcel=self.act('preview',ids=['h501'])
+        self.assertEqual((parcel['recipient'],parcel['addressIssue'],parcel['sapoUrl']),(None,'different_address',''))
+        self.act('release',ids=['h501'],confirm='release',binding=parcel['binding'])
+        for field,value in [('financial_status','pending'),('refunds',[{}]),('fulfillment_status','partial')]:
+            with patch.dict(self.f.source,{field:value}):
+                self.assertFalse(any(r.get('canPack') for r in self.act()['rows'] if r['number']=='#501'))
+                with self.assertRaises(Stop):self.act('preview',ids=['h501'])
+
+    def test_mirrored_stack_already_fulfilled_on_sapo_is_tracking_only(self):
+        self.f.source.update(fulfillment_status='fulfilled',fulfillments=[dict(status='success',
+             tracking_number='SPX5000',tracking_company='SPX Express')])
+        held=[r for r in self.act()['rows'] if r['kind']=='stack']
+        self.assertEqual({(r['state'],r['trackingUrl']) for r in held},{('sent','https://spx.vn/track?SPX5000')})
+        self.assertFalse(any(r.get('canPack') for r in held))
+        with self.assertRaises(Stop):self.act('preview',ids=['h501'])
+        parcel=self.act('preview',ids=['o601'])
+        self.assertEqual(parcel['orders'],['#601'])
+        self.assertTrue(self.send(parcel)['saved'])
+        self.assertFalse(any(r.get('ship') for r in self.f.mine()))
+
+    def test_partner_waits_for_verified_intake_and_paid_status(self):
+        self.f.add_partner()
+        with self.assertRaises(Stop):self.act('preview',ids=['h1401'])
+        self.f.receive()
+        parcel=self.act('preview',ids=['h1401'])
+        self.assertEqual(parcel['extraCount'],6)
+        with self.db.tx() as tx:tx.do("UPDATE scma_revenue SET payment='review' WHERE oid='1401'")
+        with self.assertRaises(Stop):self.act('preview',ids=['h1401'])
+        self.assertFalse(any(r.get('canPack') for r in self.act()['rows'] if r['number']=='#1401'))
+
+    def test_locked_attempt_preserves_parcel_until_confirmed_code(self):
+        ids=['o601']
+        parcel=self.act('preview',OWNER,ids=ids)
+        with self.db.tx() as tx:
+            tx.do('INSERT INTO scma_spx_lock(pack,created) VALUES(?,?)',parcel['binding'],self.f.t)
+        pending=self.act('preview',OWNER,ids=ids)
+        self.assertEqual((pending['spxPending'],pending['sapoUrl'],pending.get('canResetSPX')),(True,'',None))
+        with self.assertRaisesRegex(Stop,'spx_pending'):
+            self.act('release',OWNER,ids=ids,confirm='release',binding=parcel['binding'])
+        with self.assertRaisesRegex(Stop,'spx_pending'):self.send(parcel,ids,who=OWNER)
+        self.f.t+=901
+        self.assertTrue(self.act('preview',OWNER,ids=ids)['canResetSPX'])
+        self.now.update(fulfillment_status='fulfilled',fulfillments=[dict(status='success',tracking_number='SPX010001')])
+        booked=self.act('preview',OWNER,ids=ids)
+        self.assertEqual((booked['anchorId'],booked['tracking'],booked['spxPending']),('601','SPX010001',False))
+        self.assertFalse(booked.get('canResetSPX'))
+        self.assertTrue(self.send(parcel,ids,who=OWNER)['saved'])
+        with self.db.tx() as tx:self.assertFalse(tx.rows('SELECT * FROM scma_spx_lock'))
+
+    def test_unknown_booking_result_outlives_lease_without_owner_privilege(self):
+        ids=['o601']
+        parcel=self.act('preview',ids=ids)
+        with self.db.tx() as tx:
+            tx.do('INSERT INTO scma_spx_lock(pack,created) VALUES(?,?)',parcel['binding'],self.f.t)
+            tx.do("INSERT INTO scma_staff_access VALUES('984','shipping',1,'bidder984@example.net','Test')")
+        self.assertFalse(any(r.get('spxRecovery') for r in self.act(who=OWNER)['rows']))
+        self.f.t+=901
+        pending=self.act('preview',ids=ids)
+        self.assertEqual(pending['binding'],parcel['binding'])
+        self.assertTrue(pending['spxPending'])
+        self.assertFalse(pending.get('canResetSPX'))
+        with self.assertRaisesRegex(Stop,'ship_busy'):self.act('preview',OWNER,ids=ids)
+        self.assertFalse(any(r.get('spxRecovery') for r in self.act(who='984')['rows']))
+        row,=[r for r in self.act(who=OWNER)['rows'] if r.get('spxRecovery')]
+        self.assertEqual(row['state'],'waiting')
+        self.assertEqual(row['spxRecovery'],dict(binding=parcel['binding'],ids=ids,anchorId='601'))
+        self.now.update(fulfillment_status='fulfilled',fulfillments=[dict(status='success',tracking_number='SPX010001')])
+        self.assertFalse(any(r.get('spxRecovery') for r in self.act(who=OWNER)['rows']))
 
     def test_auto_bundle_pickup_other_buyer_and_partner_in_transit(self):
         f=self.f
@@ -194,5 +479,9 @@ class Parcels(unittest.TestCase):
             self.assertIn('export async function mount',js.text)
             self.assertNotIn('example.net',js.text)
             helper=zipfile.ZipFile(io.BytesIO(client.get(path+'-helper.zip').content))
-            self.assertEqual(len(helper.namelist()),4)
+            manifest=json.loads(helper.read('manifest.json'))
+            required={'manifest.json','README.md','discount.js','assistant.js','worker.js','sapo.js','bridge.js'}
+            for script in manifest['content_scripts']:required.update(script['js'])
+            if manifest.get('background'):required.add(manifest['background']['service_worker'])
+            self.assertTrue(required.issubset(helper.namelist()))
             self.assertIsNone(helper.testzip())

@@ -6,6 +6,7 @@ import re
 import secrets
 import time
 
+import scm_access
 import scm_desk
 import scm_parcel_photos as parcel_photos
 import scm_direct
@@ -13,7 +14,7 @@ import scm_identity as auth
 import scm_partner_stack as stack
 import scm_shipping_orders as feed
 import scm_stack_ship as postage
-from scm_evidence import canonical_id
+from scm_evidence import canonical_id, vnd
 from scm_identity import Stop, require
 from scm_winpay import provider_id
 
@@ -24,6 +25,8 @@ CREATE TABLE IF NOT EXISTS scma_pack(
  anchor TEXT NOT NULL,signature TEXT NOT NULL,started INTEGER NOT NULL,expires INTEGER NOT NULL,
  carrier TEXT,tracking TEXT UNIQUE,sent INTEGER);
 CREATE INDEX IF NOT EXISTS scma_pack_by_customer ON scma_pack(customer,expires);
+CREATE TABLE IF NOT EXISTS scma_spx_lock(
+ pack TEXT PRIMARY KEY REFERENCES scma_pack(id) ON DELETE CASCADE,created BIGINT NOT NULL);
 CREATE TABLE IF NOT EXISTS scma_pack_item(
  pack TEXT NOT NULL REFERENCES scma_pack(id) ON DELETE CASCADE,
  item TEXT NOT NULL,PRIMARY KEY(pack,item));
@@ -36,20 +39,21 @@ CREATE TABLE IF NOT EXISTS scma_pack_event(
  pack TEXT NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,at INTEGER NOT NULL)
 """
 LEASE=900
-_ID=re.compile('(?:o[1-9][0-9]{0,18}|s[0-9a-f]{32})')
+_ID=re.compile('(?:[oh][1-9][0-9]{0,18}|s[0-9a-f]{32})')
 
 
 def _staff(engine,cid):
     """Bind the exact signed shop account AND its current Sapo login email, never bid contacts."""
-    if not auth.shipping_member(cid):return False
+    expected=scm_access.shipping_email(engine,cid)
+    if not expected:return False
     api=engine.provider
     try:
         with api.client() as c:
             user=api.read(c,'customers/'+cid+'.json')['customer']
         return (canonical_id(user.get('id'))==cid
-                and user.get('state') not in ('disabled','declined','invited')
+                and str(user.get('state') or '').strip().lower() in ('','enabled')
                 and user.get('enabled') is not False
-                and str(user.get('email') or '').strip().casefold()==os.environ['SCM_SHIPPING_EMAIL'].strip().casefold())
+                and str(user.get('email') or '').strip().casefold()==expected.strip().casefold())
     except Exception:
         raise Stop('orders_unavailable',503) from None
 
@@ -67,13 +71,13 @@ def bundled(tx,r):
 
 def _rows(tx,cid=None):
     return tx.rows("""SELECT k.*,l.shipment,s.state AS stage,s.n,s.tracking,s.started,
-                    p.tracking AS bundled
+                    p.tracking AS bundled,COALESCE(s.carrier,p.carrier) AS carrier
          FROM scma_partner_stack k
          LEFT JOIN scma_ship_line l ON l.seller=k.seller AND l.oid=k.oid
                     AND l.origin=k.origin AND l.active=1
-         LEFT JOIN scma_shipment s ON s.id=l.shipment AND s.customer=k.customer
+         LEFT JOIN scma_shipment s ON s.id=l.shipment AND s.customer=k.customer AND s.seller IN ('scm',k.seller)
          LEFT JOIN scma_stack_bundle b ON b.seller=k.seller AND b.oid=k.oid AND b.origin=k.origin
-         LEFT JOIN scma_pack p ON p.id=b.pack AND p.customer=k.customer
+         LEFT JOIN scma_pack p ON p.id=b.pack AND p.customer=k.customer AND p.sent IS NOT NULL
          WHERE k.state<>'sent' """+('AND k.customer=? ' if cid else '')+
          'ORDER BY k.customer,k.created,k.oid,k.seller,k.origin',*([cid] if cid else []))
 
@@ -83,29 +87,54 @@ def _num(o):
     return '#'+(text if re.fullmatch('[a-zA-Z_-]{0,8}[0-9]{1,22}',text) else str(o['id']))
 
 
-def _local(tx,remote,pictures=None):
+def _paid_source(tx,r):
+    # Intake alone cannot clear a disputed partner payment.
+    return r['seller']=='scm' or bool(tx.one("""SELECT 1 FROM scma_revenue
+             WHERE cid=? AND oid=? AND payment='paid' AND binding IS NOT NULL""",r['seller'],r['oid']))
+
+
+def _unavailable(order):
+    return (order.get('fulfillments') or order.get('fulfillment_status','missing') not in feed._OPEN
+            or order.get('financial_status')!='paid' or order.get('refunds')
+            or order.get('cancelled_on') or order.get('closed_on'))
+
+
+def _local(tx,remote,pictures=None,anchors=()):
     # One paid shipping request may cover several Sapo receipts and auction wins.
     result={}
     known=set()
     labels={r['customer_id']:r['_label'] for r in remote if r.get('_label')}
-    numbers={str(o['id']):_num(o) for o in remote}
+    by_order={str(o['id']):o for o in remote}
     for r in _rows(tx):
         oid=provider_id(r['oid'])
         known.add(oid)
         key='s'+r['shipment'] if r['shipment'] else 'k'+r['token']
-        if not r['valid']:state='review'
-        elif r['stage']=='sent' or r['bundled']:state='sent'
+        source=by_order.get(oid)
+        same=source and source['customer_id']==r['customer']
+        tracking=r['tracking'] or r['bundled'] or ''
+        carrier=r['carrier'] or ''
+        if not tracking and same:
+            tracking,carrier=source.get('_tracking',''),source.get('_carrier','')
+        if r['stage']=='sent' or r['bundled']:state='sent'
+        elif not r['valid'] or (source and not same):state='review'
+        elif same and oid not in anchors and source.get('fulfillment_status')=='fulfilled':state='sent'
+        elif same and oid not in anchors and _unavailable(source):state='review'
         elif r['state']=='collected':state='collected'
+        elif not _paid_source(tx,r):state='review'
         elif r['state']=='requested':state='pickup'
         elif r['shipment'] and r['stage'] not in ('paid','accepted'):
             state='unpaid' if r['stage'] in ('ready','preparing','pending') else 'review'
         elif not stack.ready(tx,r):state='waiting'
         elif r['shipment']:state='ready'
         else:state='held'
-        number=numbers.get(oid,r['number'])
+        number=_num(source) if same else r['number']
         row=result.setdefault(key,dict(id=key,customer=r['customer'],label=labels.get(r['customer'],''),
             number=number,orders=[],created=r['started'] or r['created'],kind='stack',state=state,
-            lines=[],tracking=r['tracking'] or r['bundled'] or '',_count=0,_n=r['n']))
+            lines=[],tracking=tracking,carrier=carrier,_count=0,_n=r['n']))
+        if state=='held':row['stackId']='h'+oid
+        if tracking and row['tracking']!=tracking:
+            if row['tracking']:row['state']='review'
+            else:row.update(tracking=tracking,carrier=carrier)
         if r['customer']!=row['customer']:raise Stop('review')
         if state!=row['state']:
             row['state']='waiting' if {state,row['state']}=={'waiting','ready'} else 'review'
@@ -171,14 +200,15 @@ def reconcile(engine):
             now=db.now()
             condition=' WHERE id=? AND sent IS NULL AND expires=? AND expires<=?'
             args=(plan['id'],plan['expires'],now)
-            if booked:
+            if booked or _spx_pending(tx,plan['id']):
+                booked=True
                 changed=tx.do('UPDATE scma_pack SET expires=?'+condition,now+2*86400,*args)
             else:
                 changed=tx.do('DELETE FROM scma_pack'+condition,*args)
             if changed.rowcount:_event(tx,plan['id'],plan['actor'],'pendingBooking' if booked else 'expired',now)
 
 
-def _queue(engine,actor,page):
+def _queue(engine,actor,page,*,owner=False):
     db=engine.db
     require(type(page) is int and 1<=page<=10000,'invalid')
     limited=False
@@ -189,21 +219,56 @@ def _queue(engine,actor,page):
     with feed.pictures(engine.provider,remote) as pictures, db.tx() as tx:
         now=db.now()
         stack._mirror(tx,actor,'scm')
-        result,known=_local(tx,remote,pictures if page==1 else None)
-        if page!=1:result={}
         current={}
-        for p in tx.rows("SELECT actor,selection FROM scma_pack WHERE sent IS NULL AND expires>?",now):
-            for key in json.loads(p['selection']):current[key]=p['actor']
+        anchors=set()
+        bundling=set()
+        for p in tx.rows("""SELECT p.id,p.actor,p.customer,p.selection,p.anchor,l.item,x.created AS attempted
+                FROM scma_pack p JOIN scma_pack_item l ON p.id=l.pack
+                LEFT JOIN scma_spx_lock x ON x.pack=p.id WHERE p.sent IS NULL AND p.expires>?""",now):
+            current[p['item']]=p
+            if p['anchor']:anchors.add(p['anchor'])
+            if p['item'].startswith(('o','h')):bundling.add(p['customer'])
+        result,known=_local(tx,remote,pictures if page==1 else None,anchors)
+        if page!=1:result={}
         for order in remote:
             if str(order['id']) in known:continue
             row=feed.summary(tx,order,now)
             if row:
-                if row['id'] in current and row['state']=='sent' and row['tracking']:
+                if row['id'] in current and row['state'] in ('sent','review') and row['tracking']:
                     row['state']='ready'
+                if row['state']=='held':
+                    row['stackId']='h'+str(order['id'])
                 result[row['id']]=row
                 pictures.add(row)
+        # A different packer's uncertain attempt can be reviewed only by
+        # the owner. The reset endpoint repeats a fresh single-order check.
+        clean={(o['customer_id'],str(o['id'])) for o in remote if not _unavailable(o)}
+        offered=set()
         for row in result.values():
-            if current.get(row['id'],actor)!=actor and row['state']=='ready':row['state']='waiting'
+            reservation=current.get(row['id'])
+            if not reservation and row['state']=='held' and row['customer'] in bundling:
+                # Newly arrived items must not appear in a sealed reservation.
+                row['state']='waiting'
+            if reservation and reservation['actor']!=actor and row['state'] in ('ready','held'):
+                row['state']='waiting'
+                if (owner and reservation['attempted'] is not None and now>=reservation['attempted']+900
+                        and reservation['customer']==row['customer'] and reservation['id'] not in offered
+                        and (row['customer'],reservation['anchor']) in clean):
+                    ids=json.loads(reservation['selection'])
+                    anchor=reservation['anchor']
+                    if 'o'+anchor not in ids or row['id']=='o'+anchor:
+                        row['spxRecovery']=dict(binding=reservation['id'],ids=ids,anchorId=anchor)
+                        offered.add(reservation['id'])
+            if row['state']=='held':
+                # A fresh Sapo-only receipt becomes local custody on preview. Its
+                # stable trigger lets the same operator reopen the exact draft.
+                if reservation:
+                    trigger=next((i for i in json.loads(reservation['selection']) if i.startswith('h')),None)
+                    if trigger:row['stackId']=trigger
+                row['canPack']=True
+            else:row.pop('stackId',None)
+            if row['tracking']:
+                row['trackingUrl']=feed.tracking_url(row['tracking'],row.get('carrier'))
         pictures.prepare(tx)
         parcel_photos.attach_sent(tx,result.values(),now)
         return dict(now=now,page=page,rows=list(result.values()),more=more,limited=limited)
@@ -211,6 +276,10 @@ def _queue(engine,actor,page):
 
 def _event(tx,pack,actor,op,now):
     tx.do('INSERT INTO scma_pack_event VALUES(?,?,?,?)',pack,actor,op,now)
+
+
+def _spx_pending(tx,key):
+    return tx.one('SELECT created FROM scma_spx_lock WHERE pack=?',key)
 
 
 def _find(tx,actor,selection,now):
@@ -227,14 +296,14 @@ def _paid(tx,ids):
         items=postage._rows(tx,q['id'])
         require(items and len(items)==q['n'] and all(
             r['customer']==q['customer'] and q['seller'] in ('scm',r['seller']) and r['valid']
-            and r['state']=='kept' and stack.ready(tx,r) for r in items),'ship_waiting')
+            and r['state']=='kept' and stack.ready(tx,r) and _paid_source(tx,r) for r in items),'ship_waiting')
         rows.append((q,items))
     return rows
 
 
 def _extras(tx,cid):
     return [r for r in _rows(tx,cid) if r['valid'] and not r['shipment'] and not r['bundled']
-            and r['state']=='kept' and stack.ready(tx,r)]
+            and r['state']=='kept' and stack.ready(tx,r) and _paid_source(tx,r)]
 
 
 def _sync_stock(engine,cid):
@@ -256,7 +325,7 @@ def _sync_stock(engine,cid):
                 missing=[canonical_id(o.get('id')) for o in orders if stack.buyer(o)==cid
                    and canonical_id(o.get('id')) and o.get('financial_status')=='paid'
                    and not o.get('cancelled_on') and not o.get('closed_on') and not o.get('refunds')
-                   and o.get('fulfillment_status') in feed._OPEN and _delivery(o)=='stack'
+                   and o.get('fulfillment_status') in feed._OPEN and not o.get('fulfillments') and _delivery(o)=='stack'
                    and stack._missing(tx,o)]
             for oid in missing:stack._discover(engine,cid,oid)
             if len(orders)<100:break
@@ -299,12 +368,27 @@ def _booking(orders,plan,tracking):
     return carrier_code
 
 
-def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None):
+def _weight(order):
+    """Only return grams stated by Sapo, never an estimate of packed weight."""
+    total=vnd(order.get('total_weight'))
+    if total>0:return total
+    total=0
+    for line in order['line_items']:
+        grams=vnd(line.get('grams'))
+        if grams<=0 and line.get('weight_unit')=='g':grams=vnd(line.get('weight'))
+        if grams<=0:return None
+        total+=grams*line['quantity']
+    return total or None
+
+
+def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,excluded=()):
     qset=_paid(tx,ids)
     immediate=[key[1:] for key in ids if key.startswith('o')]
+    requested={key[1:] for key in ids if key.startswith('h')}
     rows=[feed.verify(tx,orders[oid],now) for oid in immediate]
     buyers={r['customer'] for r in rows}|{q['customer'] for q,_ in qset}
-    require(len(buyers)==1,'different_customer')
+    buyers.update(stack.buyer(orders[oid]) for oid in requested)
+    require(None not in buyers and len(buyers)==1,'different_customer')
     cid=next(iter(buyers))
     recipients=[r['recipient'] for r in rows]
     lines=[line for r in rows for line in r['lines']]
@@ -319,28 +403,46 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None):
         picked.extend(held)
     def comparable(r):
         return tuple(' '.join(r[k].casefold().split()) for k in ('name','phone','address'))
-    require(len(set(map(comparable,recipients)))==1,'different_address')
-    extra=_extras(tx,cid) if immediate else []
+    require(len(set(map(comparable,recipients)))<=1,'different_address')
+    extra=_extras(tx,cid) if immediate or requested else []
     if previous:
         # Preserve the exact picked items when a new purchase comes in during packing.
         extra=[r for r in extra if 'k'+r['token'] in previous]
+    elif excluded:
+        extra=[r for r in extra if provider_id(r['oid']) not in excluded]
+    require(requested.issubset({provider_id(r['oid']) for r in extra}),'changed')
     all_stack=picked+extra
     require(all(provider_id(r['oid']) in orders for r in all_stack),'changed')
-    require(all(not tx.one('SELECT 1 FROM scma_direct WHERE oid=?',provider_id(r['oid']))
-                for r in all_stack),'changed')
+    for oid in set(orders)-set(immediate):
+        require(feed.verify_stack(tx,orders[oid],now)['customer']==cid,'different_customer')
     postage._verify(tx,all_stack,orders,now)
+    counts={}
     for r in all_stack:
         items.append('k'+r['token'])
         stored=json.loads(r['lines'])
+        oid=provider_id(r['oid'])
+        counts[oid]=counts.get(oid,0)+sum(line['quantity'] for line in stored)
         if pictures is not None:pictures.add(r,stored)
         lines.extend(stored)
     # A Sapo source may be split into several lots. Never create a shipping
     # label against a partially selected receipt, or mark other Stack as sent.
     sources=list(dict.fromkeys(immediate+[provider_id(r['oid']) for r in all_stack]))
     require(set(sources)==set(orders) and len(items)==len(set(items)),'changed')
-    anchor=immediate[0] if immediate else next((oid for oid in sources
-        if sum(line['quantity'] for r in picked if provider_id(r['oid'])==oid
-               for line in json.loads(r['lines']))==sum(line['quantity'] for line in orders[oid]['line_items'])),None)
+    complete=set(immediate)|{oid for oid,n in counts.items()
+                    if n==sum(line['quantity'] for line in orders[oid]['line_items'])}
+    anchor=next((oid for oid in sources if oid in complete),None)
+    # Prefer an explicit delivery instruction. A standalone Keep Stack draft
+    # can still be picked and photographed without a verified destination.
+    stack_only=not recipients
+    issue=''
+    if stack_only:
+        try:
+            recipients=[scm_direct._recipient(orders[oid]) for oid in sources]
+            require(len(set(map(comparable,recipients)))==1,'different_address')
+        except Stop as exc:
+            issue=exc.reason
+            recipients=[]
+            anchor=None
     # No complete physical receipt: keep the packing slip, allow recording an
     # external tracking number but never deep-link to an unrelated/full order.
     evidence=[]
@@ -352,7 +454,15 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None):
         evidence.append(proof)
     data=[actor,cid,sorted(items),recipients,lines,evidence,anchor]
     additional=[_num(orders[provider_id(r['oid'])]) for r in extra]
-    result=dict(recipient=recipients[0],lines=lines,orders=[_num(orders[k]) for k in sources],
+    # Never quote an entire Sapo receipt as the value of a partial parcel.
+    shipping=sum(vnd(o['shipping_lines'][0]['price']) for o in orders.values())
+    total=sum(vnd(o['total_price']) for o in orders.values())-shipping
+    weights=[_weight(o) for o in orders.values()]
+    whole=complete==set(sources)
+    result=dict(recipient=recipients[0] if recipients else None,lines=lines,orders=[_num(orders[k]) for k in sources],
+          stackOnly=stack_only,addressIssue=issue,anchorId=anchor or '',
+          goodsValue=total if whole else None,shippingPaid=shipping+postage.FEE*len(qset),cod=0,
+          weightGrams=sum(weights) if whole and all(weights) else None,
           anchor=_num(orders[anchor]) if anchor else '',
           sapoUrl=auth.ADMIN+'orders/'+anchor+'#scm-ship-spx' if anchor else '',
           extraCount=sum(l['quantity'] for r in extra for l in json.loads(r['lines'])),
@@ -395,6 +505,9 @@ def _pack(secret,engine,actor,data):
         require(data.get('confirm')==op and type(binding) is str and re.fullmatch('[a-f0-9]{32}',binding),'invalid')
     if op=='send':
         allowed.update(('carrier','tracking'))
+        if all(key.startswith('h') for key in ids):
+            allowed.add('confirmStack')
+            require(data.get('confirmStack') is True,'confirm_stack')
         carrier=postage._clean(data.get('carrier'),2,60,'ship_tracking')
         tracking=postage._clean(data.get('tracking'),4,50,'ship_tracking').upper()
         require(re.fullmatch('[0-9A-Z][0-9A-Z-]{3,49}',tracking),'ship_tracking')
@@ -419,40 +532,56 @@ def _pack(secret,engine,actor,data):
             o=_read(engine,anchor)
             require(not o.get('fulfillments') and o.get('fulfillment_status') in feed._OPEN,'wrong_tracking')
         with db.tx() as tx:
+            require(not _spx_pending(tx,binding),'spx_pending')
             require(tx.do('DELETE FROM scma_pack WHERE id=? AND actor=? AND sent IS NULL',
                           binding,actor).rowcount==1,'changed')
             _event(tx,binding,actor,op,db.now())
         return dict(saved=True)
     immediate=[k[1:] for k in ids if k.startswith('o')]
-    orders={oid:_read(engine,oid) for oid in immediate}
+    requested=[k[1:] for k in ids if k.startswith('h')]
+    require(set(immediate).isdisjoint(requested),'invalid')
+    orders={oid:_read(engine,oid) for oid in immediate+requested}
     customers={stack.buyer(o) for o in orders.values()}|{q['customer'] for q,_ in paid}
     require(None not in customers and len(customers)==1,'different_customer')
     customer=next(iter(customers))
-    if immediate and not plan:
+    if orders and not plan:
         # Never grant a shipping user a customer lookup through an arbitrary order.
         with db.tx() as tx:
-            for o in orders.values():feed.verify(tx,o,db.now())
+            for oid in immediate:feed.verify(tx,orders[oid],db.now())
+            for oid in requested:feed.verify_stack(tx,orders[oid],db.now())
         try:_sync_stock(engine,customer)
         except Exception:raise Stop('incomplete_stack') from None
     with db.tx() as tx:
-        extras=_extras(tx,customer) if immediate else []
+        extras=_extras(tx,customer) if immediate or requested else []
         previous=None
         if plan:
             previous={r['item'] for r in tx.rows('SELECT item FROM scma_pack_item WHERE pack=?',plan['id'])}
             extras=[r for r in extras if 'k'+r['token'] in previous]
-    held=extras+[r for _,items in paid for r in items]
+    ticket_items=[r for _,items in paid for r in items]
+    held=extras+ticket_items
     for oid in dict.fromkeys(provider_id(r['oid']) for r in held):
         require(canonical_id(oid)==oid and oid not in immediate,'changed')
-        orders[oid]=_read(engine,oid)
+        if oid not in orders:orders[oid]=_read(engine,oid)
+    # An old, locally mirrored receipt may have been sent or refunded directly
+    # on Sapo. Only omit those from automatic additions to a *new* draft.
+    # An explicit selection or an existing reservation must match in full.
+    excluded=set()
+    if not plan:
+        selected=set(immediate+requested)|{provider_id(r['oid']) for r in ticket_items}
+        for oid in set(orders)-selected:
+            if stack.buyer(orders[oid])==customer and _unavailable(orders[oid]):
+                excluded.add(oid)
+                del orders[oid]
     fees={}
     if paid:
         with engine.provider.client() as client:
             for q,_ in paid:fees[q['id']]=postage._read_fee(engine.provider,client,q['oid'])
+    company=feed._carrier(orders[plan['anchor']]) if plan and plan['anchor'] in orders else ''
     code=_booking(orders,plan,tracking)
     with feed.pictures(engine.provider,orders.values(),enabled=op=='preview') as pictures, db.tx() as tx:
         now=db.now()
         require(plan==_find(tx,actor,selection,now),'changed')
-        cid,items,anchor,proof,out,qset,extra=_manifest(tx,actor,ids,orders,fees,now,previous,pictures)
+        cid,items,anchor,proof,out,qset,extra=_manifest(tx,actor,ids,orders,fees,now,previous,pictures,excluded)
         require(cid==customer,'changed')
         signature=_signature(secret,proof)
         if plan:
@@ -468,14 +597,19 @@ def _pack(secret,engine,actor,data):
         _event(tx,key,actor,op,now)
         if op=='preview':
             expires=plan['expires'] if plan else now+LEASE
-            if code:
+            pending=_spx_pending(tx,key)
+            if code or pending:
                 expires=max(expires,now+2*86400)
                 tx.do('UPDATE scma_pack SET expires=? WHERE id=?',expires,key)
-                out.update(tracking=code,sapoUrl='')
+                out.update(tracking=code,sapoUrl='',spxPending=not code)
+                if code:out.update(carrier=company,trackingUrl=feed.tracking_url(code,company))
+                elif now>=pending['created']+900 and auth.is_manager(secret,actor):out['canResetSPX']=True
             pictures.prepare(tx)
             rev=parcel_photos.revision(tx,key)
             if rev:out['parcelPhoto']=rev
             return dict(out,binding=key,remaining=expires-now,expires=expires)
+        require(out['recipient'],out['addressIssue'] or 'ship_address')
+        require(code or not _spx_pending(tx,key),'spx_pending')
         require(not tx.one("""SELECT 1 FROM scma_pack WHERE tracking=? UNION ALL
              SELECT 1 FROM scma_outbound WHERE upper(tracking)=? UNION ALL
              SELECT 1 FROM scma_shipment WHERE upper(tracking)=? UNION ALL
@@ -485,22 +619,25 @@ def _pack(secret,engine,actor,data):
         _collect(tx,actor,key,qset,extra,now,carrier,tracking)
         require(tx.do('UPDATE scma_pack SET tracking=?,carrier=?,sent=? WHERE id=? AND sent IS NULL',
                       tracking,carrier,now,key).rowcount==1,'changed')
+        tx.do('DELETE FROM scma_spx_lock WHERE pack=?',key)
     return dict(saved=True,tracking=tracking)
 
 
 def handle(secret,engine,info,data):
-    require(type(data) is dict and data.get('op') in ('queue','preview','send','release','parcelPhoto','saveParcelPhoto'),'invalid',400)
+    require(type(data) is dict and data.get('op') in ('queue','preview','send','release','parcelPhoto','saveParcelPhoto','spxTicket'),'invalid',400)
     require(type(data.get('proof')) is dict,'session',401)
     actor=auth.verify(data['proof'],secret,time.time(),info)
     owner=auth.is_manager(secret,actor)
-    require(owner or auth.shipping_member(actor),'forbidden',403)
     auth.throttle('shipping:'+actor,40)
     require(engine.ready() and engine.db.bid_mode and engine.provider and scm_desk.ready(engine),'offline',503)
     require(owner or _staff(engine,actor),'forbidden',403)
     if data['op'] in ('parcelPhoto','saveParcelPhoto'):
         return parcel_photos.handle(engine.db,actor,data)
     reconcile(engine)
+    if data['op']=='spxTicket':
+        import scm_spx
+        return scm_spx.issue(secret,engine,actor,data)
     if data['op']=='queue':
         require(set(data)<={'op','page','proof'},'invalid')
-        return _queue(engine,actor,data.get('page',1))
+        return _queue(engine,actor,data.get('page',1),owner=owner)
     return _pack(secret,engine,actor,data)

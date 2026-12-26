@@ -105,13 +105,13 @@ class Ledger:
             if self.desk:
                 from scm_desk import DB_SCHEMA
                 import scm_partner,scm_partner_catalog,scm_partner_orders
-                import scm_partner_finance,scm_partner_stack,scm_partner_stock,scm_stack_ship,scm_shipping
+                import scm_partner_finance,scm_partner_stack,scm_partner_stock,scm_stack_ship,scm_shipping,scm_spx
                 for cmd in DB_SCHEMA:tx.do(cmd)
                 for schema in (scm_auctions.SCHEMA,scm_winpay.SCHEMA,scm_phone.SCHEMA,scm_signup.SCHEMA,scm_contact.SCHEMA,
                                scm_categories.SCHEMA,scm_nonpayment.SCHEMA,scm_partner.SCHEMA,
                                scm_partner_catalog.SCHEMA,scm_partner_orders.SCHEMA,
                                scm_partner_finance.SCHEMA,scm_partner_stack.SCHEMA,scm_partner_stock.SCHEMA,
-                               scm_stack_ship.SCHEMA,scm_outbid.SCHEMA,scm_shipping.SCHEMA):
+                               scm_stack_ship.SCHEMA,scm_outbid.SCHEMA,scm_shipping.SCHEMA,scm_spx.SCHEMA):
                     for cmd in schema.split(';'):
                         if cmd.strip():tx.do(cmd)
     @contextmanager
