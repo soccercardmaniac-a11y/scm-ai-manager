@@ -161,6 +161,30 @@ def reserved(tx,row):
                     AND origin=? AND active=1''',row['seller'],row['oid'],row['origin'])
 
 
+def _recent_parcels(tx,cid):
+    # The carrier label is authoritative on the anchor order. A manual copy
+    # to another receipt may still be pending. Never surface the sync ledger,
+    # recipient or seller to the buyer. Both sources have the same 10-row cap.
+    rows=tx.rows("""SELECT d.tracking,d.receipts,p.sent,d.created AS at FROM scma_pack p
+                    JOIN scma_spx_direct d ON p.id=d.pack
+                    WHERE p.customer=? AND d.state='booked'
+                    ORDER BY d.created DESC LIMIT 10""",cid)
+    parcels=[(r['at'],dict(tracking=r['tracking'],orders=json.loads(r['receipts']),
+                          sent=bool(r['sent']))) for r in rows]
+    grouped=tx.rows("""SELECT p.id,p.sent,p.started,a.tracking FROM scma_pack p
+                JOIN scma_sapo_ship_sync a ON a.pack=p.id AND a.oid=p.anchor
+                WHERE p.customer=? AND a.state='synced' AND a.tracking LIKE 'SPX%'
+                AND (p.sent IS NULL OR p.tracking=a.tracking)
+                AND NOT EXISTS(SELECT 1 FROM scma_spx_direct d WHERE d.pack=p.id)
+                ORDER BY p.started DESC LIMIT 10""",cid)
+    for pack in grouped:
+        labels=tx.rows("""SELECT label FROM scma_sapo_ship_sync
+                         WHERE pack=? AND tracking=? ORDER BY oid""",pack['id'],pack['tracking'])
+        parcels.append((pack['started'],dict(tracking=pack['tracking'],
+                      orders=[r['label'] for r in labels],sent=bool(pack['sent']))))
+    return [item for _,item in sorted(parcels,key=lambda pair:pair[0],reverse=True)[:10]]
+
+
 def _list(tx,cid,owner,data):
     mine=data['op']=='myStack'
     page=data.get('page',1)
@@ -222,10 +246,13 @@ def _list(tx,cid,owner,data):
         if mine:
             row.update(canRate=False)
             if r['state']=='kept':
-                label=tx.one('''SELECT d.tracking,d.pack FROM scma_spx_direct d
-                        JOIN scma_pack p ON p.id=d.pack JOIN scma_pack_item i ON p.id=i.pack
-                        WHERE p.sent IS NULL AND p.customer=? AND i.item=? AND d.state='booked' ''',
-                        cid,'k'+r['token'])
+                label=tx.one('''SELECT COALESCE(d.tracking,a.tracking) AS tracking,p.id AS pack
+                        FROM scma_pack_item i JOIN scma_pack p ON p.id=i.pack
+                        LEFT JOIN scma_spx_direct d ON d.pack=p.id AND d.state='booked'
+                        LEFT JOIN scma_sapo_ship_sync a ON a.pack=p.id AND a.oid=p.anchor
+                              AND a.state='synced' AND a.tracking LIKE 'SPX%'
+                        WHERE p.sent IS NULL AND p.customer=? AND i.item=?
+                              AND (d.tracking IS NOT NULL OR a.tracking IS NOT NULL)''',cid,'k'+r['token'])
                 if label:row['ship']=dict(state='booked',tracking=label['tracking'],
                                   id=label['pack'],carrier='SPX Express',ready=True)
         else:
@@ -233,12 +260,8 @@ def _list(tx,cid,owner,data):
         result.append(row)
     out=dict(rows=result,more=len(rows)>PAGE,page=page)
     if mine and page==1:
-        # Never return labels from another account, or the recipient or pickup address.
-        parcels=tx.rows('''SELECT d.tracking,d.receipts,p.sent FROM scma_pack p JOIN scma_spx_direct d
-                    ON p.id=d.pack WHERE p.customer=? AND d.state='booked'
-                    ORDER BY d.created DESC LIMIT 10''',cid)
-        if parcels:out['parcels']=[dict(tracking=r['tracking'],orders=json.loads(r['receipts']),
-                                      sent=bool(r['sent'])) for r in parcels]
+        parcels=_recent_parcels(tx,cid)
+        if parcels:out['parcels']=parcels
     return out
 
 

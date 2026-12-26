@@ -323,3 +323,28 @@ details.sync-panel .retry-sync{margin-top:8px}
 .sync-ok{color:var(--green)}
 #verifyStatus:empty{display:none}
 #quoteDelivery{font-size:14px;padding:9px 10px;background:white;border-radius:8px;font-weight:600;color:var(--ink)}
+/* SPX through the shop's Sapo account. */
+#installSPX,#otherOffers{padding:10px 12px;background:#fff;border:1px solid var(--line);border-radius:9px}
+#installSPX p{margin:4px 0}
+#installSPX button{border:none;min-height:34px;background:transparent;padding:4px 10px}
+#installSPX ol{margin:6px 0;padding-left:20px;font-size:14px;color:var(--sub)}
+#installSPX li{display:list-item}
+#spxRates .spread h3{display:flex;align-items:center;gap:6px}
+#spxRates .spread h3 svg{color:var(--blue)}
+#spxRates .check{font-weight:500}
+#spxRates #sizeWarning{color:#854604}
+#sapoDimensions summary,#otherOffers summary{color:var(--blue);font-weight:700;font-size:14px;cursor:pointer}
+#sapoDimensions .location-fields{margin-top:7px}
+#otherOffers ul{max-height:145px;overflow:auto;overscroll-behavior:contain}
+#otherOffers li{font-size:14px;padding:6px 0}
+#otherOffers li+li{border-top:1px solid var(--line)}
+#spxRates #voucher{background:#e0f4ec;border-radius:8px;padding:9px 11px}
+#spxRates #book,#spxRates #quote{min-height:44px}
+#sapoSync:empty{display:none}
+#handoff{padding-top:10px;border-top:1px solid var(--line)}
+#useDirect{justify-self:center}
+@media(max-width:480px){
+ #sapoDimensions .location-fields{gap:5px}
+ #spxRates #sapoDimensions label{font-size:12px}
+ #sapoDimensions input:not([type=checkbox]){padding-inline:6px}
+}

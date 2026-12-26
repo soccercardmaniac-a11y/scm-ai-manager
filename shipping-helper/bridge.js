@@ -11,7 +11,7 @@
   const {action,ticket,requestId}=event.data;
   if(typeof requestId!=='string'||!/^[-0-9a-f]{36}$/.test(requestId))return;
   const reply=data=>window.postMessage({...data,type:'scm-spx-result',requestId},location.origin);
-  if(action==='ping')return reply({ok:true});
+  if(action==='ping')return reply({ok:true,version:'2.1.0',dimensions:true});
   if(!['quote','book','print'].includes(action)||typeof ticket!=='string'||!/^[0-9a-f]{64}$/.test(ticket))return;
   if(busy)return reply({ok:false,message:'Đang xử lý kiện trước.'});
   busy=true;
@@ -23,9 +23,11 @@
  });
  chrome.runtime.onMessage.addListener((msg,sender,respond)=>{
   if(sender.id!==chrome.runtime.id||msg?.action!=='confirmSPX'||!path()||!busy)return;
+  const sync=msg.syncSapo===true?'\nSCM sẽ đồng bộ mã cho '+(Number.isInteger(msg.orderCount)&&msg.orderCount>0?
+   msg.orderCount+' đơn':'các đơn trong kiện')+'. Sapo có thể cập nhật trạng thái giao hàng.':'';
   const ok=document.visibilityState==='visible'&&window.confirm(
-   'Tạo 1 vận đơn SPX cho kiện đã kiểm tra?\nĐơn giao ngay '+msg.order+' · '+msg.grams.toLocaleString('vi-VN')+
-   ' g\nShop trả '+msg.total.toLocaleString('vi-VN')+'đ · COD 0đ\nSapo có thể gửi email cho khách.');
+   'Tạo 1 vận đơn SPX cho kiện đã kiểm tra?\nĐơn chính '+msg.order+' · '+msg.grams.toLocaleString('vi-VN')+
+   ' g\nShop trả '+msg.total.toLocaleString('vi-VN')+'đ · COD 0đ'+sync+'\nSapo có thể gửi email cho khách.');
   respond({ok})
  })
 })();

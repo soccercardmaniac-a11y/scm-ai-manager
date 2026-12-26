@@ -89,11 +89,19 @@ async function workspace(t,options={}){
   assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth))
  };
  await page.goto('https://test.app/');
- await el('.toggle').click();await el('#everything').check();await el('.preview').click();await el('#directEditor').waitFor();
+ await el('.toggle').click();await el('#everything').check();await el('.preview').click();
+ if(manual&&!options.stack){
+  await el('#booking').waitFor();
+  assert.ok(await el('#directPane').isHidden());
+  assert.ok(await el('#installSPX').isVisible());
+  assert.match(await el('#sapoRecipient').innerText(),/Người nhận thử/);
+  await el('#useDirect').click()
+ }
+ await el('#directEditor').waitFor();
  assert.deepEqual(calls.at(-1).ids,ids);
  const clean=async()=>{
   assert.deepEqual(errors,[]);
-  assert.deepEqual(await page.evaluate(()=>[window.bridge,Object.keys(localStorage),Object.keys(sessionStorage)]),[[],[],[]])
+  assert.deepEqual(await page.evaluate(()=>[window.bridge,Object.keys(localStorage),Object.keys(sessionStorage)]),[manual&&!options.stack?['ping']:[],[],[]])
  };
  return {page,el,snap,narrow,calls,errors,ids,links,clean}
 }

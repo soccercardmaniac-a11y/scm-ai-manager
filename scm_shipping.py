@@ -210,6 +210,57 @@ def reconcile(engine):
             if changed.rowcount:_event(tx,plan['id'],plan['actor'],'pendingBooking' if booked else 'expired',now)
 
 
+def recover_sapo(engine):
+    """Poll a single approved, unresolved attempt if the staff tab was closed.
+
+    This worker can only observe an existing Sapo label. The confirmation,
+    operator's access and signed parcel are checked again before any copy.
+    Slow or missing replies never cause a second carrier request.
+    """
+    secret=os.getenv('SAPO_API_SECRET')
+    if not secret:return
+    db=engine.db
+    with db.tx() as tx:
+        now=db.now()
+        row=tx.one("""SELECT * FROM (SELECT p.id,p.actor,p.anchor,p.selection,x.created,
+                  COALESCE((SELECT MAX(at) FROM scma_pack_event WHERE pack=p.id
+                            AND action='sapo_probe'),x.created) AS probe
+             FROM scma_spx_lock x JOIN scma_pack p ON p.id=x.pack
+             WHERE p.sent IS NULL AND p.expires>? AND x.created BETWEEN ? AND ?
+               AND EXISTS(SELECT 1 FROM scma_pack_event WHERE pack=p.id
+                     AND action='spx_sync_approved' AND actor=p.actor AND at=x.created)
+               AND NOT EXISTS(SELECT 1 FROM scma_spx_direct WHERE pack=p.id)
+               AND NOT EXISTS(SELECT 1 FROM scma_sapo_ship_sync WHERE pack=p.id)) AS waiting
+             WHERE probe<=? - CASE WHEN created>? THEN 20 ELSE 600 END
+             ORDER BY probe LIMIT 1""",now,now-86400,now-20,now,now-240)
+        if not row:return
+        _event(tx,row['id'],row['actor'],'sapo_probe',now)
+    try:
+        if not feed._tracking(_read(engine,row['anchor'])):return
+        actor=row['actor']
+        if not auth.is_manager(secret,actor) and not _staff(engine,actor):return
+        _pack(secret,engine,actor,dict(op='preview',ids=json.loads(row['selection'])),
+              verified={},recovery=(row['id'],row['created']))
+    except Exception:
+        # Leave the booking lock intact even if Sapo or the approved account
+        # becomes unavailable. Staff can inspect the reserved parcel later.
+        return
+
+
+def _attach_sapo(tx,rows,actor,owner):
+    cache={}
+    for row in rows:
+        if not row.get('tracking') or row.get('direct'):continue
+        pair=(row['customer'],row['tracking'].upper())
+        if pair not in cache:
+            p=tx.one("""SELECT p.id FROM scma_pack p
+                 JOIN scma_sapo_ship_sync s ON p.id=s.pack AND s.oid=p.anchor
+                 WHERE p.customer=? AND s.tracking=? AND (p.actor=? OR ?=1 OR p.sent IS NOT NULL)
+                 AND NOT EXISTS(SELECT 1 FROM scma_spx_direct WHERE pack=p.id)""",*pair,actor,int(owner))
+            cache[pair]=dict(binding=p['id'],sync=sapo_sync.status(tx,p['id'])) if p else None
+        if cache[pair]:row.update(cache[pair])
+
+
 def _queue(engine,actor,page,*,owner=False):
     db=engine.db
     require(type(page) is int and 1<=page<=10000,'invalid')
@@ -277,6 +328,7 @@ def _queue(engine,actor,page,*,owner=False):
         pictures.prepare(tx)
         parcel_photos.attach_sent(tx,result.values(),now)
         direct_spx.attach_sent(tx,result.values())
+        _attach_sapo(tx,result.values(),actor,owner)
         return dict(now=now,page=page,rows=list(result.values()),more=more,limited=limited,
                     **({'spxSetup':direct_spx.setup()} if owner else {}))
 
@@ -348,7 +400,7 @@ def _read(engine,oid):
     return scm_direct._read(engine,oid)
 
 
-def _booking(orders,plan,tracking,external=None):
+def _booking(orders,plan,tracking,external=None,linked=None):
     """Only an existing reservation can finish after Sapo has booked the anchor.
     Do not treat another booking or a partial shipment as proof of dispatch.
     """
@@ -356,22 +408,41 @@ def _booking(orders,plan,tracking,external=None):
     if external:
         carrier_code=external['tracking'] or ''
         require(not tracking or (carrier_code and carrier_code==tracking),'wrong_tracking')
+    if linked:
+        # Once a carrier booking is bound, the source may never be replaced
+        # by a stale client value or confused with a manually fulfilled sibling.
+        require(plan and not external and set(orders)==set(linked),'changed')
+        anchor=plan['anchor']
+        carrier_code=linked[anchor]
+        require(feed._tracking(orders[anchor]).upper()==carrier_code and
+                feed.tracking_url(carrier_code,feed._carrier(orders[anchor])) and
+                (not tracking or tracking==carrier_code),'wrong_tracking')
     for oid,o in list(orders.items()):
         if not o.get('fulfillments') and o.get('fulfillment_status') in feed._OPEN:continue
         code=feed._tracking(o)
-        if external:
+        if external or (linked and oid!=plan['anchor']):
             require(code and carrier_code==code.upper() and feed.tracking_url(code,feed._carrier(o))
-                    and o['fulfillments'][0].get('service') in (None,'manual'),'wrong_tracking')
+                    and o['fulfillments'][0].get('service') in (None,'manual')
+                    and (not linked or linked[oid]==carrier_code),'wrong_tracking')
         else:
             require(plan and plan['anchor']==oid and code and (not tracking or code.upper()==tracking),
                     'wrong_tracking')
         f=o['fulfillments'][0]
         require(f.get('status') in ('pending','open','success','in_transit','fulfilled')
+                and (f.get('order_id') is None or canonical_id(f['order_id'])==oid)
                 and o.get('fulfillment_status') in (*feed._OPEN,'fulfilled')
                 and not o.get('cancelled_on') and not o.get('refunds'),'review')
         def parts(lines):
             return sorted((str(i.get('variant_id')),i['quantity']) for i in lines)
-        if f.get('line_items'):require(parts(f['line_items'])==parts(o['line_items']),'review')
+        if f.get('line_items'):
+            sent=f['line_items']
+            if all(i.get('variant_id') for i in sent):
+                require(parts(sent)==parts(o['line_items']),'review')
+            else:
+                def units(lines):
+                    return sorted((canonical_id(i['id']),i['quantity']) for i in lines)
+                require(all(canonical_id(i.get('id')) for i in sent+o['line_items']) and
+                        units(sent)==units(o['line_items']),'review')
         else:require(o.get('fulfillment_status')=='fulfilled','review')
         carrier_code=code.upper()
         # Validate the original order again and compare its sealed contents below.
@@ -463,8 +534,12 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,excluded=
     total=sum(vnd(o['total_price']) for o in orders.values())-shipping
     weights=[_weight(o) for o in orders.values()]
     whole=complete==set(sources)
+    sapo_eligible=False
+    if whole and anchor and recipients:
+        try:sapo_eligible=comparable(scm_direct._recipient(orders[anchor]))==comparable(recipients[0])
+        except Stop:pass
     result=dict(recipient=recipients[0] if recipients else None,lines=lines,orders=[_num(orders[k]) for k in sources],
-          stackOnly=stack_only,addressIssue=issue,anchorId=anchor or '',
+          stackOnly=stack_only,addressIssue=issue,anchorId=anchor or '',sapoEligible=sapo_eligible,
           goodsValue=total if whole else None,shippingPaid=shipping+postage.FEE*len(qset),cod=0,
           weightGrams=sum(weights) if whole and all(weights) else None,
           anchor=_num(orders[anchor]) if anchor else '',
@@ -493,7 +568,65 @@ def _collect(tx,actor,pack,qset,extra,now,carrier,tracking):
               r['seller'],r['oid'],r['origin'],'sendBundle',actor,now)
 
 
-def _pack(secret,engine,actor,data,*,verified=None):
+def _sapo_progress(engine,key,out):
+    # The carrier label remains saved even if Sapo has not yet reflected
+    # one of the manual postings or if its API becomes unavailable.
+    try:out['sync']=sapo_sync.sync(engine,key)
+    except Exception:
+        with engine.db.tx() as tx:out['sync']=sapo_sync.status(tx,key)
+
+
+def _sapo_link(tx,plan,orders,out,code,company,now,*,approve=None,recovery=None):
+    key=plan['id']
+    pending=_spx_pending(tx,key)
+    auto=bool(pending and tx.one("""SELECT 1 FROM scma_pack_event
+         WHERE pack=? AND actor=? AND action='spx_sync_approved' AND at=?""",
+         key,plan['actor'],pending['created']))
+    eligible=(out['sapoEligible'] and out['goodsValue'] and code and
+              direct_spx.CODE.fullmatch(code) and feed.tracking_url(code,company))
+    if recovery:
+        require(auto and recovery==(key,pending['created']) and eligible,'changed')
+    if approve:
+        require(approve==(key,code) and eligible,'wrong_tracking')
+    progress=sapo_sync.status(tx,key)
+    if progress['total']:
+        out['sync']=progress
+        return False
+    if not eligible:return False
+    if not (auto or approve):
+        out['canSyncSapo']=True
+        return False
+    direct_spx._unique(tx,code)
+    if not pending:
+        # A manually initiated, explicitly approved fallback needs the same
+        # durable lock as an extension-created booking, even if later cancelled.
+        tx.do('INSERT INTO scma_spx_lock(pack,created) VALUES(?,?)',key,now)
+    out['sync']=sapo_sync.enqueue(tx,key,plan['customer'],orders,code,now,
+                                  integrated_anchor=plan['anchor'])
+    _event(tx,key,plan['actor'],'sapo_linked',now)
+    return True
+
+
+def _sync_sapo(secret,engine,actor,data):
+    key,code=data.get('binding'),data.get('tracking')
+    require(set(data)<={'proof','op','binding','tracking','confirm'} and
+            data.get('confirm')=='syncSapo' and type(key) is str and direct_spx.TOKEN.fullmatch(key)
+            and type(code) is str and direct_spx.CODE.fullmatch(code),'invalid')
+    with engine.db.tx() as tx:
+        plan=direct_spx._plan(tx,key,actor,None,engine.db.now(),auth.is_manager(secret,actor),history=True)
+        require(not direct_spx.record(tx,key),'wrong_tracking')
+        source=tx.one('SELECT tracking FROM scma_sapo_ship_sync WHERE pack=? AND oid=?',key,plan['anchor'])
+        if source:require(source['tracking']==code,'wrong_tracking')
+        else:require(not plan['sent'] and plan['actor']==actor,'forbidden',403)
+    if not source:
+        _pack(secret,engine,actor,dict(op='preview',ids=json.loads(plan['selection'])),
+              verified={},approve=(key,code))
+    result=dict(saved=True,tracking=code)
+    _sapo_progress(engine,key,result)
+    return result
+
+
+def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
     db=engine.db
     ids=data.get('ids')
     require(type(ids) is list and 1<=len(ids)<=40 and all(
@@ -523,10 +656,18 @@ def _pack(secret,engine,actor,data,*,verified=None):
             if old:
                 require(old['actor']==actor and old['selection']==selection and old['tracking']==tracking
                         and old['carrier']==carrier,'duplicate')
-                return dict(saved=True,tracking=tracking)
+                result=dict(saved=True,tracking=tracking)
+                if not direct_spx.record(tx,binding):
+                    sync=sapo_sync.status(tx,binding)
+                    if sync['total']:result['sync']=sync
+                return result
         plan=_find(tx,actor,selection,now)
         if op!='preview':require(plan and plan['id']==binding,'expired')
         external=direct_spx.record(tx,plan['id']) if plan else None
+        if approve or recovery:
+            require(plan and not external and plan['id']==(approve or recovery)[0],'expired')
+        linked={r['oid']:r['tracking'] for r in tx.rows(
+            'SELECT oid,tracking FROM scma_sapo_ship_sync WHERE pack=?',plan['id'])} if plan and not external else {}
         if external and op=='send':require(carrier==direct_spx.FIRM,'wrong_tracking')
         if op=='release':
             anchor=plan['anchor']
@@ -583,14 +724,17 @@ def _pack(secret,engine,actor,data,*,verified=None):
         with engine.provider.client() as client:
             for q,_ in paid:fees[q['id']]=postage._read_fee(engine.provider,client,q['oid'])
     company=feed._carrier(orders[plan['anchor']]) if plan and plan['anchor'] in orders else ''
-    code=_booking(orders,plan,tracking,external)
+    code=_booking(orders,plan,tracking,external,linked)
     if verified is not None:verified.update(orders)
     if external:company=direct_spx.FIRM
     from contextlib import ExitStack
     with ExitStack() as after, feed.pictures(engine.provider,orders.values(),enabled=op=='preview' and verified is None) as pictures, db.tx() as tx:
         now=db.now()
         require(plan==_find(tx,actor,selection,now),'changed')
-        if plan:require(external==direct_spx.record(tx,plan['id']),'changed')
+        if plan:
+            require(external==direct_spx.record(tx,plan['id']),'changed')
+            if not external:
+                require(bool(linked)==bool(tx.one('SELECT 1 FROM scma_sapo_ship_sync WHERE pack=?',plan['id'])),'changed')
         cid,items,anchor,proof,out,qset,extra=_manifest(tx,actor,ids,orders,fees,now,previous,pictures,excluded)
         require(cid==customer,'changed')
         signature=_signature(secret,proof)
@@ -605,6 +749,9 @@ def _pack(secret,engine,actor,data,*,verified=None):
                      VALUES(?,?,?,?,?,?,?,?)""",key,actor,cid,selection,anchor,signature,now,now+LEASE)
             for i in items:tx.do('INSERT INTO scma_pack_item VALUES(?,?)',key,i)
         _event(tx,key,actor,op,now)
+        copied=False
+        if plan and not external:
+            copied=_sapo_link(tx,plan,orders,out,code,company,now,approve=approve,recovery=recovery)
         if op=='preview':
             expires=plan['expires'] if plan else now+LEASE
             pending=_spx_pending(tx,key)
@@ -621,6 +768,8 @@ def _pack(secret,engine,actor,data,*,verified=None):
             out.update(binding=key,remaining=expires-now,expires=expires)
             if verified is None and 'direct' in out:
                 after.callback(direct_spx.enrich_weight,engine.provider,list(orders.values()),out)
+            if copied and verified is None:
+                after.callback(_sapo_progress,engine,key,out)
             return out
         require(out['recipient'],out['addressIssue'] or 'ship_address')
         require(code or not _spx_pending(tx,key),'spx_pending')
@@ -629,6 +778,8 @@ def _pack(secret,engine,actor,data,*,verified=None):
              SELECT 1 FROM scma_shipment WHERE upper(tracking)=? UNION ALL
              SELECT 1 FROM scma_direct WHERE upper(tracking)=? LIMIT 1""",*[tracking]*4),'duplicate')
         require(not tx.one('SELECT 1 FROM scma_spx_direct WHERE tracking=? AND pack<>?',tracking,key),'duplicate')
+        require(not tx.one('SELECT 1 FROM scma_sapo_ship_sync WHERE tracking=? AND pack<>?',tracking,key),'duplicate')
+        if out.get('sync'):require(feed.tracking_url(tracking,carrier),'wrong_tracking')
         if external:
             require(external['state']=='booked' and external['tracking']==tracking,'wrong_tracking')
             tx.do('UPDATE scma_spx_direct SET details=NULL WHERE pack=?',key)
@@ -638,11 +789,13 @@ def _pack(secret,engine,actor,data,*,verified=None):
         require(tx.do('UPDATE scma_pack SET tracking=?,carrier=?,sent=? WHERE id=? AND sent IS NULL',
                       tracking,carrier,now,key).rowcount==1,'changed')
         tx.do('DELETE FROM scma_spx_lock WHERE pack=?',key)
-    return dict(saved=True,tracking=tracking)
+    result=dict(saved=True,tracking=tracking)
+    if out.get('sync'):_sapo_progress(engine,key,result)
+    return result
 
 
 def handle(secret,engine,info,data):
-    require(type(data) is dict and data.get('op') in ('queue','preview','send','release','parcelPhoto','saveParcelPhoto','spxTicket','directSPX'),'invalid',400)
+    require(type(data) is dict and data.get('op') in ('queue','preview','send','release','parcelPhoto','saveParcelPhoto','spxTicket','directSPX','syncSapo'),'invalid',400)
     require(type(data.get('proof')) is dict,'session',401)
     actor=auth.verify(data['proof'],secret,time.time(),info)
     owner=auth.is_manager(secret,actor)
@@ -654,6 +807,8 @@ def handle(secret,engine,info,data):
     reconcile(engine)
     if data['op']=='directSPX':
         return direct_spx.handle(secret,engine,actor,data)
+    if data['op']=='syncSapo':
+        return _sync_sapo(secret,engine,actor,data)
     if data['op']=='spxTicket':
         import scm_spx
         return scm_spx.issue(secret,engine,actor,data)

@@ -325,7 +325,8 @@ def _plan(tx,key,actor,ids,now,owner=False,history=False):
 
 
 def _unlocked(tx,key):
-    require(not tx.one('SELECT 1 FROM scma_spx_lock WHERE pack=?',key) and not record(tx,key),'spx_pending')
+    require(not tx.one('SELECT 1 FROM scma_spx_lock WHERE pack=?',key) and not record(tx,key)
+            and not tx.one('SELECT 1 FROM scma_sapo_ship_sync WHERE pack=?',key),'spx_pending')
 
 
 def _unique(tx,tracking):
@@ -334,7 +335,8 @@ def _unique(tx,tracking):
            SELECT 1 FROM scma_outbound WHERE upper(tracking)=? UNION ALL
            SELECT 1 FROM scma_shipment WHERE upper(tracking)=? UNION ALL
            SELECT 1 FROM scma_direct WHERE upper(tracking)=? UNION ALL
-           SELECT 1 FROM scma_spx_direct WHERE tracking=? LIMIT 1""",*[tracking]*5),'duplicate')
+           SELECT 1 FROM scma_sapo_ship_sync WHERE tracking=? UNION ALL
+           SELECT 1 FROM scma_spx_direct WHERE tracking=? LIMIT 1""",*[tracking]*6),'duplicate')
 
 
 def _save(tx,key,p,orders,tracking,now):

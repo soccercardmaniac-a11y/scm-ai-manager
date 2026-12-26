@@ -336,7 +336,7 @@ require('node:test').test('One paid delivery + three held orders, quote, SPX boo
   assert.ok(await el('#release').isHidden());assert.ok(await el('#book').isHidden());
   await el('#printLabel').waitFor();
   assert.equal(calls.filter(c=>c.action==='book').length,2);
-  assert.deepEqual(calls.filter(c=>c.action==='book').at(-1),{op:'spxTicket',proof:{test:true},action:'book',confirm:'book',binding,ids:['o201'],channel:'direct',grams:750,quoteId,total:19000});
+  assert.deepEqual(calls.filter(c=>c.action==='book').at(-1),{op:'spxTicket',proof:{test:true},action:'book',confirm:'book',binding,ids:['o201'],channel:'direct',grams:750,quoteId,total:19000,syncSapo:true});
   assert.equal(calls.at(-1).op,'preview');
   assert.equal(await el('.booked .track').getAttribute('href'),url);
   assert.ok(await el('#book').isHidden());assert.ok(await el('#release').isHidden());
@@ -453,4 +453,119 @@ require('node:test').test('Keep Stack without ticket, missing address, consent a
   assert.deepEqual(calls.filter(c=>c.op==='spxTicket').at(-1),{proof:{test:true},op:'spxTicket',binding:'b'.repeat(32),ids:['o455'],action:'reset',confirm:'reset'});
   assert.deepEqual(errors,[])
  }finally{await browser.close()}
+});
+
+require('node:test').test('Sapo 2.1 is primary without SPX credentials, verifies offers, dimensions and a single grouped sync, including Stack consent',async t=>{
+ const browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined});
+ t.after(()=>browser.close());
+ const page=await browser.newPage({viewport:{width:1366,height:940}});
+ page.setDefaultTimeout(6000);
+ const binding='d'.repeat(32),quoteId='a'.repeat(32),ticket='f'.repeat(64),tracking='SPXVNTEST001';
+ const now=Math.floor(Date.now()/1000),calls=[],errors=[];
+ let mode='bundle',booked=false,handed=false,progress;
+ const sync=count=>({total:2,synced:count,review:2-count,pending:0,items:['#11','#12'].map((order,i)=>
+  ({order,state:i<count?'synced':'review',reason:i<count?'':'sapo_access'}))});
+ const rows=()=>['11','12'].map((id,i)=>{
+  const stack=!!i||mode==='stack';
+  return {id:(stack?'k':'o')+id,number:'#'+id,kind:stack?'stack':'ship',customer:'1',label:'Một khách',
+   lines:[{name:'Thẻ thử '+id,quantity:1}],state:handed?'sent':stack?'held':'ready',created:now-i,
+   ...(stack?{canPack:true,stackId:'h'+id}:{}),...(handed?{binding,sync:progress,tracking,carrier:'SPX Express'}:{})}
+ });
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.context().route('**/*',async route=>{
+  const req=route.request(),u=new URL(req.url());
+  const headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'content-type','Access-Control-Allow-Methods':'POST, OPTIONS'};
+  const json=x=>route.fulfill({headers,json:x});
+  if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
+  if(u.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><div id="host"></div><script type="module">import {mount} from "/s.js"; mount(document.querySelector("#host"),async force=>({test:force}))</script>'});
+  if(u.pathname==='/s.js')return route.fulfill({contentType:'text/javascript',body:read('shipping.js').replace('__SHIPPING_CSS__',()=>JSON.stringify(read('shipping.css')))});
+  if(u.pathname!=='/scm/auction/shipping'){errors.push(req.url());return route.abort()}
+  const payload=req.postDataJSON();calls.push(payload);
+  switch(payload.op){
+   case 'queue':return json({rows:rows(),page:1,now});
+   case 'preview':return json({binding,anchorId:'11',anchor:'#11',orders:['#11','#12'],lines:rows().flatMap(r=>r.lines),
+    stackOnly:mode==='stack',extraCount:1,includedStack:['#12'],sapoEligible:true,goodsValue:180000,shippingPaid:20000,cod:0,weightGrams:125,
+    recipient:{name:'Khách mẫu',phone:'0900000000',address:'Hà Nội'},
+    ...(booked?{tracking,carrier:'SPX Express',sync:progress,canSyncSapo:mode==='manual'&&!progress}:
+      {sapoUrl:'https://scmgroup.mysapo.net/admin/orders/11#scm-ship-spx',direct:{state:'draft',enabled:false,reason:'not_connected'}})});
+   case 'spxTicket':
+    if(payload.action==='book'){booked=true;progress=sync(1)}
+    return json({ticket});
+   case 'syncSapo':
+    progress=sync(handed?2:1);
+    return json({saved:true,tracking,sync:progress});
+   case 'send':handed=true;return json({saved:true,tracking,sync:progress});
+   default:errors.push(payload.op);return json({error:'service'})
+  }
+ });
+ await page.addInitScript(({quoteId})=>{
+  window.addEventListener('message',e=>{
+   if(e.data?.type!=='scm-spx-request')return;
+   const {action,requestId}=e.data;
+   const response={ok:true,type:'scm-spx-result',requestId};
+   if(action==='ping')Object.assign(response,{version:'2.1.0',dimensions:true});
+   if(action==='quote')Object.assign(response,{quoteId,base:22000,total:16000,discount:6000,voucher:'BEST',dimensions:'20 × 12 × 5 cm',
+    insured:180000,pickup:'Kho chính',offers:[{code:'BEST',total:16000,discount:6000},
+      {code:'PCT20',discount:window.invalid?7000:4400,total:window.invalid?15000:17600},{code:'PCT10',discount:2200,total:19800}]});
+   // Unknown transport response after the one booking. Recover by reading the parcel.
+   if(action==='book')Object.assign(response,{ok:false,message:'Mất kết nối.'});
+   window.postMessage(response,location.origin)
+  })
+ },{quoteId});
+ const el=s=>page.locator(s);
+ await page.goto('https://test.app/');
+ await el('.pack').click();await el('#verified').waitFor();
+ assert.match(await el('#sapoRecipient').innerText(),/Khách mẫu/);
+ assert.ok(await el('#directEditor').isHidden());assert.ok(await el('#handoff').isHidden());
+ assert.equal(await el('#grams').inputValue(),'125');
+ await el('#sapoDimensions summary').click();
+ await el('#sapoSize0').fill('20');await el('#verified').check();
+ assert.ok(await el('#quote').isDisabled());assert.ok(await el('#sizeWarning').isVisible());
+ await el('#sapoSize1').fill('12');await el('#sapoSize2').fill('5');
+ assert.ok(await el('#quote').isDisabled());
+ await el('#verified').check();await page.evaluate(()=>window.invalid=true);
+ await el('#quote').click();await el('#quoteStatus').getByText(/Không xác minh được/).waitFor();
+ assert.ok(await el('#book').isHidden());
+ await page.evaluate(()=>window.invalid=false);await el('#quote').click();await el('#book').waitFor();
+ assert.deepEqual(calls.at(-1).dimensions,[20,12,5]);
+ assert.match(await el('#voucher').innerText(),/Đã áp mã tốt nhất · BEST/);
+ await el('#otherOffers summary').click();
+ assert.match(await el('#otherOffers').innerText(),/PCT20[\s\S]*17.600₫[\s\S]*19.800₫/);
+ await el('#sapoSize1').fill('10');assert.ok(await el('#book').isHidden());assert.ok(!(await el('#verified').isChecked()));
+ await el('#sapoSize1').fill('12');await el('#verified').check();
+ await el('#quote').click();await el('#book').waitFor();
+ if(process.env.SCM_SHIP_SHOTS)await page.screenshot({path:process.env.SCM_SHIP_SHOTS+'/sapo21.png'});
+ for(const width of [320,375,600,835,1160]){
+  await page.setViewportSize({width,height:850});
+  assert.ok(await el('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth))
+ }
+ await el('#book').click();await el('#printLabel').waitFor();
+ const books=calls.filter(c=>c.action==='book');
+ assert.equal(books.length,1);assert.equal(books[0].syncSapo,true);
+ assert.deepEqual(books[0].dimensions,[20,12,5]);assert.equal(books[0].total,16000);
+ assert.equal(await el('#tracking').inputValue(),tracking);assert.ok(!(await el('#carrier').isEditable()));
+ assert.match(await el('#sapoSync').innerText(),/1\/2 đơn đã đồng bộ/);
+ await el('#sapoSync .retry-sync').click();await el('#sapoSync .sync-status').getByText(/Đang đối/).waitFor({state:'hidden'});
+ await el('#handed').check();await el('#send').click();await el('#status .track').waitFor();
+ assert.match(await el('#status').innerText(),/1\/2 đơn/);
+ await el('.toggle').click();assert.equal(await el('.sync-panel').count(),1);
+ await el('.retry-sync').click();await page.getByText(/Sapo đã đồng bộ 2\/2/).waitFor();
+ assert.equal(calls.filter(c=>c.op==='syncSapo').length,2);
+ assert.deepEqual(calls.at(-1),{op:'syncSapo',proof:{test:true},confirm:'syncSapo',tracking,binding});
+ mode='manual';handed=false;progress=null;
+ await el('#refresh').click();await el('.pack').click();await el('#syncCheck').waitFor();
+ assert.ok(await el('#sapoSync .retry-sync').isDisabled());
+ assert.equal(calls.filter(c=>c.op==='syncSapo').length,2);
+ await el('#syncCheck').check();await el('#sapoSync .retry-sync').click();
+ await el('#sapoSync strong').getByText(/1\/2 đơn/).waitFor();
+ assert.equal(calls.filter(c=>c.op==='syncSapo').length,3);
+ await el('#close').click();
+ mode='stack';booked=false;
+ await el('#refresh').click();await el('.pack').click();await el('#confirmStack').waitFor();
+ assert.ok(await el('#quote').isHidden());
+ await el('#confirmStack').check();await el('#verified').check();await el('#quote').click();
+ await el('#book').waitFor();assert.equal(calls.at(-1).confirmStack,true);
+ await el('#confirmStack').uncheck();await el('#confirmStack').check();
+ assert.ok(await el('#book').isHidden());assert.ok(await el('#quote').isDisabled());
+ assert.equal(calls.filter(c=>c.action==='book').length,1);assert.deepEqual(errors,[])
 });

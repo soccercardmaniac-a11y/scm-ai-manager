@@ -34,6 +34,13 @@ def _get(tx,binding):
     return plan
 
 
+def _unbooked(tx,key):
+    # A delayed refresh, reset, or a second tab must not open a second route
+    # to SPX after a tracking number is already reserved on either channel.
+    require(not ship.direct_spx.record(tx,key) and not tx.one(
+        'SELECT 1 FROM scma_sapo_ship_sync WHERE pack=? LIMIT 1',key),'spx_pending')
+
+
 def issue(secret,engine,actor,data):
     db=engine.db
     key,ids,action=data.get('binding'),data.get('ids'),data.get('action')
@@ -44,7 +51,8 @@ def issue(secret,engine,actor,data):
     if reset:require(auth.is_manager(secret,actor),'forbidden',403)
     with db.tx() as tx:
         plan=_get(tx,key)
-        require(not ship.direct_spx.record(tx,key),'spx_pending')
+        if action=='print':require(not ship.direct_spx.record(tx,key),'spx_pending')
+        else:_unbooked(tx,key)
         require(reset or plan['actor']==actor,'forbidden',403)
         require(sorted(ids)==json.loads(plan['selection']) and plan['expires']>db.now(),'expired')
         if reset:
@@ -58,7 +66,8 @@ def issue(secret,engine,actor,data):
                 and order.get('fulfillment_status') in ship.feed._OPEN and not order.get('cancelled_on')
                 and not order.get('refunds') and not order.get('closed_on') and ship.stack.buyer(order)==plan['customer'] and order.get('financial_status')=='paid','wrong_tracking')
         with db.tx() as tx:
-            require(_get(tx,key)==plan and not ship.direct_spx.record(tx,key),'changed')
+            require(_get(tx,key)==plan,'changed')
+            _unbooked(tx,key)
             require(tx.do('DELETE FROM scma_spx_lock WHERE pack=? AND created=?',key,lock['created']).rowcount==1,'changed')
             tx.do('DELETE FROM scma_spx_ticket WHERE pack=?',key)
             tx.do('UPDATE scma_pack SET expires=? WHERE id=?',db.now()+900,key)
@@ -67,13 +76,15 @@ def issue(secret,engine,actor,data):
     grams=data.get('grams')
     if action!='print':
         require(data.get('channel')=='direct' and type(grams) is int and 1<=grams<=50000,'invalid')
-        # Only use the paid delivery order as the carrier order. A Stack release
-        # address may differ from the delivery address of the old receipt.
-        require('o'+plan['anchor'] in ids,'ship_address')
+        if 'dimensions' in data:
+            dims=data['dimensions']
+            require(type(dims) is list and len(dims)==3 and
+                    all(type(n) is int and 1<=n<=60 for n in dims),'invalid')
+        require(type(data.get('syncSapo',False)) is bool,'invalid')
     if action=='book':
         require(type(data.get('quoteId')) is str and re.fullmatch('[0-9a-f]{32}',data['quoteId']) and
                 type(data.get('total')) is int and 0<=data['total']<=50000000,'invalid')
-    preview=ship._pack(secret,engine,actor,dict(op='preview',ids=ids))
+    preview=ship._pack(secret,engine,actor,dict(op='preview',ids=ids),verified={})
     require(preview['binding']==key and preview['anchorId']==plan['anchor'],'changed')
     payload=dict(order=plan['anchor'],binding=key)
     if action=='print':
@@ -84,14 +95,29 @@ def issue(secret,engine,actor,data):
         require(not preview.get('tracking') and not preview.get('spxPending'),'spx_pending')
         require(preview['recipient'] and preview['cod']==0 and type(preview['goodsValue']) is int
                 and preview['goodsValue']>0 and preview['sapoUrl'],'review')
+        # Sapo sends to its own address. Never silently use an old Stack
+        # recipient or substitute another contact for the verified destination.
+        require(preview.get('sapoEligible') is True and
+                (not preview['stackOnly'] or data.get('confirmStack') is True),'ship_address')
         payload.update(grams=grams,goods=preview['goodsValue'])
-        if action=='book':payload.update(quoteId=data['quoteId'],total=data['total'])
+        if 'dimensions' in data:payload['dimensions']=data['dimensions']
+        if action=='book':
+            payload.update(quoteId=data['quoteId'],total=data['total'])
+            if data.get('syncSapo') is True:
+                payload.update(syncSapo=True,orderCount=len(preview['orders']))
         else:payload.update(quoteId=secrets.token_hex(16))
     with db.tx() as tx:
         now=db.now()
         current=_get(tx,key)
         require(current['signature']==plan['signature'] and current['expires']>now,'changed')
-        if action!='print':require(not ship._spx_pending(tx,key),'spx_pending')
+        if action!='print':
+            _unbooked(tx,key)
+            require(not ship._spx_pending(tx,key),'spx_pending')
+        if action=='book':
+            quote=tx.one("""SELECT payload FROM scma_spx_ticket
+                      WHERE pack=? AND action='quoted' AND expires>?""",key,now)
+            quoted={k:v for k,v in payload.items() if k not in ('total','syncSapo','orderCount')}
+            require(quote and quoted==json.loads(quote['payload']),'spx_quote_expired')
         tx.do('DELETE FROM scma_spx_ticket WHERE expires<=? OR pack=?',now,key)
         return dict(ticket=_ticket(tx,key,action,payload,min(now+90,current['expires'])))
 
@@ -114,19 +140,28 @@ def redeem(secret,engine,data):
     payload=json.loads(row['payload'])
     if action=='arm':
         # Re-read all receipts after staff confirmation and before crossing the write boundary.
-        fresh=ship._pack(secret,engine,actor,dict(op='preview',ids=json.loads(plan['selection'])))
+        fresh=ship._pack(secret,engine,actor,dict(op='preview',ids=json.loads(plan['selection'])),verified={})
         require(fresh['binding']==key and fresh['goodsValue']==payload['goods'] and
+                fresh.get('sapoEligible') is True and
                 not fresh.get('tracking') and not fresh.get('spxPending'),'changed')
     with db.tx() as tx:
         now=db.now()
         require(_get(tx,key)==plan and plan['expires']>now and plan['anchor']==payload['order'],'changed')
         require(tx.do('DELETE FROM scma_spx_ticket WHERE digest=? AND expires>?',digest,now).rowcount==1,'expired')
-        if action!='print':require(not ship._spx_pending(tx,key),'spx_pending')
+        if action!='print':
+            _unbooked(tx,key)
+            require(not ship._spx_pending(tx,key),'spx_pending')
+        if action=='quote':
+            # Bind the redeemable offer to the exact parcel, grams and optional
+            # dimensions. This row is local only; no bearer token is given out.
+            _ticket(tx,key,'quoted',payload,min(now+240,plan['expires']))
         if action=='book':
             payload['arm']=_ticket(tx,key,'arm',payload,min(now+60,plan['expires']))
         if action=='arm':
             tx.do('INSERT INTO scma_spx_lock VALUES(?,?)',key,now)
             tx.do('UPDATE scma_pack SET expires=? WHERE id=?',now+172800,key)
             ship._event(tx,key,actor,'spx_attempt',now)
+            if payload.get('syncSapo') is True:
+                ship._event(tx,key,actor,'spx_sync_approved',now)
             return dict(armed=True)
         return payload
