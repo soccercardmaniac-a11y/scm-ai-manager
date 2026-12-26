@@ -22,6 +22,8 @@ from scm_winpay import provider_id
 
 SCHEMA = parcel_photos.SCHEMA + """;
 
+CREATE TABLE IF NOT EXISTS scma_shipping_refunded(
+ oid TEXT PRIMARY KEY, customer TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS scma_pack(
  id TEXT PRIMARY KEY,actor TEXT NOT NULL,customer TEXT NOT NULL,selection TEXT NOT NULL,
  anchor TEXT NOT NULL,signature TEXT NOT NULL,started INTEGER NOT NULL,expires INTEGER NOT NULL,
@@ -107,12 +109,28 @@ def _local(tx,remote,pictures=None,anchors=()):
     known=set()
     labels={r['customer_id']:r['_label'] for r in remote if r.get('_label')}
     by_order={str(o['id']):o for o in remote}
+    # Keep the terminal Sapo projection across pagination. Preserve the original
+    # receipt, audit history, inventory and any existing shipment or reservation.
+    refunded={i['oid']:i['customer'] for i in tx.rows('SELECT * FROM scma_shipping_refunded')}
+    for oid in list(refunded):
+        o=by_order.get(oid)
+        if o and o.get('customer_id')==refunded[oid] and o.get('financial_status')=='paid' and not o.get('cancelled_on') and not o.get('refunds'):
+            tx.do('DELETE FROM scma_shipping_refunded WHERE oid=?',oid)
+            del refunded[oid]
     for r in _rows(tx):
         oid=provider_id(r['oid'])
         known.add(oid)
         key='s'+r['shipment'] if r['shipment'] else 'k'+r['token']
         source=by_order.get(oid)
         same=source and source['customer_id']==r['customer']
+        if (r['state']=='kept' and not r['shipment'] and not r['bundled'] and oid not in anchors and
+                not locked(tx,key,0)):
+            if same and source.get('cancelled_on') and source.get('financial_status')=='refunded':
+                if oid not in refunded:
+                    tx.do('INSERT OR IGNORE INTO scma_shipping_refunded(oid,customer) VALUES(?,?)',oid,r['customer'])
+                    refunded[oid]=r['customer']
+                continue
+            if not source and refunded.get(oid)==r['customer']:continue
         tracking=r['tracking'] or r['bundled'] or ''
         carrier=r['carrier'] or ''
         if not tracking and same:
@@ -135,6 +153,9 @@ def _local(tx,remote,pictures=None,anchors=()):
             lines=[],tracking=tracking,carrier=carrier,_count=0,_n=r['n']))
         row['paid']=bool(row.get('paid',True) and same and source.get('financial_status')=='paid')
         if r['shipment'] and r['stage'] not in ('paid','accepted','sent'):row['paid']=False
+        if state=='review' and same and _unavailable(source):
+            row['reviewReason']='fulfillment' if (source.get('fulfillments') or
+                source.get('fulfillment_status') not in feed._OPEN) else 'receipt'
         if state=='held':row['stackId']='h'+oid
         if tracking and row['tracking']!=tracking:
             if row['tracking']:row['state']='review'
@@ -151,7 +172,7 @@ def _local(tx,remote,pictures=None,anchors=()):
         count,n=row.pop('_count'),row.pop('_n')
         if n and count!=n:row['state']='review'
         if row['state']=='review':
-            row['reviewReason']='stack_fee' if n and count==n and not row['paid'] else 'warehouse'
+            row.setdefault('reviewReason','stack_fee' if n and count==n and not row['paid'] else 'warehouse')
     return result,known
 
 
@@ -163,7 +184,6 @@ def preflight(engine):
         if not _staff(engine,cid):
             engine.info['shipping_desk']='check_account'
             return
-        _owner_checkout_repair(engine)
         counts_by_source={}
         remote,_=feed.recent(engine,diagnostics=counts_by_source)
         with engine.db.tx() as tx:
@@ -184,11 +204,21 @@ def preflight(engine):
             except Stop as e:check=e.reason
             except Exception:check='read_error'
         reasons=Counter(r.get('reviewReason','other') for r in queue+list(local.values()) if r and r['state']=='review')
-        print('SCM SHIP REASONS',dict(reasons),flush=True)
+        approvals=Counter(r['state'] for r in queue if r and r.get('paymentApproval'))
+        print('SCM SHIP REASONS',dict(reasons),'reviewed',dict(approvals),flush=True)
         print('SCM SHIP CHECK',counts_by_source,len(remote),dict(counts),check,flush=True)
         engine.info['shipping_desk']='ready'
-        try:_retail_readiness(engine,remote)
-        except Exception:pass
+        # Exercise the real provider's field projection without touching old orders.
+        # No IDs, amounts, addresses, product data or mail content in the report.
+        pending=next((r for r in queue if r and r['state']=='unpaid' and r['id'].startswith('o')),None)
+        if pending:
+            try:
+                import scm_retail_timeout as policy
+                with engine.provider.client() as c:o,rows=policy._read(engine.provider,c,pending['id'][1:])
+                with engine.db.tx() as tx:retail=policy.is_retail(tx,o)
+                print('SCM RETAIL SAMPLE',dict(retail=retail,clear=policy._no_funds(o,rows),
+                       email=bool(policy.mail.prepare(o))),flush=True)
+            except Exception:pass
     except Exception:
         engine.info['shipping_desk']='check_source'
 
@@ -825,67 +855,3 @@ def handle(secret,engine,info,data):
         require(set(data)<={'op','page','proof'},'invalid')
         return _queue(engine,actor,data.get('page',1),owner=owner)
     return _pack(secret,engine,actor,data)
-
-def _owner_checkout_repair(engine):
-    """Pinned release-only decisions. Strip after read-back. Never change Sapo."""
-    import traceback
-    import scm_receipt_fix as fix
-    from scm_evidence import instant
-    from scm_review import _read as full_pair
-    for _ in range(30):
-        if scm_desk.ready(engine):break
-        time.sleep(1)
-    if not scm_desk.ready(engine) or not engine.db.bid_mode:return
-    db=engine.db
-    for key,opened,spec in [
-        ('A','2026-12-25T08:26:00+07:00',dict(oid='469026912',number='1045',prices=[60000],
-                total=80000,reason='owner_confirmed')),
-        ('B','2026-12-25T23:09:00+07:00',dict(oid='470416447',number='1048',
-                prices=[160000,170000,560000,680000],total=1520000,reason='owner_discount',
-                coupon='SCMNEW50',discount=50000))]:
-        d={'slot':key}
-        try:
-            with engine.provider.client() as c:o,rows=full_pair(engine.provider,c,spec['oid'])
-            codes=o.get('discount_codes') or []
-            d.update(coupon=bool(codes and type(codes[0]) is dict and str(codes[0].get('code','')).upper()=='SCMNEW50'),
-                     count=len(codes),name=str(o.get('name')).lstrip('#')==spec['number'],
-                     date=instant(opened)<=instant(o['created_on'])<instant(opened)+60)
-            with db.tx() as tx:
-                require(d['date'] and scm_desk.ready(engine) and db is engine.db,'review')
-                d['action']=fix.apply(tx,o,rows,db.now(),**spec)
-                d['projection']=feed.summary(tx,feed._project(o),db.now())['state']
-            order=_read(engine,spec['oid'])
-            with db.tx() as tx:
-                r=feed.verify(tx,order,db.now())
-                d['verified']=r['state']=='ready' and r['paid'] and r['paymentApproval']==spec['reason']
-                d['items']=len(r['lines'])
-        except Exception as e:
-            d['stop']=type(e).__name__+':'+'.'.join(f.name+str(f.lineno) for f in traceback.extract_tb(e.__traceback__)[-5:])
-        print('SCM DECISION',d,flush=True)
-
-
-def _retail_readiness(engine,remote):
-    import scm_retail_timeout as retail
-    import traceback
-    db=engine.db
-    oids=[str(o['id']) for o in remote if o.get('financial_status')=='pending' and not o.get('cancelled_on')]
-    for oid in oids[:3]:
-        try:
-            with engine.provider.client() as c:o,rows=retail._read(engine.provider,c,oid)
-            d=dict(clear=retail._no_funds(o,rows),pending=retail._candidate(o,1,db.now()),
-                 outstanding=vnd(o.get('total_outstanding'))==vnd(o.get('total_price')),
-                 zero=vnd(o.get('total_outstanding'))==0,address=bool(retail.mail.prepare(o)),active=retail._active(engine))
-            with db.tx() as tx:d.update(retail=retail.is_retail(tx,o))
-            print('SCM RETAIL GATE',d,flush=True)
-        except Exception as e:print('SCM RETAIL GATE',type(e).__name__,traceback.extract_tb(e.__traceback__)[-1].lineno,flush=True)
-    by_order={str(o['id']):o for o in remote}
-    with db.tx() as tx:
-        flags=set()
-        for r in _rows(tx):
-            source=by_order.get(provider_id(r['oid']))
-            same=source and source['customer_id']==r['customer']
-            flags.add((bool(r['valid']),bool(same),bool(same and _unavailable(source)),_paid_source(tx,r),
-                       r['stage'] if r['stage'] in ('paid','ready','pending','review','sent','accepted') else '-',
-                       r['state'] if r['state'] in ('kept','requested','collected') else '-'))
-        print('SCM STACK GATE',sorted(flags),flush=True)
-

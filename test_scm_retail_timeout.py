@@ -202,3 +202,34 @@ class RetailTimeout(unittest.TestCase):
         self.tick(8)
         self.assertEqual(len(self.feed.posts),1)
         self.sent.assert_not_called()
+
+    def test_resend_retries_the_same_message_with_one_key_and_rechecks_funds(self):
+        self.sent.side_effect=['retry','sent']
+        self.feed.add()
+        self.now+=900
+        self.tick(5)
+        self.assertEqual(len(self.feed.posts),1)
+        self.assertEqual(self.sent.call_count,2)
+        self.assertEqual(*self.sent.call_args_list)
+        with self.db.tx() as tx:
+            self.assertEqual(tx.one('SELECT state FROM scma_retail_expiry')['state'],'sent')
+
+    def test_late_payment_blocks_the_pending_email_retry(self):
+        self.feed.add()
+        self.now+=900
+        self.sent.side_effect=['retry','sent']
+        self.tick(1)
+        self.feed.rows['8002']=[dict(id=21,order_id=8002,kind='sale',status='success')]
+        self.tick()
+        self.sent.assert_called_once()
+        self.assertTrue(self.engine.info['retail_timeout']['needs_review'])
+
+    def test_persistent_cutover_and_ordinary_query_budget(self):
+        self.now+=3600
+        full_page=[self.feed.add(created_on=iso(T+20),financial_status='paid') for _ in range(100)]
+        with patch.object(self.feed,'read',side_effect=lambda *a,**kw:
+            dict(orders=full_page if kw['page']==1 else [])) as read:
+            self.tick(3)
+            self.assertEqual([f.kwargs['page'] for f in read.call_args_list],[1,2,1,1])
+        with self.db.tx() as tx:
+            self.assertEqual(tx.one('SELECT started FROM scma_retail_policy')['started'],T+1)

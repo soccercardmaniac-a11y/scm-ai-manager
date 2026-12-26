@@ -209,7 +209,12 @@ def sweep(engine):
         # Always inspect its plain orders feed. No customer fields are logged or stored.
         candidates=[]
         seen=set()
-        for page in range(1,6):
+        # Most polls stop at the newest page. Every five minutes, also
+        # rotate through older pages for delayed records or a service restart.
+        deep=now>=getattr(engine,'_expiry_rescan',0)
+        cursor=getattr(engine,'_expiry_cursor',2) if deep else 2
+        page=1
+        for _ in range(5):
             batch=api.read(c,'orders.json',limit=100,page=page)['orders']
             if not isinstance(batch,list) or len(batch)>100:raise ValueError('order feed')
             for o in batch:
@@ -221,10 +226,18 @@ def sweep(engine):
                 with db.tx() as tx:
                     if tx.one('SELECT 1 FROM scma_retail_expiry WHERE oid=?',oid) or not is_retail(tx,o):continue
                 candidates.append((oid,created))
-            if len(batch)<100 or all(0<instant(o.get('created_on'))<start for o in batch):break
+            if len(batch)<100 or all(0<instant(o.get('created_on'))<start for o in batch):
+                if deep:engine._expiry_cursor=2
+                break
+            recent=any(instant(o.get('created_on'))>=now-2*PERIOD for o in batch)
+            if not deep and not recent:break
+            page=page+1 if recent else max(cursor,page+1)
+        else:
+            if deep:engine._expiry_cursor=page
+        if deep:engine._expiry_rescan=now+300
         # New orders get priority over ambiguous receipts, which are rechecked
         # infrequently and never block other customers. No persistent contact data.
-        later={k:v for k,v in getattr(engine,'_expiry_backoff',{}).items() if k in seen and v>now}
+        later={k:v for k,v in getattr(engine,'_expiry_backoff',{}).items() if v>now}
         engine._expiry_backoff=later
         processed=0
         for oid,created in sorted(candidates,key=lambda pair:-pair[1]):
@@ -246,7 +259,8 @@ def sweep(engine):
 
 def worker(engine):
     while engine.db:
+        started=time.monotonic()
         try:sweep(engine)
         except Exception:
             engine.info['retail_timeout']=dict(seconds=PERIOD,auto_cancel=False,state='retry')
-        time.sleep(POLL)
+        time.sleep(max(2,POLL-(time.monotonic()-started)))

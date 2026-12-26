@@ -281,6 +281,28 @@ class Parcels(unittest.TestCase):
                 self.assertFalse(any(r.get('canPack') for r in self.act()['rows'] if r['number']=='#501'))
                 with self.assertRaises(Stop):self.act('preview',ids=['h501'])
 
+    def test_closed_refunded_stack_is_not_an_open_hold_or_a_shipping_candidate(self):
+        self.f.source.update(financial_status='partially_refunded',refunds=[dict(id=99)])
+        rows=[r for r in self.act()['rows'] if r['kind']=='stack']
+        self.assertEqual(len(rows),4)
+        self.assertTrue(all(r['state']=='review' and r['reviewReason']=='receipt' for r in rows))
+        self.f.source.update(financial_status='refunded',cancelled_on=self.f.source['paid_on'])
+        self.assertEqual([r['number'] for r in self.act()['rows']],['#601'])
+        with self.db.tx() as tx:
+            self.assertFalse(pack._local(tx,[])[0])
+            self.assertEqual(tx.one("SELECT COUNT(*) n FROM scma_partner_stack WHERE state='kept'")['n'],4)
+        parcel=self.act('preview',ids=['o601'])
+        self.assertEqual(parcel['orders'],['#601'])
+        self.assertEqual(parcel['extraCount'],0)
+        with self.assertRaises(Stop):self.act('preview',ids=['h501'])
+
+    def test_existing_stack_request_is_still_visible_if_source_refunded(self):
+        self.f.paid()
+        self.f.source.update(financial_status='refunded',cancelled_on=self.f.source['paid_on'],refunds=[dict(id=99)])
+        rows=[r for r in self.act()['rows'] if r['kind']=='stack']
+        self.assertEqual(len(rows),1)
+        self.assertEqual(rows[0]['state'],'review')
+
     def test_mirrored_stack_already_fulfilled_on_sapo_is_tracking_only(self):
         self.f.source.update(fulfillment_status='fulfilled',fulfillments=[dict(status='success',
              tracking_number='SPX5000',tracking_company='SPX Express')])
