@@ -747,7 +747,7 @@ const paths={
    await refreshTool();tell('Đã ghi sổ khoản thanh toán cho đối tác.','good')
   }
   const feeText='20.000₫',shipFee=20000;
-  const shipStates={preparing:'Đang tạo yêu cầu',ready:'Chờ thanh toán phí ship',pending:'Chờ xác nhận phí ship',paid:'Đã trả phí · Chờ SCM đóng gói',accepted:'SCM đang đóng gói',sent:'Đã gửi hàng',review:'SCM đang đối soát'};
+  const shipStates={booked:'Đã tạo vận đơn · Chờ bàn giao',preparing:'Đang tạo yêu cầu',ready:'Chờ thanh toán phí ship',pending:'Chờ xác nhận phí ship',paid:'Đã trả phí · Chờ SCM đóng gói',accepted:'SCM đang đóng gói',sent:'Đã gửi hàng',review:'SCM đang đối soát'};
   const shipToken=value=>typeof value==='string'&&/^[0-9a-f]{32}$/.test(value);
   const canShip=r=>r.state==='kept'&&!r.ship&&shipToken(r.id)&&typeof r.warehouseKey==='string'&&r.warehouseKey;
   const linesHtml=lines=>lines.map(l=>`<div class="spread"><b class="detail">${esc(l.name)}${l.variant?' · '+esc(l.variant):''}</b><span>× ${Number(l.quantity)}</span></div>`).join('');
@@ -816,6 +816,7 @@ const paths={
   }
   function shipActions(ship,mine){
    const {id,state:s,fee,count,carrier,tracking}=ship;
+   if(mine&&s==='booked'&&tracking)return `<section class="rule tight">SPX Express · <b class="ship-tracking">${trackingHTML(tracking,'SPX Express')}</b></section>`;
    if(ship.bundled===true&&s==='sent'&&tracking){
     return `<section class="rule tight"><b>Gửi cùng đơn giao ngay · Không thu thêm phí</b>
      <p>Đơn vị vận chuyển · ${esc(carrier)}</p><p>Mã vận đơn · <b class="ship-tracking">${trackingHTML(tracking,carrier)}</b></p></section>`
@@ -982,6 +983,10 @@ const paths={
    const name=mine?'':scm?'SCM Hobby Store':data.partners?.find(x=>x.id===id)?.name||data.name;
    const filter=`<form class="spread" id="filter"><label class="detail">Mã tài khoản khách hàng<input name="customer" inputmode="numeric" maxlength="19" pattern="[0-9]*" value="${esc(customer)}" placeholder="Tất cả khách hàng"></label><button>Lọc theo khách</button>${customer?btn('stack','Bỏ lọc','back',id):''}</form>`;
    const sync=`<details><summary>Thêm đơn Keep Stack bán sẵn của SCM</summary><form id="sync" class="spread"><label class="detail">ID đơn trong đường dẫn quản trị Sapo<input required inputmode="numeric" maxlength="19" name="orderId" pattern="[0-9]+" placeholder="ID nội bộ, khác số đơn #"></label><button>Đồng bộ đơn</button></form><small>Chỉ nhận đơn Keep Stack đã thanh toán, có tài khoản khách và có hàng của SCM.</small></details>`;
+   const tracking=mine&&s.parcels?.length?`<section class="panel stack"><h2>Vận đơn SPX gần đây</h2>
+     ${s.parcels.map(p=>`<div class="spread rule"><div class="detail tight"><strong>${esc(p.orders.join(' · '))}</strong>
+      <small>${p.sent?'Đã bàn giao cho hãng':'Đã tạo vận đơn · Chờ bàn giao'}</small></div>
+      <b class="ship-tracking">${trackingHTML(p.tracking,'SPX Express')}</b></div>`).join('')}</section>`:'';
    const seen=new Set();
    const shipment=r=>{
     if(!r.ship||seen.has(r.ship.id))return '';
@@ -993,7 +998,7 @@ const paths={
     </div>`;
    const progress=r=>r.ship?(['accepted','paid'].includes(r.ship.state)&&r.ship.ready===false?'Đã nhận yêu cầu · Đang gom hàng':shipStates[r.ship.state]||'Cần kiểm tra'):r.ready===false&&r.state==='kept'?'SCM đang gom hàng':stages[r.state];
    paint(`${toMain()}${header(mine?'Keep Stack của tôi':'Keep Stack · '+name,mine?'Yêu cầu ship ngay hoặc hẹn lấy tại SCM khi hàng đã sẵn sàng.':'Đối chiếu khách và từng đơn trước khi giao. Chỉ gửi hàng sau khi đã thu phí ship.',refreshControl())}
-    <div class="stack">${mine?shipIntro(s):`<section class="panel stack">${filter}${scm?sync:''}</section>`}
+    <div class="stack">${tracking}${mine?shipIntro(s):`<section class="panel stack">${filter}${scm?sync:''}</section>`}
     ${s.rows.map(r=>`<article class="panel stack"><div class="spread"><div class="tight"><h3>${mine?'SCM Hobby Store':esc(r.warehouse)} · ${esc(r.number)}</h3><small>${mine?'':'Khách #'+esc(r.customer)+' · '}${vn(r.created)}</small></div>${pill(progress(r),r.ready===false||r.ship?.ready===false||r.state==='requested'?'amber':'green')}</div>
     ${shipToken(r.ship?.id)?`<small>Kiện #${r.ship.id.slice(0,8).toUpperCase()}</small>`:''}
     <div class="tight rule">${linesHtml(r.lines)}</div>${shipment(r)}${actions(r)}</article>`).join('')||empty('box','Chưa có đơn phù hợp',mine?'Đơn Keep Stack sẽ xuất hiện sau khi SCM xác nhận thanh toán.':'Đơn Keep Stack của kho sẽ xuất hiện sau khi xác nhận giữ hàng.')}

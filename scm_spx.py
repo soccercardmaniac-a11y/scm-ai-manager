@@ -44,6 +44,7 @@ def issue(secret,engine,actor,data):
     if reset:require(auth.is_manager(secret,actor),'forbidden',403)
     with db.tx() as tx:
         plan=_get(tx,key)
+        require(not ship.direct_spx.record(tx,key),'spx_pending')
         require(reset or plan['actor']==actor,'forbidden',403)
         require(sorted(ids)==json.loads(plan['selection']) and plan['expires']>db.now(),'expired')
         if reset:
@@ -57,7 +58,7 @@ def issue(secret,engine,actor,data):
                 and order.get('fulfillment_status') in ship.feed._OPEN and not order.get('cancelled_on')
                 and not order.get('refunds') and not order.get('closed_on') and ship.stack.buyer(order)==plan['customer'] and order.get('financial_status')=='paid','wrong_tracking')
         with db.tx() as tx:
-            require(_get(tx,key)==plan,'changed')
+            require(_get(tx,key)==plan and not ship.direct_spx.record(tx,key),'changed')
             require(tx.do('DELETE FROM scma_spx_lock WHERE pack=? AND created=?',key,lock['created']).rowcount==1,'changed')
             tx.do('DELETE FROM scma_spx_ticket WHERE pack=?',key)
             tx.do('UPDATE scma_pack SET expires=? WHERE id=?',db.now()+900,key)

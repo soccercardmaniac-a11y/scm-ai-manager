@@ -1,0 +1,268 @@
+"""Copy one confirmed external SPX label to the physical Sapo Web receipts.
+
+Only the server's sealed parcel can enqueue these writes. Sapo Web's manual
+fulfillment can mark the receipt fulfilled immediately. It must never be used
+to infer physical handoff, delivery or eligibility for partner payouts.
+See https://support.sapo.vn/fulfillment/ (custom tracking URL and company).
+"""
+import hashlib
+import json
+import re
+import time
+
+import httpx
+from scm_partner_orders import _delivery, _needs_time, _qr_time
+import scm_partner_stack as stack
+import scm_shipping_orders as feed
+from scm_evidence import canonical_id, instant, vnd
+from scm_identity import ADMIN, Stop, require
+from scm_winpay import provider_id
+
+
+SCHEMA = """
+CREATE TABLE IF NOT EXISTS scma_sapo_ship_sync(
+ oid TEXT PRIMARY KEY, pack TEXT NOT NULL REFERENCES scma_pack(id),
+ label TEXT NOT NULL, tracking TEXT NOT NULL, fingerprint TEXT NOT NULL,
+ state TEXT NOT NULL CHECK(state IN ('pending','synced','review')), reason TEXT NOT NULL,
+ attempted INTEGER NOT NULL DEFAULT 0, checks INTEGER NOT NULL DEFAULT 0,
+ due BIGINT NOT NULL, updated BIGINT NOT NULL);
+CREATE INDEX IF NOT EXISTS scma_sync_due ON scma_sapo_ship_sync(state,due);
+CREATE INDEX IF NOT EXISTS scma_sync_tracking ON scma_sapo_ship_sync(tracking);
+CREATE INDEX IF NOT EXISTS scma_sync_pack ON scma_sapo_ship_sync(pack)
+"""
+CARRIER = 'SPX Express'
+_BACKOFF = (15, 60, 180, 600)
+
+
+def status(tx, pack):
+    items = tx.rows("""SELECT label AS "order",state,reason FROM scma_sapo_ship_sync
+        WHERE pack=? ORDER BY oid""", pack)
+    return dict(total=len(items), items=items, **{
+        state: sum(item['state'] == state for item in items)
+        for state in ('synced','pending','review')})
+
+
+def _label(o, oid):
+    s = str(o.get('name') or o.get('order_number') or '').lstrip('#')
+    return '#' + (s if re.fullmatch('[a-zA-Z_-]{0,8}[0-9]{1,22}', s) else oid)
+
+
+def _reserved(tx, pack, customer):
+    """An order can have several internal lots. Never fulfill a subset as a whole."""
+    counts = {}
+    for item in tx.rows("SELECT item FROM scma_pack_item WHERE pack=?", pack):
+        key = item['item']
+        if key.startswith('o'):
+            counts[key[1:]] = None    # SCM only offers a full immediate order.
+        if key.startswith('k'):
+            r = tx.one('SELECT * FROM scma_partner_stack WHERE token=?', key[1:])
+            require(r and r['customer'] == customer and r['valid'] and
+                    r['state'] == 'kept' and stack.ready(tx, r), 'changed')
+            oid = provider_id(r['oid'])
+            counts[oid] = counts.get(oid, 0) + sum(i['quantity'] for i in json.loads(r['lines']))
+    return counts
+
+
+def _seal(o, oid, customer):
+    """Bind Sapo line IDs, not SKU, display order number, or a client projection."""
+    require(canonical_id(o['id']) == oid and stack.buyer(o) == customer
+            and o['currency'] == 'VND' and o['source_name'] == 'web' and not o.get('test')
+            and o['financial_status'] == 'paid' and o['cancelled_on'] is None
+            and not o.get('refunds') and vnd(o['total_price']) > 0, 'changed')
+    paid = instant(o.get('paid_on') or o.get('_receipt_at'))
+    require(0 < instant(o.get('created_on')) <= paid, 'changed')
+    method = _delivery(o)
+    require(method in ('ship','stack') and type(o['line_items']) is list and o['line_items'], 'changed')
+    lines = {}
+    for line in o['line_items']:
+        lid = canonical_id(line.get('id'))
+        require(lid and lid not in lines and line['requires_shipping'] is True and not line.get('gift_card')
+                and type(line['quantity']) is int and line['quantity'] > 0
+                and line.get('fulfillment_service') in (None,'','manual')
+                and canonical_id(line.get('variant_id')) and vnd(line.get('price')) >= 0, 'changed')
+        lines[lid] = [line['quantity'], str(line['variant_id']), str(line.get('product_id')),
+                      line.get('sku'), vnd(line['price'])]
+    # Only hash the original receipt destination. Edits for this specific
+    # carrier label need not overwrite the address on the customer's orders.
+    address = o.get('shipping_address') or {}
+    recipient = [address.get(k) or address.get(k+'_name') for k in
+                 ('name','full_name','last_name','first_name','phone','address1','address2','ward','district','city','province')]
+    evidence = [customer,oid,method,recipient,vnd(o['total_price']),vnd(o.get('total_discounts',0)),
+                vnd(o['shipping_lines'][0]['price']),paid,lines]
+    return hashlib.sha256(json.dumps(evidence, sort_keys=True).encode()).hexdigest()
+
+
+def _open(o):
+    require(o['fulfillment_status'] in feed._OPEN and o['closed_on'] is None
+            and not o.get('fulfillments'), 'partial')
+    for line in o['line_items']:
+        require(line.get('fulfillment_status') in feed._OPEN and not line.get('fulfilled_quantity')
+                and line.get('fulfillable_quantity',line['quantity']) == line['quantity'], 'partial')
+
+
+def enqueue(tx, pack, customer, orders, tracking, now):
+    """Called inside the transaction recording the SPX label, before releasing Stack.
+
+    A missing line ID or an incomplete order is a reconciliation problem, not
+    permission to discard a successful external booking and create another.
+    """
+    require(canonical_id(customer) == customer and type(orders) is dict and orders
+            and all(canonical_id(k) == k for k in orders)
+            and type(tracking) is str and re.fullmatch('[A-Z0-9][A-Z0-9-]{3,49}',tracking), 'invalid')
+    require(tx.one('SELECT 1 FROM scma_pack WHERE id=? AND customer=? AND (tracking IS NULL OR tracking=?)',
+                   pack, customer, tracking), 'changed')
+    old = tx.rows('SELECT oid,tracking FROM scma_sapo_ship_sync WHERE pack=?',pack)
+    if old:
+        require({r['oid'] for r in old} == set(orders) and all(r['tracking']==tracking for r in old), 'changed')
+        return status(tx,pack)
+    require(not tx.one('SELECT 1 FROM scma_sapo_ship_sync WHERE tracking=?', tracking), 'duplicate')
+    try:
+        counts = _reserved(tx, pack, customer)
+        require(set(counts) == set(orders), 'partial')
+    except (Stop,ValueError,KeyError,TypeError):
+        counts = {}
+    for oid,o in orders.items():
+        reason = fingerprint = ''
+        try:
+            require(oid in counts, 'partial')
+            fingerprint = _seal(o,oid,customer)
+            _open(o)
+            require(counts[oid] is None or counts[oid] == sum(i['quantity'] for i in o['line_items']), 'partial')
+            require((counts[oid] is None) == (_delivery(o) == 'ship'), 'changed')
+        except Stop as exc:
+            reason = exc.reason
+        except (TypeError,KeyError,ValueError,AttributeError):
+            reason = 'changed'
+        require(not tx.one('SELECT 1 FROM scma_sapo_ship_sync WHERE oid=?',oid), 'duplicate')
+        tx.do("""INSERT INTO scma_sapo_ship_sync
+              (oid,pack,label,tracking,fingerprint,state,reason,due,updated) VALUES(?,?,?,?,?,?,?,?,?)""",
+              oid,pack,_label(o,oid),tracking,fingerprint,'review' if reason else 'pending',reason,now,now)
+    return status(tx,pack)
+
+
+def _observed(api, client, row):
+    oid, code = row['oid'], row['tracking']
+    o = api.read(client, 'orders/'+oid+'.json')['order']
+    if _needs_time(o):
+        o['_receipt_at'] = _qr_time(api,client,oid,o)
+    require(_seal(o,oid,row['customer']) == row['fingerprint'], 'changed')
+    if o.get('fulfillments') is None:
+        o['fulfillments'] = api.read(client,'orders/'+oid+'/fulfillments.json')['fulfillments']
+    require(type(o['fulfillments']) is list, 'changed')
+    if not o['fulfillments']:
+        _open(o)
+        return o
+    require(feed._tracking(o).upper() == code, 'wrong_tracking')
+    f = o['fulfillments'][0]
+    require(f.get('status') in ('pending','open','success','in_transit','fulfilled')
+            and f.get('service') in (None,'manual') and
+            (f.get('order_id') is None or canonical_id(f['order_id']) == oid)
+            and feed.tracking_url(code,feed._carrier(o)), 'wrong_tracking')
+    require(o['fulfillment_status'] in (*feed._OPEN,'fulfilled'), 'partial')
+    if f.get('line_items'):
+        def units(lines):
+            return sorted((str(x['id']),x['quantity']) for x in lines)
+        require(units(f['line_items']) == units(o['line_items']), 'partial')
+    else:
+        require(o['fulfillment_status']=='fulfilled', 'partial')
+    return None  # Exact external tracking already attached. No PUT and no POST.
+
+
+def _post(client, oid, o, tracking):
+    # An explicit manual fulfillment records existing external tracking only.
+    # No Sapo carrier, payment, product, stock adjustment or completion API.
+    fulfillment = dict(service='manual', tracking_company=CARRIER, tracking_number=tracking,
+        tracking_url=feed.tracking_url(tracking,CARRIER), notify_customer=False,
+        line_items=[dict(id=int(i['id']),quantity=i['quantity']) for i in o['line_items']])
+    response = client.post(ADMIN+'orders/'+oid+'/fulfillments.json',
+                           json={'fulfillment':fulfillment}, timeout=8)
+    if response.status_code in (401,403):
+        return 'sapo_access'
+    if 400 <= response.status_code < 500 and response.status_code not in (408,429):
+        return 'sapo_refused'
+    return 'sapo_unknown'
+
+
+def _process(engine, row):
+    db,api = engine.db,engine.provider
+    oid,check = row['oid'],row['checks']
+    reason = 'sapo_unknown' if row['attempted'] else 'sapo_unavailable'
+    if not row['fingerprint']:
+        return 'review',row['reason'] or 'changed'
+    try:
+        with api.client() as c:
+            o = _observed(api,c,row)
+            if not o:
+                return 'synced',''
+            if row['state'] == 'review':
+                return 'review',row['reason']
+            if not row['attempted']:
+                # Durable fence BEFORE the network call. A timeout, worker crash,
+                # or a delayed Sapo response can only lead to more reads.
+                with db.tx() as tx:
+                    require(tx.do("""UPDATE scma_sapo_ship_sync SET attempted=1
+                        WHERE oid=? AND checks=? AND state='pending' AND attempted=0""",
+                        oid,check).rowcount == 1, 'changed')
+                reason = 'sapo_unknown'
+                reason = _post(c,oid,o,row['tracking'])
+                if not _observed(api,c,row):
+                    return 'synced',''
+    except Stop as exc:
+        return 'review',exc.reason
+    except httpx.HTTPStatusError as exc:
+        if exc.response.status_code in (401,403):
+            return 'review','sapo_access'
+    except Exception:
+        # Provider errors may contain addresses, credentials, or response
+        # bodies. Never persist or send the exception back to a staff screen.
+        pass
+    if row['state']=='review':
+        return 'review',row['reason']
+    if reason in ('sapo_access','sapo_refused') or check > len(_BACKOFF):
+        return 'review',reason
+    return 'pending',reason
+
+
+def _run(engine, pack, limit):
+    db = engine.db
+    deadline = time.monotonic()+5
+    with db.tx() as tx:
+        query = "state='pending' AND due<=?"
+        params = [db.now()]
+        if pack is not None:
+            query = 'pack=? AND (('+query+") OR state='review')"
+            params.insert(0,pack)
+        due = tx.rows('SELECT oid FROM scma_sapo_ship_sync WHERE '+query+
+                      " ORDER BY CASE WHEN state='pending' THEN 0 ELSE 1 END,due,oid LIMIT ?",*params,limit)
+    for entry in due:
+        if time.monotonic() >= deadline:
+            break
+        oid = entry['oid']
+        with db.tx() as tx:
+            now = db.now()
+            row = tx.one("""SELECT s.*,p.customer FROM scma_sapo_ship_sync s
+                JOIN scma_pack p ON p.id=s.pack WHERE s.oid=?""",oid)
+            if not row or row['state']=='synced' or (row['state']=='pending' and row['due']>now):
+                continue
+            row['checks'] += 1
+            tx.do('UPDATE scma_sapo_ship_sync SET checks=?,due=?,updated=? WHERE oid=?',
+                  row['checks'],now+90,now,oid)
+        state,reason = _process(engine,row)
+        with db.tx() as tx:
+            now = db.now()
+            delay = _BACKOFF[row['checks']-1] if state=='pending' else 0
+            tx.do("""UPDATE scma_sapo_ship_sync SET state=?,reason=?,due=?,updated=?
+                WHERE oid=? AND checks=?""",state,reason,now+delay,now,oid,row['checks'])
+
+
+def sync(engine,pack):
+    """Bounded pickup for one confirmed parcel. Reviews can only be re-read."""
+    require(type(pack) is str and pack,'invalid')
+    _run(engine,pack,8)
+    with engine.db.tx() as tx:
+        return status(tx,pack)
+
+
+def reconcile(engine):
+    """Scheduled catch-up outside the order or auction transaction."""
+    _run(engine,None,4)

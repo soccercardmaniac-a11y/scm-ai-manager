@@ -980,7 +980,8 @@ def install(mcp,secret,engine,info):
             try:data=json.loads(buf)
             except (UnicodeError,ValueError,RecursionError):raise Stop('invalid',400)
             if handler is scm_shipping.handle and int(size)>4096:
-                require(type(data) is dict and data.get('op')=='saveParcelPhoto','photo_total',413)
+                require(type(data) is dict and (data.get('op')=='saveParcelPhoto' or
+                     data.get('op')=='directSPX' and len(buf)<=12288),'photo_total',413)
             result=await run_in_threadpool(handler,secret,engine,info,data)
             return JSONResponse(result,headers=headers)
         except Stop as exc:

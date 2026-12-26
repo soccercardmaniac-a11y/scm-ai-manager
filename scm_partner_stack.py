@@ -221,10 +221,25 @@ def _list(tx,cid,owner,data):
             if combined:row['ship']=dict(combined,state='sent',bundled=True,fee=0,ready=True)
         if mine:
             row.update(canRate=False)
+            if r['state']=='kept':
+                label=tx.one('''SELECT d.tracking,d.pack FROM scma_spx_direct d
+                        JOIN scma_pack p ON p.id=d.pack JOIN scma_pack_item i ON p.id=i.pack
+                        WHERE p.sent IS NULL AND p.customer=? AND i.item=? AND d.state='booked' ''',
+                        cid,'k'+r['token'])
+                if label:row['ship']=dict(state='booked',tracking=label['tracking'],
+                                  id=label['pack'],carrier='SPX Express',ready=True)
         else:
             row.update(customer=r['customer'],warehouse=r['name'] or 'SCM Hobby Store')
         result.append(row)
-    return dict(rows=result,more=len(rows)>PAGE,page=page)
+    out=dict(rows=result,more=len(rows)>PAGE,page=page)
+    if mine and page==1:
+        # Never return labels from another account, or the recipient or pickup address.
+        parcels=tx.rows('''SELECT d.tracking,d.receipts,p.sent FROM scma_pack p JOIN scma_spx_direct d
+                    ON p.id=d.pack WHERE p.customer=? AND d.state='booked'
+                    ORDER BY d.created DESC LIMIT 10''',cid)
+        if parcels:out['parcels']=[dict(tracking=r['tracking'],orders=json.loads(r['receipts']),
+                                      sent=bool(r['sent'])) for r in parcels]
+    return out
 
 
 def _read(api,oid):
