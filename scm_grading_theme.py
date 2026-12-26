@@ -79,14 +79,69 @@ def patch(key, source):
     return source
 
 
+MENU_FROM = '2b04830405715201ed6a4c693a5966d7e5f021278ea165fc408823380fdb27fc'
+MENU_MARK = 'id="scm-menu89"'
+
+
+def menu_target():
+    source = patch(HEAD, templates()[1][HEAD])
+    require(digest(source) == MENU_FROM, 'unexpected_header')
+    snippet = (ROOT/'storefront'/'menu89.bwt').read_text(encoding='utf8').strip()
+    require(snippet.count(MENU_MARK)==1 and not any(t in snippet for t in ('{{','{%','document.cookie')), 'unsafe_header')
+    target = source.rstrip('\r\n')+'\n'+snippet
+    require(len(target.encode())<78000, 'header_size')
+    return target
+
+
+def refresh_menu(client, api, asset, report, until):
+    # This is a separate, time-limited release. Do not touch page settings or other snippets.
+    if type(until) is not int or not 0 < until - time.time() < 3600:
+        report.update(state='inactive')
+        return
+    def check():
+        require([t['id'] for t in api(client,'GET','themes.json')['themes'] if t.get('role')=='main']==[THEME], 'theme')
+        require(0 < until-time.time() < 3600,'expired')
+    def read():
+        return asset(client, THEME, HEAD)
+    def write(value):
+        require(0 < until-time.time() < 3600, 'expired')
+        r=client.put(BASE+'themes/%d/assets.json'%THEME, json={'asset':{'key':HEAD,'value':value}})
+        require(r.status_code in (200,201), 'write')
+        require(digest(read())==digest(value), 'readback')
+    target=menu_target()
+    check()
+    prior=read()
+    changed=digest(prior)!=digest(target)
+    if changed:
+        require(digest(prior)==MENU_FROM,'header_conflict')
+        check()
+        require(read()==prior,'edited')
+    try:
+        if changed: write(target)
+        require(visible(report,links=True,menu=True),'preview')
+    except Exception:
+        if changed:
+            try:
+                check()
+                if digest(read())==digest(target):
+                    write(prior)
+                    report.update(reverted=True)
+            except Exception:
+                report.update(review=True)
+        raise
+    report.update(state='live_verified',changed=changed)
+
+
 def known(key, value):
     if key not in BEFORE:
         return False
+    if key==HEAD and MENU_MARK in value:
+        return digest(value)==digest(menu_target())
     original = templates()[1][key]
     return digest(original) == BEFORE[key] and digest(patch(key, original)) == digest(value)
 
 
-def visible(report, links=False):
+def visible(report, links=False, menu=False):
     """Never send the shop's API credentials to the public domain."""
     with httpx.Client(timeout=10, trust_env=False, follow_redirects=False) as client:
         for attempt in range(3):
@@ -94,7 +149,7 @@ def visible(report, links=False):
                                   headers={'Cache-Control': 'no-cache'})
             report['public_http'] = response.status_code
             if (response.status_code == 200 and 'id="scm-grading"' in response.text
-                    and MODULE in response.text
+                    and MODULE in response.text and (not menu or MENU_MARK in response.text)
                     and (not links or response.text.count('href="/grading"') >= 3)):
                 return True
             if attempt < 2:
@@ -222,9 +277,16 @@ def publish(client, api, asset, report, until):
 
 
 def run(client, api, asset, theme_info):
+    request = {}
     report = theme_info['grading_theme'] = {'state': 'checking'}
     try:
         request = json.loads((ROOT / 'portal_release.json').read_text(encoding='utf8'))
         publish(client, api, asset, report, request.get('grading_until'))
     except Exception as exc:
         report.update(state='stopped', reason=str(exc) if isinstance(exc, Stop) else type(exc).__name__)
+
+    menu = theme_info['store_menu'] = {'state': 'checking'}
+    try:
+        refresh_menu(client, api, asset, menu, request.get('menu_until'))
+    except Exception as exc:
+        menu.update(state='stopped',reason=str(exc) if isinstance(exc,Stop) else type(exc).__name__)

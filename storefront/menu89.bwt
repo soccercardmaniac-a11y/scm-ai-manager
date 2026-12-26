@@ -1,0 +1,199 @@
+<style id="scm-menu89">
+#s-menu .m89{--pad:clamp(16px,3vw,34px);background:#fff;color:#0a1a34;padding:0 var(--pad);max-height:calc(100vh - 121px);max-height:calc(100dvh - 121px);scroll-padding-top:64px;box-shadow:0 14px 38px #07183126,0 4px 10px #07183109;scrollbar-width:thin}
+#s-menu .m89 :is(a,button){font-family:inherit;letter-spacing:normal;text-transform:none;line-height:1.35;min-width:0;white-space:normal;overflow-wrap:anywhere}
+#s-menu .m89 svg{flex:none;display:block}
+#s-menu .m89 .s-dropTop{position:sticky;z-index:1;top:0;background:#fff;padding:10px 0 8px;border:0;color:#0a1a34}
+#s-menu .m89 .s-dropTop strong{font-size:20px;line-height:1.3;font-weight:750;letter-spacing:-.5px}
+#s-menu .m89 .s-dropTop button{width:44px;height:44px;place-items:center;margin-right:-9px;border-radius:50%;color:#203552}
+#s-menu .m89 .s-dropTop button:hover,#s-menu .m89 button:hover{background:#eef5fc;color:var(--blue)}
+#s-menu .m89-fast{display:grid;grid-template-columns:1fr 1fr;gap:14px}
+#s-menu .m89-fast>a{position:relative;isolation:isolate;overflow:hidden;display:flex;align-items:center;gap:12px;color:#fff;background:linear-gradient(112deg,#081831,#11386d);padding:16px 20px;border-radius:12px;transition:box-shadow .15s}
+#s-menu .m89-fast>a+a{background:linear-gradient(112deg,#084cce,#1175ea)}
+#s-menu .m89-fast>a:before{content:'';position:absolute;z-index:-1;right:16%;transform:skew(-28deg);width:14%;height:140%;background:#ffffff0a;box-shadow:12px 0 #ffffff0b,18px 0 #ffffff08,44px 0 #ffffff08}
+#s-menu .m89-fast>a:hover{box-shadow:inset 0 0 0 2px #65e1f8}
+#s-menu .m89-fast svg:first-child{width:28px;height:28px;color:#70edf5}
+#s-menu .m89-fast>a+a svg:first-child{color:#e6fbff}
+#s-menu .m89-fast strong{font-size:16px;display:block;color:#fff;font-weight:700;letter-spacing:-.3px}
+#s-menu .m89-fast small{font-size:13px;display:block;margin-top:2px;color:#e1f0ff}
+#s-menu .m89-fast svg:last-child{margin-left:auto;color:white}
+#s-menu .m89-heading{display:flex;align-items:center;justify-content:space-between;min-height:48px;margin-top:8px}
+#s-menu .m89-heading strong{color:#566782;letter-spacing:1px;font-size:12px;font-weight:700;text-transform:uppercase}
+#s-menu .m89-heading a{display:flex;align-items:center;gap:6px;color:var(--blue);font-size:14px;font-weight:650;min-height:44px}
+#s-menu .m89-heading a:hover{text-decoration:underline}
+#s-menu .m89-groups{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;padding:8px 0 14px;border-top:1px solid #e1e8f2}
+#s-menu .m89-cat>a{display:flex;gap:10px;align-items:center;min-height:52px;font-weight:700;font-size:16px;color:inherit}
+#s-menu .m89-cat>a svg{color:var(--blue)}
+#s-menu .m89-cat button{display:none}
+#s-menu .m89-list a{display:flex;align-items:center;color:#3c526e;min-height:34px;font-size:14px;padding:5px 8px 5px 31px;font-weight:500;border-radius:6px}
+#s-menu .m89-cat>a:hover,#s-menu .m89 a[aria-current="page"]{color:var(--blue)}
+#s-menu .m89-list a:is(:hover,[aria-current="page"]){background:#eef6ff;color:var(--blue)}
+#s-menu .m89-deals,#s-menu .m89-foot{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+#s-menu .m89-deals{border-top:1px solid #e1e8f2;padding:14px 0}
+#s-menu .m89-deals a,#s-menu .m89-foot a{min-height:44px;font-size:14px;display:flex;align-items:center;gap:8px;font-weight:600;color:#203552}
+#s-menu .m89-deals a{padding:6px 15px;border-radius:9px;background:#f1f5fb;text-align:center;justify-content:center}
+#s-menu .m89-deals a svg{color:#0063d8}
+#s-menu .m89-deals a:last-child svg{color:#bd3950}
+#s-menu .m89-foot{border-top:1px solid #e1e8f2;justify-content:space-between;padding:5px 0 calc(5px + env(safe-area-inset-bottom,0px))}
+#s-menu .m89-foot a{font-weight:550;color:#3c526e}
+#s-menu .m89-deals a:hover{background:#e4efff}
+#s-menu .m89-deals a:hover,#s-menu .m89-foot a:hover{color:var(--blue)}
+#s-menu .m89 :focus-visible{outline-offset:-2px;border-radius:7px}
+@media(max-width:1010px){
+#s-menu .m89-groups{gap:9px}
+#s-menu .m89-list a{padding-left:6px}
+#s-menu .m89-cat>a{font-size:15px;gap:7px}
+}
+@media(min-width:801px) and (max-width:1010px){
+.s-bar .s-row{gap:10px;width:calc(100% - 32px)}
+.s-bar .s-logo{width:60px}
+#s-menu summary span,#s-menu summary .s-ic:last-child{display:none}
+#s-menu summary{min-width:36px;justify-content:center}
+.s-bar .s-row .s-find{min-width:110px}
+}
+@media(max-width:800px){
+#s-menu .m89{max-height:calc(100vh - 107px);max-height:calc(100dvh - 107px);border:0}
+#s-menu .m89 .s-dropTop{padding:6px 0}
+#s-menu .m89 .s-dropTop strong{font-size:19px}
+#s-menu .m89-fast{gap:10px}
+#s-menu .m89-fast>a{gap:7px;padding:13px 11px;min-height:75px}
+#s-menu .m89-fast strong{font-size:15px}
+#s-menu .m89-fast svg:first-child{width:23px;height:23px}
+#s-menu .m89-fast small{font-size:12px}
+#s-menu .m89-groups{display:block;padding:0}
+#s-menu .m89-cat{display:grid;grid-template-columns:minmax(0,1fr) 44px;align-items:center;border-bottom:1px solid #e1e8f2}
+#s-menu .m89-cat>a{min-height:55px;gap:13px;font-size:15px;padding:4px 0 4px 2px;font-weight:650}
+#s-menu .m89-cat button{display:grid;place-items:center;width:44px;height:44px;color:#47617d;border-radius:8px;position:relative}
+#s-menu .m89-cat button:before{content:'';position:absolute;width:1px;height:18px;left:0;top:13px;background:#e1e8f2}
+#s-menu .m89-cat button[aria-expanded=true]{color:var(--blue)}
+#s-menu .m89-cat button[aria-expanded=true] svg{transform:rotate(180deg)}
+#s-menu .m89-list{grid-column:1/-1;padding:3px 0 10px}
+#s-menu .m89-cat button[aria-expanded=false]+.m89-list{display:none}
+#s-menu .m89-list a{min-height:44px;padding:7px 11px 7px 36px;background:#f5f8fd;border-radius:0}
+#s-menu .m89-list a:first-child{border-radius:10px 10px 0 0}
+#s-menu .m89-list a:last-child{border-radius:0 0 10px 10px}
+#s-menu .m89-deals{border:none}
+#s-menu .m89-deals a{flex:1;padding:5px;font-size:13px;gap:6px;min-width:90px}
+#s-menu .m89-foot a{font-size:13px}
+}
+@media(max-width:479px){
+#s-menu .m89-fast svg:last-child{display:none}
+#s-menu .m89-fast>a{flex-direction:column;align-items:flex-start;gap:6px;padding:12px 14px}
+#s-menu .m89-fast>a:before{top:-20%}
+#s-menu .m89-fast small{margin-top:1px}
+}
+@media(max-width:359px){
+#s-menu .m89{--pad:12px}
+#s-menu .m89-fast{gap:8px}
+#s-menu .m89-fast>a{padding:10px}
+#s-menu .m89-cat>a{min-height:50px}
+#s-menu .m89-deals{gap:6px}
+#s-menu .m89-deals a{font-size:12px;gap:3px}
+}
+</style>
+<script>
+(()=>{
+ const setup=()=>{
+  const menu=document.getElementById('s-menu');
+  if(!menu||menu.querySelector('.m89'))return;
+  const panel=menu.querySelector('.s-drop'), head=panel?.querySelector('.s-dropTop');
+  const all=head?.querySelector('a'), close=head?.querySelector('[data-closemenu]');
+  const groups=Array.from(panel?.querySelectorAll('.s-groups>div')||[],g=>Array.from(g.querySelectorAll('a')));
+  const extras=Array.from(panel?.querySelectorAll('.s-extra a')||[]);
+  if(!all||!close||groups.length!==5||extras.length!==3||![3,4].includes(groups[0].length)
+    ||groups[0][0].pathname!=='/dau-gia'||extras[0].pathname!=='/grading'
+    ||[4,6,4,6].some((n,i)=>groups[i+1].length!==n)
+    ||panel.querySelectorAll('a').length!==4+groups.flat().length)return;
+  const en=new URLSearchParams(location.search).get('lang')==='en';
+  const t=(vi,eng)=>en?eng:vi;
+  const make=(tag,cls='',txt='')=>{
+   const el=document.createElement(tag);if(cls)el.className=cls;if(txt)el.textContent=txt;return el
+  };
+  const icon=(d,n=20)=>{
+   const svg=document.createElementNS('http://www.w3.org/2000/svg','svg');
+   const line=document.createElementNS(svg.namespaceURI,'path');
+   for(const [k,v] of Object.entries({width:n,height:n,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':'true'}))svg.setAttribute(k,v);
+   line.setAttribute('d',d);svg.append(line);return svg
+  };
+  const paths={
+   arrow:'M4 12h16m-6-6 6 6-6 6', down:'M6 9l6 6 6-6',
+   bid:'m14 13-8 8a2 2 0 0 1-3-3l8-8m-4-5 3-3 12 12-3 3zM6 6l5-5M18 18l5-5M13 22h9',
+   grade:'M6 2h12a2 2 0 0 1 2 2v16a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2ZM4 8h16M8 5h4M9 15l2 2 4-5',
+   box:'m12 2 9 5v10l-9 5-9-5V7zM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5v4',
+   cards:'M9 3h10q2 0 2 2v13q0 2-2 2H9q-2 0-2-2V5q0-2 2-2ZM4 6l-1.6.4q-1 .3-.7 1.7l2.8 12q.3 1.6 2 1.2l2.4-.6M14 7.5l3 4-3 4-3-4z',
+   gem:'M2 9l5-6h10l5 6-10 12zM2 9h20M12 3 8 9l4 12 4-12-4-6',
+   bag:'M4 7h16l1 14H3L4 7Zm4 2V6a4 4 0 0 1 8 0v3',
+   new:'m10 3 2.2 6.8L19 12l-6.8 2.2L10 21l-2.2-6.8L1 12l6.8-2.2zM19 2v5m-2.5-2.5h5M19 17v4m-2-2h4',
+   offer:'M3 3h9l9 9-9 9-9-9zM8 7a1 1 0 1 0 0 2 1 1 0 1 0 0-2',
+   date:'M3 5h18v16H3zM3 10h18M8 3v4M16 3v4M9 15l2 2 4-4',
+   phone:'M4 3h4l2 5-3 2a16 16 0 0 0 7 7l2-3 5 2v4q0 2-3 1A20 20 0 0 1 3 6q-.2-3 1-3Z',
+   person:'M16 8a4 4 0 1 1-8 0 4 4 0 1 1 8 0ZM4 21v-1c0-7 16-7 16 0v1'
+  };
+  for(const a of panel.querySelectorAll('a')){
+   const u=new URL(a.href);
+   if(u.origin!==location.origin)continue;
+   if(en){u.searchParams.set('lang','en');a.href=u.pathname+u.search+u.hash}
+   if(u.pathname===location.pathname)a.setAttribute('aria-current','page')
+  }
+  menu.querySelector('summary span').textContent=t('Danh mục','Browse');
+  menu.querySelector('summary').setAttribute('aria-label',t('Danh mục sản phẩm','Browse products'));
+  if(en){
+   const bar=menu.closest('.s-bar'), search=bar?.querySelector('.s-find input');
+   if(search){search.placeholder='Search…';search.setAttribute('aria-label','Search cards')}
+   bar?.querySelector('.s-find button')?.setAttribute('aria-label','Search');
+   bar?.querySelector('.s-bag')?.setAttribute('aria-label','Cart');
+   bar?.querySelector('.s-links')?.setAttribute('aria-label','Shop');
+  }
+  panel.setAttribute('aria-label',t('Danh mục SCM','SCM categories'));
+  close.setAttribute('aria-label',t('Đóng danh mục','Close menu'));
+  head.replaceChildren(make('strong','',t('Danh mục','Browse')),close);
+  const fast=make('div','m89-fast'), title=make('div','m89-heading'), catalog=make('div','m89-groups');
+  const deals=make('div','m89-deals'), foot=make('div','m89-foot');
+  const quick=(a,img,name,action)=>{
+   const text=make('span');
+   text.append(make('strong','',name),make('small','',action));
+   a.replaceChildren(icon(img,26),text,icon(paths.arrow,17));
+   fast.append(a)
+  };
+  const discover=groups[0];
+  quick(discover[0],paths.bid,t('Đấu giá','Auctions'),t('Xem các phiên','Browse auctions'));
+  quick(extras[0],paths.grade,'SCM Grading',t('Tra cứu điểm thẻ','Look up a grade'));
+  all.replaceChildren(document.createTextNode(t('Xem tất cả','View all')),icon(paths.arrow,16));
+  title.append(make('strong','',t('Sản phẩm','Products')),all);
+  const category=(id,img,vi,eng)=>{
+   const [main,...rest]=groups[id], names=en?eng:vi;
+   const cat=make('div','m89-cat'), list=make('div','m89-list'), btn=make('button');
+   list.id='scm-sections89-'+id;
+   main.replaceChildren(icon(img,21),document.createTextNode(names[0]));
+   btn.type='button';
+   btn.setAttribute('aria-label',t('Danh mục con của ','Subcategories of ')+names[0]);
+   btn.setAttribute('aria-controls',list.id);
+   btn.setAttribute('aria-expanded',String(rest.some(a=>a.hasAttribute('aria-current'))));
+   btn.append(icon(paths.down,18));
+   btn.addEventListener('click',()=>{
+    const opening=btn.getAttribute('aria-expanded')==='false';
+    btn.setAttribute('aria-expanded',String(opening));
+    if(opening){
+     const box=cat.getBoundingClientRect(), nav=panel.getBoundingClientRect();
+     panel.scrollTop+=Math.max(0,Math.min(box.bottom-nav.bottom+10,box.top-nav.top-head.offsetHeight))
+    }
+   });
+   rest.forEach((a,i)=>{a.textContent=names[i+1];list.append(a)});
+   cat.append(main,btn,list);catalog.append(cat)
+  };
+  category(1,paths.box,['Box & Pack','Bóng rổ','Thể thao khác','Ngoài thể thao'],['Box & Pack','Basketball','Other sports','Non-sports']);
+  category(2,paths.cards,['Thẻ lẻ','Thẻ chữ ký','Thẻ đánh số','Patch & Relic','Base & Insert','Thẻ đã chấm điểm'],['Trading Cards','Autographs','Numbered','Patch & Relic','Base & Insert','Graded cards']);
+  category(4,paths.bag,['Phụ kiện','Túi bọc thẻ','Toploader','Hộp nam châm','Phụ kiện slab','Lưu trữ & trưng bày'],['Supplies','Sleeves','Toploaders','Magnetic holders','Slab accessories','Storage & display']);
+  category(3,paths.gem,['SCM Exclusive','SLABAY','BOWYS','Sản phẩm của SCM'],['SCM Exclusive','SLABAY','BOWYS','SCM originals']);
+  const item=(wrap,a,img,label)=>{a.replaceChildren(icon(img,18),document.createTextNode(label));wrap.append(a)};
+  if(discover.length===4)item(deals,discover[1],paths.date,t('Đặt trước','Pre-order'));
+  item(deals,discover[discover.length-2],paths.new,t('Hàng mới','New in'));
+  item(deals,discover[discover.length-1],paths.offer,t('Ưu đãi','Sale'));
+  item(foot,extras[1],paths.person,t('Tài khoản','Account'));
+  item(foot,extras[2],paths.phone,extras[2].textContent);
+  panel.replaceChildren(head,fast,title,catalog,deals,foot);
+  panel.classList.add('m89');
+  menu.addEventListener('toggle',()=>{if(menu.open)panel.scrollTop=0});
+ };
+ if(document.readyState==='loading')document.addEventListener('DOMContentLoaded',setup,{once:true});else setup()
+})();
+</script>

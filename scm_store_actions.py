@@ -133,6 +133,11 @@ PARTNER_CONTROL=r"""
 </script>{% endif %}"""
 
 
+PREVIOUS_GRADING=(2413,'0dbe72e56370f3e9e35598462a506b6069392caf97a29f69e5e75ab9170baa0a')
+ACCOUNT_UI=(Path(__file__).parent/'storefront'/'account89.bwt').read_text(encoding='utf8').strip()
+PARTNER_CONTROL+='\n'+ACCOUNT_UI
+
+
 def cart_block():
     root=Path(__file__).parent/'auction'
     css,js=((root/name).read_text(encoding='utf-8') for name in ('wins.css','wins.js'))
@@ -167,8 +172,9 @@ def original(key,text):
     if key==ACCOUNT:
         current=text.replace('\r\n','\n').rstrip('\r\n')
         suffix=len(PARTNER_CONTROL) if current.endswith(PARTNER_CONTROL) else next((
-            length for length,expected in (PREVIOUS_SHIPPING,PREVIOUS_CONTROL)
-            if hashlib.sha256(current[-length:].encode()).hexdigest()==expected),0)
+            length+len(tail) for tail in ('\n'+ACCOUNT_UI,'') if current.endswith(tail)
+            for length,expected in (PREVIOUS_GRADING,PREVIOUS_SHIPPING,PREVIOUS_CONTROL)
+            if hashlib.sha256(current.removesuffix(tail)[-length:].encode()).hexdigest()==expected),0)
         if suffix:
             current=current[:-suffix]
             current=current.replace(OLD_CONTACT+LEGACY_STACK+WINS,PHONE+WINS,1)
