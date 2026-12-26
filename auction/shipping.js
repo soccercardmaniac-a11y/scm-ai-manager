@@ -50,11 +50,14 @@ function orderNote(r){
   return '<p class="payment-due">Hạn thanh toán (15 phút) · '+esc(vn(r.paymentDue))+' (giờ VN)</p>';
  return note
 }
-const filters={all:'Tất cả',ready:'Sẵn sàng',stack:'Keep Stack',packing:'Đang soạn',waiting:'Chờ hàng',review:'Cần kiểm tra',sent:'Đã gửi',sync:'Chưa đồng bộ'};
+const filters={all:'Tất cả',ready:'Sẵn sàng',stack:'Keep Stack',packing:'Đang soạn',waiting:'Chờ hàng',review:'Cần kiểm tra',sent:'Đã gửi',sync:'Chưa đồng bộ',missing:'Thiếu mã'};
 const deliveryNames={transit:'Đang vận chuyển',delivered:'Đã giao cho khách',returning:'Đang chuyển hoàn',returned:'Đã hoàn hàng',cancelled:'Đã hủy vận đơn'};
 const reserved=r=>r.state!=='sent'&&r.state!=='collected'&&(r.booked===true||r.bookingPending===true||r.draft===true);
 const phase=r=>reserved(r)?r.booked?'booked':r.bookingPending?'bookingPending':'draft':r.state;
 const reportOf=r=>r.direct?.sync||r.sync;
+// A completed legacy record without carrier evidence is not a failed
+// sync task. Never pair it by buyer, address or timestamp.
+const missingCode=r=>r.state==='sent'&&!String(r.tracking||'').trim();
 const incomplete=r=>{const sync=reportOf(r);return !!sync&&(sync.pending>0||sync.review>0)};
 const bucket=r=>r.state==='collected'?'pickup':(r.kind==='stack'?'stack':'ship')+(r.state==='sent'?'Sent':'Open');
 const buckets={shipOpen:'Giao ngay',stackOpen:'Keep Stack · Chưa gửi',stackSent:'Keep Stack · Đã gửi',shipSent:'Giao ngay · Đã gửi',pickup:'Đã nhận tại kho'};
@@ -309,7 +312,7 @@ async function jpeg(file){
  }finally{canvas.width=canvas.height=0;URL.revokeObjectURL(url)}
 }
 const pill=(s,n='')=>'<span class="pill '+esc(s)+'">'+(n?n+' ':'')+esc(stateNames[s]||stateNames.review)+'</span>';
-const matches=(r,tab)=>tab==='all'||phase(r)===tab||tab==='stack'&&r.kind==='stack'||tab==='packing'&&reserved(r)||tab==='sync'&&incomplete(r);
+const matches=(r,tab)=>tab==='all'||phase(r)===tab||tab==='stack'&&r.kind==='stack'||tab==='packing'&&reserved(r)||tab==='sync'&&incomplete(r)||tab==='missing'&&missingCode(r);
 function groups(rows){
  const byId=new Map();
  for(const row of rows){
@@ -627,11 +630,13 @@ export async function mount(host,ticket){
     '<label class="check"><input type="checkbox">Tôi đã kiểm tra Sapo và SPX, chưa có vận đơn.</label>'+
     '<button type="button" class="recover" data-row="'+index+'" disabled>Cho phép tạo lại vận đơn</button></details>':'';
   const progress=reportOf(r);
+  const source=missingCode(r)&&/^o[1-9][0-9]{0,18}$/.test(r.id)?
+   ' · <a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="https://scmgroup.mysapo.net/admin/orders/'+esc(r.id.slice(1))+'">Xem đơn trên Sapo '+icon('external')+'</a>':'';
   const active=reserved(r)&&(firstSync||!shipBinding(r))?(canResume(r)?resumeButton(r,index):'<small>Nhân viên khác đang xử lý kiện này.</small>'):'';
   const main='<span class="meta"><b>'+esc(sku)+'</b>'+(r.paid===true&&r.state!=='unpaid'?paidBadge:'')+pill(phase(r))+deliveryBadge(r)+
    '<small>'+affected(r)+(heldStack(r)?' · Có thể gộp':'')+' · '+esc(vn(r.created))+'</small></span>'+orderNote(r)+
    '<ul>'+products(r.lines)+'</ul>'+
-   '<div class="row-tools">'+(r.tracking?'<small>Vận đơn '+esc(r.carrier)+' '+trackingHTML(r)+'</small>':r.state==='sent'?'<small>Chưa có mã vận đơn</small>':'')+
+   '<div class="row-tools">'+(r.tracking?'<small>Vận đơn '+esc(r.carrier)+' '+trackingHTML(r)+'</small>':missingCode(r)?'<small class="sync-help">Chưa có mã vận đơn'+source+'</small>':'')+
    (r.state==='sent'&&tokenOK(r.parcelBinding)?'<button type="button" class="sent-picture" data-row="'+index+'">'+icon('picture')+' Xem ảnh kiện</button>':'')+
    active+'</div>'+recovery+
    (firstSync&&r.state==='sent'&&tokenOK(shipBinding(r))?(r.direct&&!r.direct.manual?labelControl(index):'')+syncPanel(progress,index):
@@ -640,8 +645,10 @@ export async function mount(host,ticket){
   return selectable(r)?'<div class="item selectable"'+key+'><input type="checkbox" value="'+esc(r.id)+'" aria-label="Chọn '+esc(sku)+(heldStack(r)?' cùng các đơn Keep Stack đủ điều kiện':'')+'"><div>'+main+'</div></div>':'<div class="item locked"'+key+'><div>'+main+'</div></div>'
  }
  function sectionsHTML(g){
+  const showMissing=tab==='missing';
   const rendered=new Set(),hasStack=g.sections.some(s=>s.key.startsWith('stack'));
   return g.sections.map(({rows,key,label})=>{
+   if(showMissing){rows=rows.filter(missingCode);if(!rows.length)return ''}
    const content=rows.map(r=>{
     const binding=shipBinding(r),first=!!binding&&!rendered.has(binding);
     if(binding)rendered.add(binding);
@@ -652,22 +659,23 @@ export async function mount(host,ticket){
   }).join('')
  }
  function groupHTML(g,index){
-  const count=g.ready.length,readyOrders=uniqueOrders(g.ready),expanded=g.id===open;
-  const numbers=[...new Set(g.rows.flatMap(orderNumbers))];
+  const count=tab==='missing'?0:g.ready.length,readyOrders=uniqueOrders(g.ready),expanded=g.id===open;
+  const displayed=tab==='missing'?g.rows.filter(missingCode):g.rows;
+  const numbers=[...new Set(displayed.flatMap(orderNumbers))];
   const paidReview=g.counts.review&&!g.counts.unpaid&&g.rows.every(r=>r.paid===true);
-  const trouble=g.rows.find(incomplete);
-  const summary=(paidReview?paidBadge:'')+Object.keys(stateNames).filter(s=>g.counts[s]).map(s=>pill(s,g.counts[s].size)).join('')+
-   (trouble?syncBadge(reportOf(trouble)):'');
+  const trouble=g.rows.find(incomplete),missing=uniqueOrders(g.rows.filter(missingCode));
+  const summary=tab==='missing'?'<span class="pill waiting">'+missing+' thiếu mã</span>':(paidReview?paidBadge:'')+Object.keys(stateNames).filter(s=>g.counts[s]).map(s=>pill(s,g.counts[s].size)).join('')+
+   (trouble?syncBadge(reportOf(trouble)):'')+(missing?'<span class="pill waiting">'+missing+' thiếu mã</span>':'');
   const label=g.label?esc(g.label)+'<small>Khách #'+esc(g.id)+'</small>':'Khách #'+esc(g.id);
   const previews=!expanded?samples(g.rows.filter(r=>matches(r,tab))):'';
   const unsent=g.sections.find(s=>s.key==='stackOpen'),sent=g.sections.find(s=>s.key==='stackSent');
-  const breakdown=unsent||sent?'<span class="stack-count">Keep Stack · <b>'+uniqueOrders(unsent?.rows||[])+' chưa gửi</b> · '+uniqueOrders(sent?.rows||[])+' đã gửi</span>':'';
+  const breakdown=tab!=='missing'&&(unsent||sent)?'<span class="stack-count">Keep Stack · <b>'+uniqueOrders(unsent?.rows||[])+' chưa gửi</b> · '+uniqueOrders(sent?.rows||[])+' đã gửi</span>':'';
   const only=g.resumable.length===1?g.resumable[0]:null;
-  const quick=only?resumeButton(only,g.rows.indexOf(only)):g.resumable.length>1?'<button class="see-packs primary">Xem '+g.resumable.length+' kiện</button>':
+  const quick=tab==='missing'?'':only?resumeButton(only,g.rows.indexOf(only)):g.resumable.length>1?'<button class="see-packs primary">Xem '+g.resumable.length+' kiện</button>':
    count?'<button class="pack primary">'+icon('truck')+' '+(g.ready.every(heldStack)?'Soạn Keep Stack':readyOrders===1?'Giao hàng':'Gộp '+readyOrders+' đơn')+'</button>':'';
   return '<article data-index="'+index+'"'+(expanded?' class="expanded"':'')+'>'+
    '<div class="summary"><button class="toggle" aria-expanded="'+expanded+'">'+icon('down')+
-    '<span class="customer"><strong>'+label+'</strong><small>'+numbers.length+' đơn · '+g.n+' món</small></span>'+
+    '<span class="customer"><strong>'+label+'</strong><small>'+numbers.length+' đơn · '+displayed.reduce((n,r)=>n+qty(r.lines),0)+' món</small></span>'+
     '<span class="orders">'+esc(numbers.slice(0,4).join(', '))+(numbers.length>4?' +'+(numbers.length-4):'')+breakdown+'</span>'+
     '<span class="states">'+summary+'</span></button>'+
     (previews?'<div class="samples">'+previews+'</div>':'')+(!expanded?quick:'')+
@@ -702,9 +710,9 @@ export async function mount(host,ticket){
   const visible=filtered(tab);
   if(open&&!visible.some(g=>g.id===open)){open=history=null;selected.clear()}
   find('nav').innerHTML=Object.entries(filters).map(([k,label])=>'<button data-tab="'+k+'" aria-pressed="'+(tab===k)+'">'+label+' <b>'+filtered(k).length+'</b></button>').join('');
-  find('#total').textContent=visible.length+' khách · '+visible.reduce((n,g)=>n+uniqueOrders(g.rows),0)+' đơn';
+  find('#total').textContent=visible.length+' khách · '+visible.reduce((n,g)=>n+uniqueOrders(tab==='missing'?g.rows.filter(missingCode):g.rows),0)+(tab==='missing'?' đơn thiếu mã':' đơn');
   find('#scope').textContent=(limited?'Danh sách Sapo chưa đầy đủ. ':'')+(more?'Tải thêm để tìm khách cũ. ':'')+
-   (liveQueue?'Mở tên khách để xem toàn bộ đơn. Chọn Giao hàng hoặc Gộp đơn để soạn ngay.':'Mở từng dòng để xem tất cả đơn đã tải của khách đó.');
+   (tab==='missing'?'Đơn đã xử lý nhưng chưa có mã vận đơn. Đối chiếu phiếu gốc, không tạo lại vận đơn.':liveQueue?'Mở tên khách để xem toàn bộ đơn. Chọn Giao hàng hoặc Gộp đơn để soạn ngay.':'Mở từng dòng để xem tất cả đơn đã tải của khách đó.');
   find('#more').hidden=!more;
   find('#list').innerHTML=visible.map(g=>groupHTML(g,g.index)).join('')||
    '<div class="empty">'+icon('box')+'<b>'+(all.length?'Không có khách phù hợp':'Chưa có đơn hàng')+'</b>'+(all.length?'<button class="reset">Bỏ bộ lọc</button>':'')+'</div>';

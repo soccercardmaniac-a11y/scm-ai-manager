@@ -637,6 +637,7 @@ require('node:test').test('Live buyer history, sealed parcel resume, pending lab
   const rows=lines.slice(0,4).map((line,i)=>order(1201+i,line));
   const older={...order(1190,lines[4]),tracking:'SPXVNTEST098',carrier,deliveryStage:'delivered',state:'sent'};
   const foreign={...order(1288,'Phụ kiện'),customer:'2002',label:'Tài khoản mẫu · •••• 9999',draft:true};
+  const historical={...order(1105,'Thẻ cũ'),state:'sent',tracking:'',customer:'2002',label:foreign.label};
   let stage='new',synced=1,limited=false,revoked=false;
   const sync=()=>({synced,pending:4-synced,total:4,review:0,items:rows.map((r,i)=>({order:r.number,state:i<synced?'synced':'pending'}))});
   const booked=()=>({binding,tracking,carrier,sync:sync()});
@@ -657,8 +658,8 @@ require('node:test').test('Live buyer history, sealed parcel resume, pending lab
    if(revoked)return ok({error:'forbidden'});
    if(d.op==='queue'){
     const updated=rows.map(r=>({...r,...(stage==='sent'?{...booked(),state:'sent',deliveryStage:'transit'}:stage==='booked'?{...booked(),booked:true,resumeIds:ids}:stage==='pending'?{binding:resumeToken,bookingPending:true,resumeIds:ids}:{})}));
-    if(d.customer&&d.customer!==customer)return ok({live:true,now,page:1,rows:[foreign]});
-    return ok({now,page:1,more:true,live:true,limited,rows:d.customer?(limited?updated.slice(0,1):[...updated,older]):[...updated,foreign]})
+    if(d.customer&&d.customer!==customer)return ok({live:true,now,page:1,rows:[foreign,historical]});
+    return ok({now,page:1,more:true,live:true,limited,rows:d.customer?(limited?updated.slice(0,1):[...updated,older]):[...updated,foreign,historical]})
    }
    if(d.op==='preview'){
     if(stage==='new')stage='pending';
@@ -679,6 +680,15 @@ require('node:test').test('Live buyer history, sealed parcel resume, pending lab
    if(process.env.SCM_SHIP_SHOTS)await p.screenshot({path:process.env.SCM_SHIP_SHOTS+'/'+name+'.png',fullPage:!await el('dialog').isVisible()});
   };
   await p.goto('https://scmhobbystore.com/');
+  await el('[data-tab=missing]').click();
+  assert.match(await el('#total').innerText(),/1 khách · 1 đơn thiếu mã/);
+  assert.equal(await el('.summary .pack').count(),0);
+  await el('.toggle').click();
+  await el('.item .sync-help').waitFor();
+  assert.equal(await el('.item .sync-help a').getAttribute('href'),'https://scmgroup.mysapo.net/admin/orders/1105');
+  assert.equal(await el('.item.selectable,.resume,.pack,.preview,.retry-sync').count(),0);
+  assert.equal(calls.filter(d=>d.op!=='queue').length,0);
+  await el('[data-tab=all]').click();
   await el('article').filter({hasText:'Khách mẫu'}).locator('.toggle').click();
   await el('[data-bucket=stackSent]').waitFor();
   assert.match(await el('.expanded .stack-count').innerText(),/3 chưa gửi.*1 đã gửi/);
