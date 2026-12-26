@@ -622,3 +622,124 @@ require('node:test').test('Sapo 2.1 is primary without SPX credentials, verifies
  assert.ok(await el('#book').isHidden());assert.ok(await el('#quote').isDisabled());
  assert.equal(calls.filter(c=>c.action==='book').length,1);assert.deepEqual(errors,[])
 });
+
+require('node:test').test('Live buyer history, sealed parcel resume, pending label and shared tracking for each Stack order',async()=>{
+ const browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined});
+ try{
+  const p=await browser.newPage({viewport:{width:1366,height:900}});
+  p.setDefaultTimeout(4500);
+  const errors=[],calls=[],now=1798290000,customer='2001',binding='a'.repeat(32);
+  const tracking='SPXVNTEST001',carrier='SPX Express',ids=['o1201'],resumeToken='c'.repeat(32);
+  const label='Khách mẫu · •••• 0000';
+  const lines=['Thẻ lẻ Kevin De Bruyne · Mystic Nights','1 Box DAKA Top Audience 2026','Toploader 35PT · 25 cái/gói','SCM SLABAY BOX 2025/26','Thẻ lẻ Topps Chrome'];
+  const order=(n,name)=>({id:'o'+n,number:'#'+n,label,customer,created:now-60*n,kind:n===1201?'ship':'stack',paid:true,
+   lines:[{name,quantity:n===1201?3:1}],...(n===1201?{state:'ready'}:{state:'held',stackId:'h'+n,canPack:true})});
+  const rows=lines.slice(0,4).map((line,i)=>order(1201+i,line));
+  const older={...order(1190,lines[4]),tracking:'SPXVNTEST098',carrier,deliveryStage:'delivered',state:'sent'};
+  const foreign={...order(1288,'Phụ kiện'),customer:'2002',label:'Tài khoản mẫu · •••• 9999',draft:true};
+  let stage='new',synced=1,limited=false,revoked=false;
+  const sync=()=>({synced,pending:4-synced,total:4,review:0,items:rows.map((r,i)=>({order:r.number,state:i<synced?'synced':'pending'}))});
+  const booked=()=>({binding,tracking,carrier,sync:sync()});
+  const parcel=()=>({binding,recipient:{address:'Kho thử nghiệm, Hà Nội',name:'Khách mẫu',phone:'0000000000'},
+   lines:rows.flatMap(r=>r.lines),lineOrders:rows.flatMap(r=>r.lines.map(()=>r.number)),
+   orders:rows.map(r=>r.number),includedStack:rows.slice(1).map(r=>r.number),
+   anchorId:'1201',anchor:'#1201',goodsValue:460000,shippingPaid:20000,weightGrams:350,extraCount:3,cod:0,
+   ...(stage==='pending'?{spxPending:true,resumeToken}:booked())});
+  p.on('pageerror',e=>errors.push(e.message));
+  await p.route('**/*',async route=>{
+   const req=route.request(),url=new URL(req.url()),headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'content-type','Access-Control-Allow-Methods':'POST, OPTIONS'};
+   if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+   if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0}'+read('bid.css')+'</style><section id="scm-live"><div class="sl-wrap"><div id="host"></div></div></section><script type="module">import {mount} from "/s.js"; mount(document.querySelector("#host"),async force=>({test:force}))</script>'});
+   if(url.pathname==='/s.js')return route.fulfill({contentType:'text/javascript',body:read('shipping.js').replace('__SHIPPING_CSS__',()=>JSON.stringify(read('shipping.css')))});
+   if(url.pathname!=='/scm/auction/shipping')return route.abort();
+   const d=req.postDataJSON(),ok=json=>route.fulfill({headers,json});
+   calls.push(d);
+   if(revoked)return ok({error:'forbidden'});
+   if(d.op==='queue'){
+    const updated=rows.map(r=>({...r,...(stage==='sent'?{...booked(),state:'sent',deliveryStage:'transit'}:stage==='booked'?{...booked(),booked:true,resumeIds:ids}:stage==='pending'?{binding:resumeToken,bookingPending:true,resumeIds:ids}:{})}));
+    if(d.customer&&d.customer!==customer)return ok({live:true,now,page:1,rows:[foreign]});
+    return ok({now,page:1,more:true,live:true,limited,rows:d.customer?(limited?updated.slice(0,1):[...updated,older]):[...updated,foreign]})
+   }
+   if(d.op==='preview'){
+    if(stage==='new')stage='pending';
+    return ok(parcel())
+   }
+   if(d.op==='progress')return ok({...booked(),sent:false,pending:false});
+   if(d.op==='send'){stage='sent';return ok({...booked(),saved:true})}
+   return ok({error:'invalid'})
+  });
+  const el=s=>p.locator(s);
+  const visible=()=>p.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+  const view=async(name,mobile=false)=>{
+   const width=mobile?390:1366,height=mobile?844:900;
+   await p.setViewportSize({width,height});
+   assert(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+   assert(await el('main').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+   if(await el('dialog').isVisible())assert(await el('dialog').evaluate(e=>e.scrollWidth<=e.clientWidth+1));
+   if(process.env.SCM_SHIP_SHOTS)await p.screenshot({path:process.env.SCM_SHIP_SHOTS+'/'+name+'.png',fullPage:!await el('dialog').isVisible()});
+  };
+  await p.goto('https://scmhobbystore.com/');
+  await el('article').filter({hasText:'Khách mẫu'}).locator('.toggle').click();
+  await el('[data-bucket=stackSent]').waitFor();
+  assert.match(await el('.expanded .stack-count').innerText(),/3 chưa gửi.*1 đã gửi/);
+  assert.match(await el('[data-bucket=stackSent]').innerText(),/Đã giao cho khách/);
+  assert.deepEqual(calls.filter(d=>d.customer).at(-1),{proof:{test:true},customer,op:'queue'});
+  await el('#everything').check();
+  assert.match(await el('.preview').innerText(),/4 đơn · 6 món · 1 kiện/);
+  await view('live-desktop');
+  await view('live-mobile',true);
+  limited=true;
+  await visible();
+  await el('.history-status').filter({hasText:'Chưa tải đủ'}).waitFor();
+  assert.equal(await el('.item.selectable input:checked').count(),4);
+  assert.equal(await el('[data-bucket=stackSent]').count(),1);
+  limited=false;
+  await el('.preview').click();
+  await el('.progress-note').filter({hasText:'Tự kiểm tra'}).waitFor();
+  assert.deepEqual(calls.filter(d=>d.op==='preview')[0].ids,ids);
+  await el('#close').click();
+  await el('.item .resume').click();
+  await el('.progress-note').filter({hasText:'Tự kiểm tra'}).waitFor();
+  assert.equal(calls.filter(d=>d.op==='preview').at(-1).binding,resumeToken);
+  stage='booked';await visible();
+  await el('#handed').waitFor();
+  assert.match(await el('dialog .sync-panel').innerText(),/1\/4/);
+  assert.deepEqual(await el('.packing .line-order').allTextContents(),rows.map(r=>r.number));
+  await view('live-label-mobile',true);
+  await view('live-label');
+  await el('#close').click();
+  await el('.item .booked').first().waitFor();
+  await el('.item .resume').waitFor();
+  assert.equal(await el('.item.selectable').count(),0);
+  assert.equal(await el('.item .booked').count(),4);
+  await el('#query').fill('https://spx.vn/track?SPXVNTEST001');
+  assert.equal(await el('#query').inputValue(),tracking);
+  await el('.summary .resume').click();
+  await el('#handed').check();
+  assert.deepEqual(calls.filter(d=>d.op==='preview').slice(2),[1,2].map(()=>({proof:{test:true},op:'preview',ids,binding})));
+  assert.equal(calls.filter(d=>d.op==='send').length,0);
+  synced=4;await visible();
+  await el('dialog .sync-panel').filter({hasText:'4/4'}).waitFor();
+  assert(await el('#handed').isChecked());
+  await el('#send').click();
+  await el('#status.good a.track').waitFor();
+  assert.deepEqual(calls.filter(d=>d.op==='send'),[{proof:{test:true},op:'send',ids,binding,confirm:'send',tracking,carrier,syncSapo:true}]);
+  assert.equal(await el('#query').inputValue(),tracking);
+  await el('.toggle').click();
+  await el('[data-bucket=stackSent]').waitFor();
+  assert.equal(await el('.item a.track[href="https://spx.vn/track?SPXVNTEST001"]').count(),4);
+  assert.equal(await el('.item .transit').count(),4);
+  assert.equal(await el('.item .delivered').count(),1);
+  assert.equal(await el('.item.selectable input').count(),0);
+  await view('live-sent');
+  await el('#query').fill('2002');
+  await el('.toggle').click();
+  await el('.details').filter({hasText:'Nhân viên khác'}).waitFor();
+  assert.equal(await el('.resume,.pack,.preview').count(),0);
+  revoked=true;await visible();
+  await el('#work').waitFor({state:'hidden'});
+  assert.equal(await el('#list').innerHTML(),'');
+  assert.equal(await el('#query').inputValue(),'');
+  assert.deepEqual(errors,[])
+ }finally{await browser.close()}
+});

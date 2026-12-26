@@ -713,6 +713,8 @@ class Engine:
                 from scm_partner import dispatch_worker
                 from scm_shipping import preflight
                 Thread(target=preflight,args=(self,),daemon=True).start()
+                from scm_sapo_ship_sync import worker as sync_worker
+                Thread(target=sync_worker,args=(self,),daemon=True).start()
                 from scm_stack_ship import worker as ship_worker
                 Thread(target=ship_worker,args=(self,),daemon=True).start()
                 from scm_housekeeping import worker as clean_media

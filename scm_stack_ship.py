@@ -472,7 +472,5 @@ def worker(engine):
             sweep(engine)
             from scm_shipping import reconcile
             reconcile(engine)
-            import scm_sapo_ship_sync
-            scm_sapo_ship_sync.reconcile(engine)
         except Exception:engine.info['stack_shipping']='retry'
         time.sleep(8)

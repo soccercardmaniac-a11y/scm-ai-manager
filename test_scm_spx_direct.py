@@ -10,7 +10,7 @@ import scm_spx_client as client
 import scm_spx_direct as direct
 import test_scm_sapo_ship_sync as fixture
 from test_scm_spx_client import ENV
-from test_scm_shipping import OWNER,STAFF,USER
+from test_scm_shipping import OWNER,STAFF,USER,KEY
 from scm_identity import Stop
 
 
@@ -138,6 +138,80 @@ class Direct(TestCase):
         self.assertEqual(done['sync']['synced'],2)
         self.assertEqual(len(self.creates),1)
         self.assertEqual(self.preview()['tracking'],fixture.CODE)
+
+    def pending(self):
+        self.enterContext(patch.dict(os.environ,SAPO_API_SECRET=KEY))
+        self.uncertain=True
+        with self.assertRaisesRegex(Stop,'spx_uncertain'):self.call('book',**self.data())
+        self.requests.clear()
+
+    def probe(self,seconds=21):
+        self.c.f.t+=seconds
+        direct.recover(self.c.engine)
+
+    def test_worker_recovers_one_existing_booking_queues_all_without_sending(self):
+        self.pending()
+        self.probe(0)
+        self.assertFalse(self.requests)
+        self.probe()
+        self.probe()
+        self.assertEqual([path.split('/')[-1] for path in self.requests],['batch_search_order'])
+        self.assertEqual(len(self.creates),1)
+        self.assertFalse(self.c.posts)
+        preview=self.preview()
+        self.assertEqual(preview['tracking'],fixture.CODE)
+        self.assertEqual(preview['direct']['state'],'booked')
+        self.assertEqual(preview['direct']['sync']['pending'],2)
+        with self.db.tx() as tx:
+            self.assertIsNone(tx.one('SELECT sent FROM scma_pack WHERE id=?',self.pack)['sent'])
+            self.assertEqual({(r['oid'],r['tracking']) for r in tx.rows(
+                'SELECT oid,tracking FROM scma_sapo_ship_sync WHERE pack=?',self.pack)},
+                {('601',fixture.CODE),('501',fixture.CODE)})
+
+    def test_worker_requires_original_staff_signature_and_explicit_submission(self):
+        self.pending()
+        for key in ('','wrong'):
+            with patch.dict(os.environ,SAPO_API_SECRET=key):self.probe()
+        with patch('scm_shipping._staff',return_value=False):self.probe()
+        with patch.dict(self.ship.now,financial_status='pending'):self.probe()
+        with self.db.tx() as tx:
+            tx.do("DELETE FROM scma_pack_event WHERE pack=? AND action='spx_submit'",self.pack)
+        self.probe()
+        self.assertFalse(self.requests)
+        self.assertFalse(self.c.posts)
+        self.assertEqual(self.preview()['direct']['state'],'pending')
+
+    def test_worker_missing_cancelled_or_mismatched_label_backs_off_without_retrying_create(self):
+        self.pending()
+        result=dict(order_id=self.pack,tracking_no=fixture.CODE,status_code='1001')
+        replies=[None,dict(result,tracking_no=''),dict(result,order_id='wrong'),
+                 dict(result,status_code='7001'),dict(result,status_code=None),httpx.ReadTimeout('offline')]
+        with patch.object(type(self.ctx),'lookup',side_effect=replies) as lookup:
+            for index in range(len(replies)):
+                self.probe()
+                self.probe(0)
+                self.assertEqual(lookup.call_count,index+1)
+        self.assertFalse(self.requests)
+        self.assertFalse(self.c.posts)
+        self.assertEqual(self.preview()['direct']['state'],'pending')
+        self.probe(150)
+        self.assertFalse(self.requests)
+        self.probe(86400)
+        self.assertFalse(self.requests)
+        self.assertEqual(len(self.creates),1)
+
+    def test_worker_rechecks_lock_after_lookup(self):
+        self.pending()
+        def release(key):
+            with self.db.tx() as tx:
+                tx.do('DELETE FROM scma_spx_lock WHERE pack=?',key)
+            return dict(order_id=key,tracking_no=fixture.CODE,status_code='1001')
+        with patch.object(type(self.ctx),'lookup',side_effect=release) as lookup:self.probe()
+        lookup.assert_called_once_with(self.pack)
+        self.assertFalse(self.c.posts)
+        with self.db.tx() as tx:
+            self.assertEqual(direct.record(tx,self.pack)['state'],'pending')
+            self.assertFalse(tx.rows('SELECT * FROM scma_sapo_ship_sync'))
 
     def test_definitive_negative_allows_new_quote_only(self):
         d=self.data()

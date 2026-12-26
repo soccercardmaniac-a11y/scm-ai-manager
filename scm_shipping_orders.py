@@ -273,11 +273,60 @@ def _carrier(order):
     return company if re.fullmatch(r'[\w .()-]{2,60}',company) else ''
 
 
+def customer_history(engine,customer):
+    """Read all pages for the verified Sapo ID, independent of current queue page.
+    A filtered response may contain unrelated orders. Filter before projecting.
+    Never use the display number, phone or name for a join.
+    """
+    require(type(customer) is str and canonical_id(customer)==customer,'invalid')
+    api=engine.provider
+    result={}
+    seen=set()
+    try:
+        with api.client() as c:
+            params={'customer_id':customer}
+            for page in range(1,51):
+                batch=api.read(c,'orders.json',limit=PAGE,page=page,**params)['orders']
+                if page==1 and batch==[]:
+                    # This installation can silently ignore an unsupported filter.
+                    params={}
+                    batch=api.read(c,'orders.json',limit=PAGE,page=page)['orders']
+                require(type(batch) is list and len(batch)<=PAGE,'orders_unavailable')
+                fresh=set()
+                for o in batch:
+                    require(type(o) is dict and canonical_id(o.get('id')),'orders_unavailable')
+                    oid=str(o['id'])
+                    fresh.add(oid)
+                    if stack.buyer(o)!=customer or o.get('source_name')!='web':continue
+                    require(orders.REQUIRED.issubset(o) and type(o.get('line_items')) is list,'orders_unavailable')
+                    projected=_project(o)
+                    if oid in result:require(result[oid]==projected,'orders_unavailable')
+                    result[oid]=projected
+                if not batch or len(batch)<PAGE:return list(result.values()),False
+                require(fresh-seen,'orders_unavailable')
+                seen.update(fresh)
+    except Exception:
+        pass
+    return list(result.values()),True
+
+
+def shipment_stage(order):
+    """An issued manual fulfillment isn't evidence of pickup or final delivery."""
+    if not _tracking(order):return ''
+    f=order['fulfillments'][0]
+    # Only explicit carrier milestones. Never interpret Sapo success/fulfilled as delivered.
+    tags={'in_transit':'transit','out_for_delivery':'transit','picked_up':'transit',
+          'delivered':'delivered','returning':'returning','returned':'returned',
+          'return_to_sender':'returning','cancelled':'cancelled','canceled':'cancelled'}
+    raw=f.get('shipment_status') or f.get('delivery_status') or f.get('status')
+    return tags.get(str(raw).strip().lower(),'')
+
+
 def _project(order):
     # Ignore all incidental fields returned by Sapo even on the full-page fallback.
     # Do not keep nested customer records, addresses, notes or receipt data.
     row={k:order[k] for k in orders.FIELDS.split(',') if k in order}
-    row.update(gateway=order.get('gateway'),customer_id=stack.buyer(order),_label=_label(order),_tracking=_tracking(order),_carrier=_carrier(order))
+    row.update(_stage=shipment_stage(order),gateway=order.get('gateway'),customer_id=stack.buyer(order),_label=_label(order),_tracking=_tracking(order),_carrier=_carrier(order))
     for k in ('refunds','discount_codes','fulfillments'):
         row[k]=bool(order.get(k))
     for k,keys in (('line_items',_LINE),('shipping_lines',_METHOD)):

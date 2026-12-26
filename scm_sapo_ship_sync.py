@@ -7,6 +7,7 @@ See https://support.sapo.vn/fulfillment/ (custom tracking URL and company).
 """
 import hashlib
 import json
+from queue import Empty, Full, Queue
 import re
 import time
 
@@ -29,10 +30,24 @@ CREATE TABLE IF NOT EXISTS scma_sapo_ship_sync(
 CREATE INDEX IF NOT EXISTS scma_sync_due ON scma_sapo_ship_sync(state,due);
 CREATE INDEX IF NOT EXISTS scma_sync_tracking ON scma_sapo_ship_sync(tracking);
 CREATE INDEX IF NOT EXISTS scma_sync_pack ON scma_sapo_ship_sync(pack);
+CREATE TABLE IF NOT EXISTS scma_sapo_sync_source(
+ pack TEXT PRIMARY KEY REFERENCES scma_pack(id), oid TEXT NOT NULL, tracking TEXT NOT NULL);
+CREATE INDEX IF NOT EXISTS scma_sync_recent ON scma_pack(started,id);
 CREATE INDEX IF NOT EXISTS scma_spx_confirm ON scma_pack_event(pack,action,at)
 """
 CARRIER = 'SPX Express'
-_BACKOFF = (15, 60, 180, 600)
+_BACKOFF = (3, 9, 30, 90, 240)
+# Validate recent writes quickly, then spread out read-only drift checks.
+# All retries after an attempted POST, including HTTP 429, are strictly GETs.
+_WATCH = 3*86400
+
+
+def _audit_delay(age, state):
+    if age < 60:return 20
+    if age < 300:return 90
+    if state=='review' and age < 3600:return 300
+    if age < 3600:return 900
+    return 21600
 
 
 def status(tx, pack):
@@ -123,6 +138,11 @@ def enqueue(tx, pack, customer, orders, tracking, now, *, integrated_anchor=None
         require({r['oid'] for r in old} == set(orders) and all(r['tracking']==tracking for r in old), 'changed')
         return status(tx,pack)
     require(not tx.one('SELECT 1 FROM scma_sapo_ship_sync WHERE tracking=?', tracking), 'duplicate')
+    if integrated_anchor:
+        # Preserve the genuine carrier source even if the older staff event
+        # falls out of retention. The source is never posted as a manual order.
+        tx.do('INSERT INTO scma_sapo_sync_source(pack,oid,tracking) VALUES(?,?,?)',
+              pack,integrated_anchor,tracking)
     try:
         counts = _reserved(tx, pack, customer)
         require(set(counts) == set(orders), 'partial')
@@ -142,10 +162,14 @@ def enqueue(tx, pack, customer, orders, tracking, now, *, integrated_anchor=None
         except (TypeError,KeyError,ValueError,AttributeError):
             reason = 'changed'
         require(not tx.one('SELECT 1 FROM scma_sapo_ship_sync WHERE oid=?',oid), 'duplicate')
+        # A count or line mismatch at sealing can never be repaired by
+        # observing somebody else's later full-order fulfillment.
+        if reason:fingerprint=''
         state = 'review' if reason else 'synced' if anchor else 'pending'
         tx.do("""INSERT INTO scma_sapo_ship_sync
               (oid,pack,label,tracking,fingerprint,state,reason,due,updated) VALUES(?,?,?,?,?,?,?,?,?)""",
-              oid,pack,_label(o,oid),tracking,fingerprint,state,reason,now,now)
+              oid,pack,_label(o,oid),tracking,fingerprint,state,reason,
+              now if state=='pending' else now+_audit_delay(0,state),now)
     return status(tx,pack)
 
 
@@ -155,7 +179,7 @@ def _observed(api, client, row, *, anchor=False):
     if _needs_time(o):
         o['_receipt_at'] = _qr_time(api,client,oid,o)
     require(_seal(o,oid,row['customer'],anchor=anchor) == row['fingerprint'], 'changed')
-    if o.get('fulfillments') is None:
+    if o.get('fulfillments') is None or (o.get('fulfillments')==[] and o.get('fulfillment_status')=='fulfilled'):
         o['fulfillments'] = api.read(client,'orders/'+oid+'/fulfillments.json')['fulfillments']
     require(type(o['fulfillments']) is list, 'changed')
     if not o['fulfillments']:
@@ -164,20 +188,27 @@ def _observed(api, client, row, *, anchor=False):
         return o
     require(feed._tracking(o).upper() == code, 'wrong_tracking')
     f = o['fulfillments'][0]
-    require(f.get('status') in ('pending','open','success','in_transit','fulfilled')
-            and (anchor or f.get('service') in (None,'manual')) and
+    require(feed.shipment_stage(o) not in ('cancelled','returning','returned'),'changed')
+    require(f.get('status') in ('pending','open','success','in_transit','fulfilled',
+                                 'out_for_delivery','picked_up','delivered')
+            and (anchor or f.get('service') in (None,'','manual')) and
             (f.get('order_id') is None or canonical_id(f['order_id']) == oid)
             and feed.tracking_url(code,feed._carrier(o)), 'wrong_tracking')
     require(o['fulfillment_status'] in (*feed._OPEN,'fulfilled'), 'partial')
     if f.get('line_items'):
-        def units(lines):
-            return sorted((str(x['id']),x['quantity']) for x in lines)
-        def variants(lines):
-            return sorted((str(x['variant_id']),x['quantity']) for x in lines)
-        if anchor and all(x.get('variant_id') for x in f['line_items']):
-            require(variants(f['line_items']) == variants(o['line_items']), 'partial')
-        else:
-            require(units(f['line_items']) == units(o['line_items']), 'partial')
+        sent=f['line_items']
+        require(type(sent) is list and len(sent)==len(o['line_items']) and
+                all(type(x) is dict and type(x.get('quantity')) is int and x['quantity']>0 for x in sent),'partial')
+        # Integrations may return a fulfillment-row id distinct from the
+        # original order line. Explicit order-line ids take precedence.
+        def units(lines,field):
+            return sorted((str(x.get(field)),x['quantity']) for x in lines)
+        if any('line_item_id' in x for x in sent):
+            require(units(sent,'line_item_id')==units(o['line_items'],'id'),'partial')
+        elif not anchor or not all(x.get('variant_id') for x in sent):
+            require(units(sent,'id')==units(o['line_items'],'id'),'partial')
+        if any(x.get('variant_id') for x in sent):
+            require(units(sent,'variant_id')==units(o['line_items'],'variant_id'),'partial')
     else:
         require(o['fulfillment_status']=='fulfilled', 'partial')
     return None  # Exact external tracking already attached. No PUT and no POST.
@@ -205,28 +236,29 @@ def _process(engine, row):
     if not row['fingerprint']:
         return 'review',row['reason'] or 'changed'
     try:
+        require(row['proven'], 'wrong_tracking')
         with api.client() as c:
-            # Use only the live, complete, paid carrier order as the authority
-            # for *new* writes. In particular, a cancelled/reassigned anchor
-            # after a worker restart must never fulfill another receipt.
-            if row.get('source') and row['source']['oid']==oid:
+            # Integrated anchors are always read-only. Never downgrade an
+            # unavailable or cancelled carrier label into an external number.
+            source=row.get('source')
+            if source and source['oid']==oid:
                 _observed(api,c,row,anchor=True)
                 return 'synced',''
             o = _observed(api,c,row)
+            if o and row['state']!='pending':
+                return 'review',row['reason'] or 'wrong_tracking'
+            if source and (not o or not row['attempted']):
+                _observed(api,c,source,anchor=True)
             if not o:
                 return 'synced',''
-            if row['state'] == 'review':
-                return 'review',row['reason']
             if not row['attempted']:
-                if row.get('source'):
-                    require(row['source']['tracking']==row['tracking'], 'wrong_tracking')
-                    _observed(api,c,row['source'],anchor=True)
                 # Durable fence BEFORE the network call. A timeout, worker crash,
                 # or a delayed Sapo response can only lead to more reads.
                 with db.tx() as tx:
-                    require(tx.do("""UPDATE scma_sapo_ship_sync SET attempted=1
-                        WHERE oid=? AND checks=? AND state='pending' AND attempted=0""",
-                        oid,check).rowcount == 1, 'changed')
+                    require(engine.db is db and tx.do("""UPDATE scma_sapo_ship_sync SET attempted=1
+                        WHERE oid=? AND pack=? AND tracking=? AND fingerprint=?
+                        AND checks=? AND state='pending' AND attempted=0""",
+                        oid,row['pack'],row['tracking'],row['fingerprint'],check).rowcount == 1, 'changed')
                 reason = 'sapo_unknown'
                 reason = _post(c,oid,o,row['tracking'])
                 if not _observed(api,c,row):
@@ -242,58 +274,129 @@ def _process(engine, row):
         pass
     if row['state']=='review':
         return 'review',row['reason']
+    if row['state']=='synced':
+        # A temporary read outage is not proof a confirmed label was removed.
+        return 'synced',''
+    if reason=='sapo_unavailable' and not row['attempted'] and db.now()-row['started']<86400:
+        # A provider read outage before any write must not strand an
+        # otherwise eligible order. Keep verifying the fresh, pinned pair.
+        return 'pending',reason
     if reason in ('sapo_access','sapo_refused') or check > len(_BACKOFF):
         return 'review',reason
     return 'pending',reason
+
+
+def _proof(tx,row):
+    """Check the durable carrier linkage independently of the UI or staff tab."""
+    pack,code=row['pack'],row['tracking']
+    if row['sent'] is not None and row['bound']!=code:return False
+    pinned=tx.one("SELECT oid,tracking FROM scma_sapo_sync_source WHERE pack=?",pack)
+    direct=tx.one("SELECT state,tracking FROM scma_spx_direct WHERE pack=?",pack)
+    integrated=pinned or tx.one("SELECT 1 FROM scma_pack_event WHERE pack=? AND action='sapo_linked'",pack)
+    if direct:
+        return not integrated and direct['state']=='booked' and direct['tracking']==code
+    if not integrated:
+        return True  # Explicitly confirmed manual handoff without an integrated anchor.
+    if pinned and (pinned['oid']!=row['anchor'] or pinned['tracking']!=code):return False
+    source=tx.one("""SELECT * FROM scma_sapo_ship_sync WHERE pack=? AND oid=?""",pack,row['anchor'])
+    if not source or source['tracking']!=code or not source['fingerprint']:return False
+    row['source']=dict(source,customer=row['customer'])
+    return True
 
 
 def _run(engine, pack, limit):
     db = engine.db
     deadline = time.monotonic()+5
     with db.tx() as tx:
-        query = "state='pending' AND due<=?"
-        params = [db.now()]
-        if pack is not None:
-            query = 'pack=? AND (('+query+") OR state='review')"
-            params.insert(0,pack)
-        due = tx.rows('SELECT oid FROM scma_sapo_ship_sync WHERE '+query+
-                      " ORDER BY CASE WHEN state='pending' THEN 0 ELSE 1 END,due,oid LIMIT ?",*params,limit)
+        now=db.now()
+        # Background reviews never re-arm failed writes. A late, independently
+        # observed match can still clear a hold after a delayed Sapo response.
+        if pack is None:
+            # Use the pending and recent indexes independently. Old receipts
+            # must not force a scan of the entire history every three seconds.
+            due=tx.rows("""SELECT oid,checks FROM scma_sapo_ship_sync
+                WHERE state='pending' AND due<=? ORDER BY due,oid LIMIT ?""",now,limit)
+            if len(due)<limit:
+                due.extend(tx.rows("""SELECT s.oid,s.checks FROM scma_pack p
+                    CROSS JOIN scma_sapo_ship_sync s WHERE p.started>=? AND s.pack=p.id
+                    AND s.state<>'pending' AND s.fingerprint<>'' AND s.due<=?
+                    ORDER BY s.due,s.oid LIMIT ?""",now-_WATCH,now,limit-len(due)))
+        else:
+            due=tx.rows("""SELECT oid,checks FROM scma_sapo_ship_sync
+                WHERE pack=? AND (due<=? OR state='review') AND fingerprint<>''
+                ORDER BY CASE state WHEN 'pending' THEN 0 WHEN 'review' THEN 1 ELSE 2 END,
+                due,oid LIMIT ?""",pack,now,limit)
     for entry in due:
-        if time.monotonic() >= deadline:
+        if time.monotonic() >= deadline or engine.db is not db:
             break
         oid = entry['oid']
         with db.tx() as tx:
             now = db.now()
-            row = tx.one("""SELECT s.*,p.customer FROM scma_sapo_ship_sync s
-                JOIN scma_pack p ON p.id=s.pack WHERE s.oid=?""",oid)
-            if not row or row['state']=='synced' or (row['state']=='pending' and row['due']>now):
+            row = tx.one("""SELECT s.*,p.customer,p.anchor,p.sent,p.tracking AS bound,p.started
+                FROM scma_sapo_ship_sync s JOIN scma_pack p ON p.id=s.pack
+                WHERE s.oid=? AND s.checks=?""",oid,entry['checks'])
+            if not row or (row['due']>now and not (pack and row['state']=='review')):
                 continue
-            row['source'] = tx.one("""SELECT a.*,p.customer FROM scma_sapo_ship_sync a
-                JOIN scma_pack p ON p.id=a.pack AND p.anchor=a.oid
-                WHERE a.pack=? AND NOT EXISTS (SELECT 1 FROM scma_spx_direct WHERE pack=a.pack)
-                AND EXISTS (SELECT 1 FROM scma_pack_event WHERE pack=a.pack AND action='sapo_linked')""",
-                row['pack'])
+            row['proven']=_proof(tx,row)
             row['checks'] += 1
             tx.do('UPDATE scma_sapo_ship_sync SET checks=?,due=?,updated=? WHERE oid=?',
                   row['checks'],now+90,now,oid)
         state,reason = _process(engine,row)
         with db.tx() as tx:
             now = db.now()
-            delay = _BACKOFF[row['checks']-1] if state=='pending' else 0
+            delay = (_BACKOFF[min(row['checks'],len(_BACKOFF))-1] if state=='pending'
+                     else _audit_delay(now-row['started'],state))
             tx.do("""UPDATE scma_sapo_ship_sync SET state=?,reason=?,due=?,updated=?
                 WHERE oid=? AND checks=?""",state,reason,now+delay,now,oid,row['checks'])
 
 
 def sync(engine,pack):
-    """Bounded pickup for one confirmed parcel. Reviews can only be re-read."""
+    """Wake the worker after commit. Never block staff on a batch of remote GETs."""
     require(type(pack) is str and pack,'invalid')
-    _run(engine,pack,8)
+    requests=getattr(engine,'_sapo_sync_requests',None)
+    if requests is None:
+        # Also supports isolated, offline tests and single-run maintenance.
+        _run(engine,pack,8)
+    else:
+        # Only a hint. The authoritative queue survives restarts in SQLite.
+        try:requests.put_nowait(pack)
+        except Full:pass
     with engine.db.tx() as tx:
         return status(tx,pack)
 
 
 def reconcile(engine):
     """Scheduled catch-up outside the order or auction transaction."""
-    _run(engine,None,4)
     from scm_shipping import recover_sapo
-    recover_sapo(engine)
+    try:recover_sapo(engine)
+    finally:_run(engine,None,8)
+
+
+def worker(engine):
+    """Independent of retail/fee sweeps. Only operate on a verified live ledger."""
+    import scm_desk
+    requests=engine._sapo_sync_requests=Queue(maxsize=64)
+    pack=None
+    try:
+        while engine.db:
+            started=time.monotonic()
+            try:
+                if scm_desk.ready(engine) and engine.db.bid_mode:
+                    if pack:_run(engine,pack,8)
+                    reconcile(engine)
+                    engine.info['shipment_sync']='ready'
+                    try:
+                        from scm_spx_direct import recover as recover_direct
+                        recover_direct(engine)
+                        engine.info['shipment_recovery']='ready'
+                    except Exception:
+                        # A direct-provider outage must not stop Sapo catch-up.
+                        engine.info['shipment_recovery']='retry'
+            except Exception:
+                engine.info['shipment_sync']='retry'
+            pack=None
+            try:pack=requests.get(timeout=max(1,3-(time.monotonic()-started)))
+            except Empty:pass
+    finally:
+        if getattr(engine,'_sapo_sync_requests',None) is requests:
+            del engine._sapo_sync_requests

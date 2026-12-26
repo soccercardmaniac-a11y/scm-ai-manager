@@ -349,6 +349,69 @@ def _save(tx,key,p,orders,tracking,now):
     ship._event(tx,key,p['actor'],'spx_booked',now)
 
 
+_SUBMITTED="""SELECT p.id,p.actor,p.anchor,p.customer,p.selection,p.signature,
+                     d.created,d.details,d.receipts
+    FROM scma_spx_direct d JOIN scma_pack p ON p.id=d.pack
+    JOIN scma_spx_lock x ON x.pack=p.id AND x.created=d.created
+    WHERE d.origin='spx' AND d.state='pending' AND d.ref=p.id AND d.tracking IS NULL
+      AND d.details IS NOT NULL AND p.sent IS NULL AND p.tracking IS NULL AND p.expires>?
+      AND EXISTS(SELECT 1 FROM scma_pack_event e WHERE e.pack=p.id AND e.actor=p.actor
+                 AND e.action='spx_submit' AND e.at=d.created)
+      AND NOT EXISTS(SELECT 1 FROM scma_sapo_ship_sync s WHERE s.pack=p.id)"""
+
+
+def recover(engine):
+    """Read back one previously submitted booking. Never create, print or dispatch.
+
+    A successful lookup binds a label and queues the same receipts as an
+    interactive lookup. The regular sync worker handles the Sapo writes.
+    """
+    import scm_shipping as ship
+    secret=os.getenv('SAPO_API_SECRET')
+    db=engine.db
+    if not secret or not db or not db.bid_mode or not ship.scm_desk.ready(engine):return
+    with db.tx() as tx:
+        now=db.now()
+        # Persist a probe before doing any remote reads so offline providers,
+        # restarts and multiple workers cannot fan out queries for one parcel.
+        row=tx.one("""SELECT * FROM (SELECT q.*,
+                   COALESCE((SELECT MAX(e.at) FROM scma_pack_event e WHERE e.pack=q.id
+                             AND e.action='spx_lookup_probe' AND e.at>=q.created),q.created) AS probe
+                   FROM ("""+_SUBMITTED+""" AND d.created BETWEEN ? AND ?) AS q) AS waiting
+                 WHERE probe<=? - CASE WHEN created>? THEN 20 WHEN created>? THEN 300 ELSE 3600 END
+                 ORDER BY probe,id LIMIT 1""",now,now-86400,now-20,now,now-240,now-3600)
+        if not row:return
+        row.pop('probe')
+        actor,key=row['actor'],row['id']
+        ship._event(tx,key,actor,'spx_lookup_probe',now)
+    try:
+        if not TOKEN.fullmatch(key) or not (auth.is_manager(secret,actor) or ship._staff(engine,actor)):return
+        api=_api()
+        orders={}
+        ids=json.loads(row['selection'])
+        fresh=ship._pack(secret,engine,actor,dict(op='preview',ids=ids),verified=orders)
+        detail=fresh.get('direct') or {}
+        if not (fresh['binding']==key and fresh['anchorId']==row['anchor'] and row['anchor'] in orders
+                and fresh['recipient'] and fresh['goodsValue'] and fresh['goodsValue']>0 and fresh['cod']==0
+                and fresh.get('spxPending') and not fresh.get('tracking') and _text(fresh['orders'])==row['receipts']
+                and detail.get('state')=='pending' and detail.get('reference')==key and not detail.get('manual')):return
+        result=api.lookup(key)
+        if not (type(result) is dict and result.get('order_id')==key
+                and type(result.get('tracking_no')) is str and CODE.fullmatch(result['tracking_no'])
+                and re.fullmatch('[0-9]{4}',str(result.get('status_code','')))
+                and str(result['status_code'])!='7001'):return
+        if db is not engine.db or not db.bid_mode or not ship.scm_desk.ready(engine):return
+        if not (auth.is_manager(secret,actor) or ship._staff(engine,actor)):return
+        with db.tx() as tx:
+            now=db.now()
+            # An operator, another worker or the original request can win this race.
+            if tx.one(_SUBMITTED+' AND p.id=?',now,key)!=row:return
+            _save(tx,key,row,orders,result['tracking_no'],now)
+    except Exception:
+        # Ambiguous replies or changed permissions keep the original lock intact.
+        return
+
+
 def _result(engine,key):
     import scm_sapo_ship_sync as sync
     with engine.db.tx() as tx:

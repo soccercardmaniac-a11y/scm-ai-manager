@@ -237,3 +237,148 @@ class Sync(TestCase):
         self.assertEqual({(r['state'],r['tracking'],r['direct']['sync']['synced']) for r in rows},
                          {('sent',CODE,2)})
         self.assertEqual(self.api.post.call_count,2)
+
+    def test_mixed_success_and_429_are_independent_and_never_reposted(self):
+        self.queue()
+        def selective(url,**kw):
+            if '/501/' in url:return SimpleNamespace(status_code=429)
+            return self.post(url,**kw)
+        self.api.post.side_effect=selective
+        before=self.check()
+        self.assertEqual((before['pending'],before['synced']),(1,1))
+        for _ in range(7):
+            self.f.t+=300
+            sync.reconcile(self.engine)
+        with self.db.tx() as tx:
+            self.assertEqual(sync.status(tx,self.pack)['review'],1)
+        self.record('501')
+        self.f.t+=300
+        sync.reconcile(self.engine)
+        with self.db.tx() as tx:
+            self.assertEqual(sync.status(tx,self.pack)['synced'],2)
+        self.assertEqual(self.api.post.call_count,2)
+
+    def test_no_unverified_repost_when_previously_synced_label_disappears(self):
+        self.queue()
+        self.assertEqual(self.check()['synced'],2)
+        self.orders['501'].update(fulfillments=[],closed_on=None,fulfillment_status=None)
+        self.f.t+=21
+        sync.reconcile(self.engine)
+        with self.db.tx() as tx:
+            self.assertEqual(sync.status(tx,self.pack)['items'][0],
+                             dict(order='#501',state='review',reason='wrong_tracking'))
+        self.record('501')
+        self.assertEqual(self.check()['synced'],2)
+        self.assertEqual(self.api.post.call_count,2)
+
+    def test_long_prewrite_read_outage_recovers_automatically(self):
+        self.queue()
+        with patch.object(self.api,'read',side_effect=ConnectionError()):
+            for _ in range(9):
+                sync.reconcile(self.engine)
+                self.f.t+=300
+        self.assertFalse(self.api.post.called)
+        sync.reconcile(self.engine)
+        with self.db.tx() as tx:
+            self.assertEqual(sync.status(tx,self.pack)['synced'],2)
+        self.assertEqual(self.api.post.call_count,2)
+
+    def test_pinned_anchor_never_falls_back_to_manual(self):
+        with self.db.tx() as tx:
+            sync.enqueue(tx,self.pack,fixture.USER,self.orders,CODE,self.db.now(),integrated_anchor='601')
+        # Even if the event log and the anchor row disappear, a sibling
+        # cannot use a disappeared carrier booking to authorize a new write.
+        with self.db.tx() as tx:
+            tx.do("DELETE FROM scma_sapo_ship_sync WHERE oid='601'")
+        self.assertEqual(self.check()['review'],1)
+        self.assertFalse(self.api.post.called)
+
+    def test_manual_fulfillment_must_still_match_its_sealed_receipt(self):
+        self.queue()
+        self.assertEqual(self.check()['synced'],2)
+        self.orders['501']['fulfillments'][0]['line_items'][0]['variant_id']=77777
+        self.orders['601']['line_items'][0]['quantity']=5
+        self.f.t+=21
+        sync.reconcile(self.engine)
+        with self.db.tx() as tx:
+            self.assertEqual([r['reason'] for r in sync.status(tx,self.pack)['items']],['partial','changed'])
+        self.assertEqual(self.api.post.call_count,2)
+
+    def test_paid_stack_fee_is_excluded_but_every_physical_item_is_synced(self):
+        self.case.act('release',ids=['o601'],confirm='release',binding=self.pack)
+        with patch.object(self.api,'post',type(self.api).post.__get__(self.api)):
+            shipment=self.f.paid()
+        selection=['s'+shipment]
+        parcel=self.case.act('preview',ids=selection)
+        self.assertEqual(parcel['orders'],['#501'])
+        result=self.case.act('directSPX',action='register',confirm='register',
+                             binding=parcel['binding'],tracking=CODE,ids=selection)
+        self.assertEqual(result['sync']['synced'],1)
+        self.assertEqual([oid for oid,_ in self.posts],['501'])
+        self.assertEqual(len(self.posts[0][1]['fulfillment']['line_items']),4)
+
+    def test_background_recovery_runs_before_scanning_and_takes_no_action_while_offline(self):
+        observed=[]
+        def recover(engine):
+            self.assertIs(engine,self.engine)
+            observed.append('recover')
+            self.queue()
+        with patch('scm_desk.ready',side_effect=[False,True]),patch('scm_shipping.recover_sapo',side_effect=recover),\
+             patch('scm_spx_direct.recover',side_effect=ConnectionError(),create=True),\
+             patch.object(sync.Queue,'get',side_effect=[sync.Empty(),InterruptedError()]):
+            with self.assertRaises(InterruptedError):sync.worker(self.engine)
+        self.assertEqual(observed,['recover'])
+        with self.db.tx() as tx:
+            self.assertEqual(sync.status(tx,self.pack)['synced'],2)
+        self.assertEqual(len(self.posts),2)
+
+    def test_live_worker_receives_post_commit_wake_up_without_waiting_for_network(self):
+        first=threading.Event()
+        def wait_for_request(*a,**kw):
+            first.set()
+            return original(*a,**kw)
+        original=sync.Queue.get
+        with patch('scm_desk.ready',return_value=True),patch('scm_shipping.recover_sapo'),\
+             patch('scm_spx_direct.recover',create=True),patch.object(sync.Queue,'get',wait_for_request):
+            task=threading.Thread(target=sync.worker,args=(self.engine,),daemon=True)
+            task.start()
+            try:
+                self.assertTrue(first.wait(3))
+                self.queue()
+                with patch.object(sync,'_post',wraps=sync._post) as post:
+                    self.assertEqual(self.check()['total'],2)
+                    for _ in range(100):
+                        with self.db.tx() as tx:progress=sync.status(tx,self.pack)
+                        if progress['synced']==2:break
+                        threading.Event().wait(.01)
+                    self.assertEqual(progress['synced'],2)
+                    self.assertEqual(post.call_count,2)
+            finally:
+                requests=self.engine._sapo_sync_requests
+                self.engine.db=None
+                requests.put_nowait(None)
+                task.join(3)
+                self.engine.db=self.db
+            self.assertFalse(task.is_alive())
+            self.assertFalse(hasattr(self.engine,'_sapo_sync_requests'))
+
+    def test_inactive_carrier_stage_stops_new_writes_even_when_sapo_status_success(self):
+        with self.db.tx() as tx:
+            sync.enqueue(tx,self.pack,fixture.USER,self.orders,CODE,self.db.now(),integrated_anchor='601')
+        self.record('601',service='integrated',shipment_status='cancelled')
+        self.f.t+=25
+        sync.reconcile(self.engine)
+        with self.db.tx() as tx:
+            self.assertEqual(sync.status(tx,self.pack)['review'],2)
+        self.assertFalse(self.api.post.called)
+
+    def test_explicit_carrier_milestones_do_not_reset_copied_tracking(self):
+        self.queue()
+        self.assertEqual(self.check()['synced'],2)
+        for stage in ('picked_up','out_for_delivery','delivered'):
+            self.f.t+=300
+            for oid in self.orders:self.record(oid,status=stage)
+            sync.reconcile(self.engine)
+            with self.db.tx() as tx:
+                self.assertEqual(sync.status(tx,self.pack)['synced'],2)
+        self.assertEqual(self.api.post.call_count,2)
