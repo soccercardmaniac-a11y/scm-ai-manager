@@ -72,6 +72,7 @@ PHONE=OLD_CONTACT+STACK
 
 # Pin the previous owner-only account script for an exact, edit-safe upgrade.
 PREVIOUS_CONTROL=(2059,'0d3fdf8c20ab72f07b3848ed28fb61415b46e3196aa8ba679b644d8d653d8505')
+PREVIOUS_SHIPPING=(2322,'5cd7dbefe9927239a6deaed80770b92fd3ce83146c9daccb9ae759bc525ffdbb')
 # Only the accounts that pass SCM's signed role check get staff links.
 # Use the existing /dau-gia proofs. No owner ID, API secret, or caller-selected
 # entitlement is embedded in the theme.
@@ -121,6 +122,7 @@ PARTNER_CONTROL=r"""
    }
    if(role.manager===true)link('/dau-gia?doi-tac=1',en?'Manage partners':'Quản lý đối tác');
    if(role.manager===true||role.shipping===true)link('/dau-gia?doi-tac=1&giao-hang=1',en?'Shipping':'Giao hàng');
+   if(role.manager===true)link('/grading?manage=1',en?'Manage grading':'Quản lý Grading');
    if(rows.length)anchor.after(...rows)
   }catch{}finally{clearTimeout(timer)}
  }
@@ -164,9 +166,9 @@ def original(key,text):
         return body
     if key==ACCOUNT:
         current=text.replace('\r\n','\n').rstrip('\r\n')
-        length,expected=PREVIOUS_CONTROL
-        suffix=len(PARTNER_CONTROL) if current.endswith(PARTNER_CONTROL) else (
-            length if hashlib.sha256(current[-length:].encode()).hexdigest()==expected else 0)
+        suffix=len(PARTNER_CONTROL) if current.endswith(PARTNER_CONTROL) else next((
+            length for length,expected in (PREVIOUS_SHIPPING,PREVIOUS_CONTROL)
+            if hashlib.sha256(current[-length:].encode()).hexdigest()==expected),0)
         if suffix:
             current=current[:-suffix]
             current=current.replace(OLD_CONTACT+LEGACY_STACK+WINS,PHONE+WINS,1)

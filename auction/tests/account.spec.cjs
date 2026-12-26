@@ -42,7 +42,9 @@ test('only the verified owner gains the shortcut and the signed check has no sid
   assert.equal(await page.getByRole('link',{name,exact:true}).getAttribute('href'),'/dau-gia?doi-tac=1');
   const dispatch=lang==='en'?'Shipping':'Giao hàng';
   assert.equal(await page.getByRole('link',{name:dispatch,exact:true}).getAttribute('href'),'/dau-gia?doi-tac=1&giao-hang=1');
-  assert.deepEqual(await page.locator('li a').allTextContents(),['Giỏ thắng đấu giá',name,dispatch,'Đăng xuất']);
+  const grading=lang==='en'?'Manage grading':'Quản lý Grading';
+  assert.equal(await page.getByRole('link',{name:grading,exact:true}).getAttribute('href'),'/grading?manage=1');
+  assert.deepEqual(await page.locator('li a').allTextContents(),['Giỏ thắng đấu giá',name,dispatch,grading,'Đăng xuất']);
   await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));
   assert.equal(await page.getByRole('link',{name}).count(),0);
   assert.equal(await page.getByRole('link',{name:dispatch}).count(),0)
