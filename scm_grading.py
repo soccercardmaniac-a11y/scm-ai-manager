@@ -83,8 +83,11 @@ def prepare(rows):
 
 
 def encode(cards):
-    return zlib.compress(json.dumps(list(sorted(cards.values(),key=lambda c:c['code'])),
-            separators=(',',':'),ensure_ascii=False,sort_keys=True).encode(),9)
+    body=json.dumps(list(sorted(cards.values(),key=lambda c:c['code'])),
+            separators=(',',':'),ensure_ascii=False,sort_keys=True).encode()
+    # A merged snapshot must also remain readable after a restart.
+    require(len(cards)<=MAX_ROWS and len(body)<MAX_BODY*2,'size',413)
+    return zlib.compress(body,9)
 
 
 def decode(raw):
@@ -119,10 +122,15 @@ class Registry:
         self.cards=None
         self.version=''
         self.updated=0
+        self.nonce=None
 
     def load(self):
         require(self.db and not self.db.pg,'service',503)
-        with self.lock,self.db.tx() as tx:
+        with self.lock:
+            self._load()
+
+    def _load(self):
+        with self.db.tx() as tx:
             tx.do("""CREATE TABLE IF NOT EXISTS scmg_register(
                 seq INTEGER PRIMARY KEY,version TEXT UNIQUE NOT NULL,updated INTEGER NOT NULL,
                 snapshot BLOB NOT NULL)""")
@@ -134,13 +142,139 @@ class Registry:
                 cards=seed()
                 version,updated=secrets.token_hex(16),int(time.time())
                 tx.do('INSERT INTO scmg_register(version,updated,snapshot) VALUES (?,?,?)',version,updated,encode(cards))
+            tx.do("""CREATE TABLE IF NOT EXISTS scmg_sync(
+                id INTEGER PRIMARY KEY CHECK(id=1),source_ts INTEGER NOT NULL,
+                synced INTEGER NOT NULL,added INTEGER NOT NULL,skipped INTEGER NOT NULL,
+                revision TEXT NOT NULL,pending BLOB NOT NULL)""")
+            tx.do('CREATE TABLE IF NOT EXISTS scmg_hidden(code TEXT PRIMARY KEY)')
+            tx.do("""CREATE TABLE IF NOT EXISTS scmg_pair(
+                 id INTEGER PRIMARY KEY CHECK(id=1),digest BLOB,expires INTEGER NOT NULL,nonce BLOB)""")
+            tx.do('INSERT OR IGNORE INTO scmg_pair VALUES(1,NULL,0,NULL)')
+            nonce=tx.one('SELECT nonce FROM scmg_pair WHERE id=1')['nonce']
+            tx.do("INSERT OR IGNORE INTO scmg_sync VALUES(1,0,0,0,0,?,?)",secrets.token_hex(16),b'')
+            state=tx.one('SELECT * FROM scmg_sync WHERE id=1')
+            hidden={r['code'] for r in tx.rows('SELECT code FROM scmg_hidden')}
+        self.nonce=nonce
+        self.hidden=hidden
+        self.source_ts=state['source_ts']
+        self.stats=dict(lastSync=state['synced'],added=state['added'],skipped=state['skipped'])
+        self.revision=state['revision']
+        self.pending=decode(state['pending']) if state['pending'] else {}
+        require(self.pending.keys()<=cards.keys(),'service',503)
         self._set(cards,version,updated)
 
     def _set(self,cards,version,updated):
         self.cards=cards
         self.version=version
         self.updated=updated
-        self.info.update(state='ready',records=len(cards),updated=updated)
+        self.info.update(state='ready',records=len(cards),updated=updated,
+                sync=dict(self.stats,enabled=bool(self.sync_key()),pending=len(self.pending)))
+
+    def sync_key(self):
+        key=os.environ.get('SCM_GRADING_SYNC_KEY','')
+        if key:
+            return key.encode('ascii') if re.fullmatch('[a-fA-F0-9]{64}',key) else None
+        if self.nonce is not None:
+            # The persistent HMAC credential is never stored in the database or exposed to the owner UI.
+            return hmac.digest(self.secret.encode(),b'scm:grading:sheet:v1/'+self.nonce,'sha256').hex().encode('ascii')
+        return None
+
+    def _require_unpaired(self):
+        require(self.cards is not None and isinstance(self.secret,str) and len(self.secret)>=16,'service',503)
+        require(not os.environ.get('SCM_GRADING_SYNC_KEY') and self.nonce is None,'paired')
+
+    def _setup(self):
+        self._require_unpaired()
+        token=secrets.token_hex(32)
+        with self.db.tx() as tx:
+            updated=tx.do('UPDATE scmg_pair SET digest=?, expires=? WHERE id=1 AND nonce IS NULL',
+                          hashlib.sha256(token.encode()).digest(),int(time.time())+3600)
+            require(updated.rowcount==1,'paired')
+        return dict(token=token)
+
+    def pair(self,data):
+        require(type(data) is dict and set(data)=={'token'} and type(data['token']) is str
+                and re.fullmatch('[a-f0-9]{64}',data['token']),'activation',403)
+        supplied=hashlib.sha256(data['token'].encode()).digest()
+        with self.lock:
+            self._require_unpaired()
+            with self.db.tx() as tx:
+                row=tx.one('SELECT * FROM scmg_pair WHERE id=1')
+                require(row and row['nonce'] is None and row['digest'] and
+                        hmac.compare_digest(row['digest'],supplied) and row['expires']>int(time.time()),
+                        'activation',403)
+                nonce=secrets.token_bytes(32)
+                tx.do('UPDATE scmg_pair SET digest=NULL,expires=0,nonce=? WHERE id=1',nonce)
+            self.nonce=nonce
+            self.info['sync']['enabled']=True
+            return dict(key=self.sync_key().decode('ascii'))
+
+    def _commit(self,cards,pending,*,source_ts=None,stats=None,manual=False,packed=None):
+        """Called under self.lock. Publish the register and the owner's review queue atomically."""
+        publish=cards is not self.cards
+        if publish and packed is None:packed=encode(cards)
+        changes=encode(pending) if pending else b''
+        version=secrets.token_hex(16) if publish else self.version
+        updated=int(time.time()) if publish else self.updated
+        # Keep an identical review open through a timer tick. The timestamp still guards concurrent writes.
+        revision=secrets.token_hex(16) if publish or pending!=self.pending else self.revision
+        stats=self.stats if stats is None else stats
+        source_ts=self.source_ts if source_ts is None else source_ts
+        hidden=self.hidden
+        if manual:
+            # Never let a row left on the sheet silently undo an owner's unpublishing.
+            hidden=(self.hidden | self.cards.keys())-cards.keys()
+        with self.db.tx() as tx:
+            current=tx.one('SELECT version FROM scmg_register ORDER BY seq DESC LIMIT 1')
+            prior=tx.one('SELECT revision,source_ts FROM scmg_sync WHERE id=1')
+            require(current and current['version']==self.version and
+                    prior and prior['revision']==self.revision and prior['source_ts']==self.source_ts,'conflict')
+            if publish:
+                tx.do('INSERT INTO scmg_register(version,updated,snapshot) VALUES (?,?,?)',version,updated,packed)
+                tx.do('DELETE FROM scmg_register WHERE seq NOT IN (SELECT seq FROM scmg_register ORDER BY seq DESC LIMIT 4)')
+            if manual:
+                for cert in hidden-self.hidden:tx.do('INSERT INTO scmg_hidden VALUES(?)',cert)
+                for cert in self.hidden-hidden:tx.do('DELETE FROM scmg_hidden WHERE code=?',cert)
+            tx.do('UPDATE scmg_sync SET source_ts=?,synced=?,added=?,skipped=?,revision=?,pending=? WHERE id=1',
+                  source_ts,stats['lastSync'],stats['added'],stats['skipped'],revision,changes)
+        self.hidden=hidden
+        self.source_ts=source_ts
+        self.stats=stats
+        self.revision=revision
+        self.pending=pending
+        self._set(cards,version,updated)
+
+    def receive(self,body,signature):
+        """Signed, complete snapshots only. The sender can add, never replace or delete."""
+        key=self.sync_key()
+        require(key,'disabled',503)
+        require(0<len(body)<=MAX_BODY,'size',413)
+        require(type(signature) is str and re.fullmatch('[a-f0-9]{64}',signature)
+                and hmac.compare_digest(hmac.digest(key,body,'sha256').hex(),signature),'signature',403)
+        data=json.loads(body.decode('utf8'))
+        require(type(data) is dict and set(data)=={'rows','ts'} and type(data['ts']) is int,'invalid',400)
+        ts=data['ts']
+        require(abs(int(time.time())-ts)<=300,'expired',403)
+        incoming,issues=prepare(data['rows'])
+        require(incoming,'empty',400)
+        with self.lock:
+            require(self.cards is not None,'service',503)
+            require(ts>self.source_ts,'replay')
+            fresh=incoming.keys()-self.cards.keys()-self.hidden
+            pending={k:v for k,v in incoming.items() if k in self.cards and v!=self.cards[k]}
+            # Do not invalidate a manual import preview when the public data didn't change.
+            cards=self.cards | {k:incoming[k] for k in fresh} if fresh else self.cards
+            stats=dict(lastSync=int(time.time()),added=len(fresh),
+                       skipped=len(issues)+len(incoming.keys() & self.hidden))
+            self._commit(cards,pending,source_ts=ts,stats=stats)
+            return dict(stats,ok=True,count=len(cards),pending=len(pending))
+
+    def _status(self):
+        return dict(count=len(self.cards),version=self.version,updated=self.updated,slabOnly=False)
+
+    def _sync_status(self):
+        return dict(self._status(),**self.stats,enabled=bool(self.sync_key()),revision=self.revision,
+                    pending=[dict(code=k,old=self.cards[k],new=self.pending[k]) for k in sorted(self.pending)])
 
     def lookup(self,data):
         require(type(data) is dict and set(data)=={'code'},'invalid',400)
@@ -157,11 +291,19 @@ class Registry:
         require(auth.is_manager(self.secret,actor),'forbidden',403)
         auth.throttle('grading-admin:'+actor,25)
         op=data.get('op')
-        require(op in ('status','preview','publish'),'invalid',400)
+        require(op in ('status','preview','publish','sync_status','sync_approve','sync_setup'),'invalid',400)
         with self.lock:
             require(self.cards is not None,'service',503)
-            if op=='status':
-                return dict(count=len(self.cards),version=self.version,updated=self.updated,slabOnly=False)
+            if op=='status':return self._status()
+            if op=='sync_status':return self._sync_status()
+            if op=='sync_setup':return self._setup()
+            if op=='sync_approve':
+                cert=data.get('code')
+                require(type(cert) is str and cert in self.pending and
+                        data.get('revision')==self.revision,'conflict')
+                pending=self.pending.copy()
+                self._commit(self.cards | {cert:pending.pop(cert)},pending)
+                return self._sync_status()
             require(data.get('version')==self.version,'conflict')
             cards,issues=prepare(data.get('rows'))
             require(cards,'empty',400)
@@ -176,14 +318,8 @@ class Registry:
                         skipped=len(issues),issues=issues[:100],digest=digest)
             require(data.get('confirm')=='publish' and type(data.get('digest')) is str and
                     hmac.compare_digest(data['digest'].encode(),digest.encode()),'conflict')
-            version,updated=secrets.token_hex(16),int(time.time())
-            with self.db.tx() as tx:
-                current=tx.one('SELECT version FROM scmg_register ORDER BY seq DESC LIMIT 1')
-                require(current and current['version']==self.version,'conflict')
-                tx.do('INSERT INTO scmg_register(version,updated,snapshot) VALUES (?,?,?)',version,updated,packed)
-                tx.do('DELETE FROM scmg_register WHERE seq NOT IN (SELECT seq FROM scmg_register ORDER BY seq DESC LIMIT 4)')
-            self._set(cards,version,updated)
-            return dict(count=len(cards),version=version,updated=updated,slabOnly=False)
+            self._commit(cards,{},manual=True,packed=packed)
+            return self._status()
 
 
 def install(mcp,secret,engine,theme):
@@ -205,33 +341,51 @@ def install(mcp,secret,engine,theme):
     async def importer(request):
         return Response(admin,media_type='text/javascript',headers=CORS)
 
-    async def dispatch(request,manager):
-        if request.headers.get('origin')!=HOST:return Response(status_code=403,headers=CORS)
-        if request.method=='OPTIONS':return Response(status_code=204,headers=CORS)
+    async def dispatch(request,manager=False,*,sheet=False,pairing=False):
+        private=sheet or pairing
+        headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'} if private else CORS
+        if not private:
+            if request.headers.get('origin')!=HOST:return Response(status_code=403,headers=headers)
+            if request.method=='OPTIONS':return Response(status_code=204,headers=headers)
         try:
             # Use the final address from the reverse proxy, never a client-selected account.
             peer=request.headers.get('x-forwarded-for','').split(',')[-1].strip() or (
                  request.client.host if request.client else '')
             try:peer=str(ipaddress.ip_address(peer))
             except ValueError:peer='other'
-            auth.throttle('scmg:'+('admin:' if manager else 'view:')+peer,45 if manager else 90)
+            if pairing:
+                auth.throttle('scmg:pair:'+peer,8)
+                require('origin' not in request.headers,'forbidden',403)
+            elif sheet:
+                auth.throttle('scmg:sheet:'+peer,20)
+                require(registry.sync_key(),'disabled',503)
+                signature=request.headers.get('x-scm-signature','')
+                require(re.fullmatch('[a-f0-9]{64}',signature),'signature',403)
+            else:
+                auth.throttle('scmg:'+('admin:' if manager else 'view:')+peer,45 if manager else 90)
             require(request.headers.get('content-type','').split(';')[0].lower().strip()=='application/json','invalid',415)
             length=request.headers.get('content-length','')
-            limit=MAX_BODY if manager else 200
+            limit=MAX_BODY if manager or sheet else 200
             require(length.isdecimal() and 0<int(length)<=limit,'invalid',413)
             body=bytearray()
             async for chunk in request.stream():
                 require(len(body)+len(chunk)<=limit,'invalid',413)
                 body.extend(chunk)
-            data=json.loads(body)
-            response=(await run_in_threadpool(registry.manage,data)) if manager else registry.lookup(data)
-            return JSONResponse(response,headers=CORS)
+            require(len(body)==int(length),'invalid',400)
+            if pairing:
+                response=await run_in_threadpool(registry.pair,json.loads(body.decode('utf8')))
+            elif sheet:
+                response=await run_in_threadpool(registry.receive,body,signature)
+            else:
+                data=json.loads(body)
+                response=(await run_in_threadpool(registry.manage,data)) if manager else registry.lookup(data)
+            return JSONResponse(response,headers=headers)
         except (ValueError,UnicodeError,RecursionError):
-            return JSONResponse({'error':'invalid'},status_code=400,headers=CORS)
+            return JSONResponse({'error':'invalid'},status_code=400,headers=headers)
         except Stop as e:
-            return JSONResponse({'error':e.reason},status_code=e.status,headers=CORS)
+            return JSONResponse({'error':e.reason},status_code=e.status,headers=headers)
         except Exception:
-            return JSONResponse({'error':'service'},status_code=503,headers=CORS)
+            return JSONResponse({'error':'service'},status_code=503,headers=headers)
 
     @mcp.custom_route('/scm/grading/lookup',methods=['POST','OPTIONS'])
     async def lookup(request):
@@ -240,5 +394,13 @@ def install(mcp,secret,engine,theme):
     @mcp.custom_route('/scm/grading/manage',methods=['POST','OPTIONS'])
     async def manage(request):
         return await dispatch(request,True)
+
+    @mcp.custom_route('/scm/grading/sync',methods=['POST'])
+    async def sync(request):
+        return await dispatch(request,sheet=True)
+
+    @mcp.custom_route('/scm/grading/pair',methods=['POST'])
+    async def pair(request):
+        return await dispatch(request,pairing=True)
 
     return registry
