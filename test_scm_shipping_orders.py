@@ -69,6 +69,18 @@ class ShippingOrders(unittest.TestCase):
         self.assertEqual(counts['plain'],(1,1,1,1))
         self.assertNotRegex(json.dumps([counts,rows]),'PRIVATE|SECRET|Buyer A|0900000000|0900111222|shipping_address')
 
+    def test_new_qr_expiry_is_projected_only_for_retail(self):
+        from scm_bank import GATEWAY
+        from scm_evidence import instant
+        self.assertTrue(self.show()['paid'])
+        checkout=dict(self.order,financial_status='pending',paid_on=None,gateway=GATEWAY)
+        with self.db.tx() as tx:
+            tx.do('INSERT INTO scma_retail_policy VALUES(1,1)')
+        projected=shipping._project(checkout)
+        self.assertEqual(self.show(projected)['paymentDue'],instant(checkout['created_on'])+900)
+        projected['line_items'][0]['sku']='SCM-WIN-X'
+        self.assertNotIn('paymentDue',self.show(projected))
+
     def test_paid_retail_fresh_label_only_and_no_double_sending(self):
         row=self.show()
         self.assertEqual((row['id'],row['customer'],row['number'],row['kind'],row['state']),

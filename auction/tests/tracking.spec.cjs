@@ -37,7 +37,7 @@ async function screen(t,view,data){
     case 'challenge':return json({challenge:'b'.repeat(48),pages:[100000001,500000002]});
     case 'view':return json(data);
     case 'myStack':return json(data);
-    case 'overview':return json({items:[data],now});
+    case 'overview':return json({items:[data],now,live:true,saleMode:true,withdrawals:[],review:[]});
     case 'detail':return json({item:data,bids:[],orders:[],history:[],now})
    }
   }
@@ -79,5 +79,27 @@ test('Paid auction detail links the code for both immediate and Keep Stack parce
  for(const shipment of [{deliveryStatus:'sent',deliveryCarrier:'SPX Express',deliveryTracking:'VN/987-1'},
   {fulfillment:'stack',stackShipment:controls[0]}]){
   await links(await screen(t,'desk',{...lot,...shipment}),[expected[0]])
+ }
+});
+test('Owner receipt notes in detail, payment history and Keep Stack distinguish approval from a bank match',async t=>{
+ const cases=[
+  [{paymentApproval:'owner_confirmed',manualPayment:true,manualMatch:'matched',paymentReferenceTail:'FAKE'},
+   /Chủ shop xác nhận đã nhận đủ tiền\. Không có mã tham chiếu ngân hàng\./,/FAKE|Mã giao dịch|Đã khớp Sapo/],
+  [{paymentApproval:'owner_discount',paymentDiscount:50000},/duyệt giảm riêng 50\.000₫ cho cả đơn/,/Mã giao dịch/],
+  [{manualPayment:true,paymentReferenceTail:'ABC9876',manualMatch:'matched'},/Mã giao dịch ••••9876 · Đã khớp Sapo/,/ABC|Chủ shop xác nhận/]
+ ];
+ for(const [attributes,expected,absent] of cases){
+  const p=await screen(t,'desk',{...lot,...attributes,fulfillment:'stack'});
+  const check=async selector=>{
+   const txt=await p.locator(selector).innerText();
+   assert.match(txt,expected);
+   assert.doesNotMatch(txt,absent)
+  };
+  await check('#sale-outcome');
+  await p.locator('[data-act="list"]').click();
+  for(const id of ['dues','kept']){
+   await p.locator('nav [data-id="'+id+'"]').click();
+   await check('#pane table')
+  }
  }
 });

@@ -512,13 +512,20 @@ export async function mount(host,ticket){
  const centralStack='<a class="link" href="/dau-gia?doi-tac=1&amp;stack=scm">Keep Stack SCM</a>';
  const kept=i=>i.sale&&i.paid&&i.fulfillment==='stack';
  const order=i=>i.orderNumber?'#'+i.orderNumber+' · ID '+i.orderId:i.orderId?'ID '+i.orderId:'Chưa có đơn';
- function manualNote(i){
+ function paymentNote(i){
+  if(i.paymentApproval==='owner_confirmed')return i.paid===true?
+   '<small>Chủ shop xác nhận đã nhận đủ tiền. Không có mã tham chiếu ngân hàng.</small>':'';
+  if(i.paid===true&&i.paymentApproval==='owner_discount'){
+   const discount=Number.isSafeInteger(i.paymentDiscount)&&i.paymentDiscount>0?' '+cash(i.paymentDiscount):'';
+   return '<small>Chủ shop đã duyệt giảm riêng'+discount+' cho cả đơn.</small>'
+  }
   if(i.manualPayment!==true)return '';
   const tail=String(i.paymentReferenceTail||'').slice(-4);
   const match={pending:'Chờ Sapo',matched:'Đã khớp Sapo',review:'Cần đối chiếu Sapo'}[i.manualMatch];
   return '<small>SCM duyệt thủ công'+(tail?' · Mã giao dịch ••••'+esc(tail):'')+(match?' · '+esc(match):'')+'</small>'
  }
- const orderInfo=i=>esc(order(i))+(i.manualPayment===true?'<br>'+manualNote(i):'');
+ const paymentLine=i=>{const note=paymentNote(i);return note?'<br>'+note:''};
+ const orderInfo=i=>esc(order(i))+paymentLine(i);
  const receiptHelp=i=>i.receiptCheck==='ready'?'Khách có thể chọn “Mở lại đơn thanh toán” trong Giỏ thắng đấu giá.':
   i.receiptCheck==='unavailable'?'Sapo chưa cung cấp đủ thông tin để mở lại đơn từ giỏ. Hãy kiểm tra đơn trong Sapo.':
   'Cần kiểm tra lại trạng thái đơn trong Sapo.';
@@ -582,7 +589,7 @@ export async function mount(host,ticket){
   return `<section id="sale-outcome" class="panel pad stack"><div class="bar between"><h2>Người thắng</h2>${paymentBadge(state)}</div>
    <div class="bar">${who(i.leader)}</div>
    <div class="stats">${stat('Giá thắng',cash(i.price))}${stat('Hạn thanh toán · giờ VN',date(i.deadline))}${stat('Đơn Sapo',order(i))}${stat('Cách nhận hàng',method(i))}</div>
-   <p class="note">${esc(payment)}${sent?.tracking?' · Mã vận đơn '+trackingHTML(sent.tracking,sent.carrier):''}${i.manualPayment===true?'<br>'+manualNote(i):''}</p>
+   <p class="note">${esc(payment)}${sent?.tracking?' · Mã vận đơn '+trackingHTML(sent.tracking,sent.carrier):''}${paymentLine(i)}</p>
    ${paymentButtons(i)}
    ${i.relistedAs?'<div>'+btn('detail','Mở phiên đăng lại · '+i.relistedAs,'link',i.relistedAs)+'</div>':''}
    ${i.stackShipment?shipLink(i,'Quản lý giao hàng Keep Stack'):state==='paid'&&kept(i)&&!i.collectedAt&&i.orderId?i.partnerName?centralStack:'<div>'+btn('collected',opLabel.collected,'',i.id,'check')+'</div>':''}
@@ -720,7 +727,7 @@ export async function mount(host,ticket){
    ${rows.map(i=>`<div class="bar between overdue"><div>${lotLink(i)}
     <small>${who(i.leader)} · ${cash(i.price)} · Hạn ${esc(date(i.deadline))}</small>
     ${i.orderId?'<small>Đơn Sapo '+esc(order(i))+' · '+esc(method(i))+'</small>':''}
-    ${manualNote(i)}
+    ${paymentNote(i)}
     ${payState(i)==='review'&&i.checkoutGroupSize>1?'<small>'+esc(groupScope(i))+'</small>':''}
     ${i.relistedAs?'<small>'+btn('detail','Mở phiên đăng lại · '+i.relistedAs,'link',i.relistedAs)+'</small>':''}
    </div>${paymentButtons(i)}</div>`).join('')}</section>`;

@@ -15,7 +15,7 @@ from scm_evidence import canonical_id, instant, vnd
 from scm_identity import ADMIN, Stop, require
 
 PAGE = 100
-_FIELDS = orders.FIELDS + ',customer_id,customer,discount_codes,fulfillments'
+_FIELDS = orders.FIELDS + ',customer_id,customer,discount_codes,fulfillments,gateway'
 _LINE = ('variant_id','product_id','title','name','variant_title','quantity','price','sku',
          'total_discount','requires_shipping','gift_card','fulfillment_status','fulfilled_quantity',
          'fulfillable_quantity')
@@ -277,7 +277,7 @@ def _project(order):
     # Ignore all incidental fields returned by Sapo even on the full-page fallback.
     # Do not keep nested customer records, addresses, notes or receipt data.
     row={k:order[k] for k in orders.FIELDS.split(',') if k in order}
-    row.update(customer_id=stack.buyer(order),_label=_label(order),_tracking=_tracking(order),_carrier=_carrier(order))
+    row.update(gateway=order.get('gateway'),customer_id=stack.buyer(order),_label=_label(order),_tracking=_tracking(order),_carrier=_carrier(order))
     for k in ('refunds','discount_codes','fulfillments'):
         row[k]=bool(order.get(k))
     for k,keys in (('line_items',_LINE),('shipping_lines',_METHOD)):
@@ -469,7 +469,32 @@ def _row(tx,order,now,full):
         except Stop:
             if full:raise
             row['state']='review'
+    if order.get('financial_status')=='paid':
+        row['paid']=True
+        note=scm_winpay.approval(tx,oid)
+        if note:row.update(paymentApproval=note['reason'],paymentDiscount=note['discount'])
+    if not full:
+        if row['state']=='review':
+            row['reviewReason']=_reason(tx,order,oid)
+        elif row['state']=='unpaid':
+            from scm_retail_timeout import due
+            projected=dict(order,**{k:[] for k in ('refunds','fulfillments') if order.get(k) is False})
+            deadline=due(tx,projected,now)
+            if deadline:row['paymentDue']=deadline
     return row
+
+
+def _reason(tx,o,oid):
+    if o.get('fulfillments') or o.get('fulfillment_status') not in _OPEN:return 'fulfillment'
+    if o.get('financial_status')!='paid' or o.get('refunds'):return 'receipt'
+    wins=[l for l in o['line_items'] if isinstance(l,dict) and
+          str(l.get('sku') or '').upper().startswith(('SCM-WIN-','SCMA-WIN-'))]
+    if wins and not scm_winpay.paid_group_ok(tx,oid,o):
+        if o.get('discount_codes') or vnd(o.get('total_discounts',0))>0:return 'discount'
+        if tx.one("SELECT 1 FROM scma_winpay WHERE oid=? AND state IN ('review','pending','paid')",oid):
+            return 'receipt'
+        return 'winner'
+    return 'order'
 
 
 def summary(tx,order,now):

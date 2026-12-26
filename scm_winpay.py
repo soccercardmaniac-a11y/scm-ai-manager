@@ -62,6 +62,12 @@ CREATE INDEX IF NOT EXISTS scma_win_match ON scma_win_receipt(origin,match_state
 CREATE TABLE IF NOT EXISTS scma_win_group(
  oid TEXT NOT NULL, lot TEXT NOT NULL REFERENCES scma_winpay(lot),
  master TEXT NOT NULL REFERENCES scma_winpay(lot), PRIMARY KEY(oid,lot)
+);
+CREATE TABLE IF NOT EXISTS scma_win_approval(
+ oid TEXT PRIMARY KEY REFERENCES scma_win_receipt(oid), approved_at INTEGER NOT NULL,
+ reason TEXT NOT NULL, discount INTEGER NOT NULL, coupon TEXT NOT NULL,
+ CHECK((reason='owner_confirmed' AND discount=0 AND coupon='') OR
+       (reason='owner_discount' AND discount>0 AND coupon<>''))
 )
 """
 
@@ -518,7 +524,12 @@ def _bind_lines(tx,q,oid,o):
     return dict(q,members=members,deadline=members[0]['deadline'])
 
 
-def _amount(q,o):
+def approval(tx,oid):
+    return tx.one("""SELECT a.reason,a.coupon,a.discount,r.total FROM scma_win_approval a
+                 JOIN scma_win_receipt r ON r.oid=a.oid WHERE a.oid=? AND r.match_state='matched'""",oid)
+
+
+def _amount(q,o,*,approved=None):
     lines=o.get('line_items')
     require(type(lines) is list and lines,'review')
     subtotal=0
@@ -539,7 +550,17 @@ def _amount(q,o):
             require(variant not in variants and not sku.upper().startswith(
                 ('SCM-WIN-','SCM-AUCTION-HOLD','SCMA-WIN-','SCM-TOPUP','SCM-DEPOSIT','SCM-HOLD')),'review')
         subtotal+=vnd(line['price'])*line['quantity']
-    require(not expected and not o.get('discount_codes') and vnd(o.get('total_discounts'))==0,'review')
+    discount=approved['discount'] if approved else 0
+    codes=o.get('discount_codes')
+    require(not expected and vnd(o.get('total_discounts'))==discount,'review')
+    if approved:
+        require(len(lines)==len(members) and vnd(o.get('total_price'))==approved['total'],'review')
+    if discount:
+        # A projection only contains a flag. Single-order reads must recheck the exact coupon.
+        if codes is not True or '_label' not in o:
+            require(type(codes) is list and len(codes)==1 and type(codes[0]) is dict
+                    and norm(codes[0].get('code'))==norm(approved['coupon']),'review')
+    else:require(not codes,'review')
     shipping=o.get('shipping_lines')
     require(isinstance(shipping,list) and len(shipping)==1 and isinstance(shipping[0],dict),'review')
     method=shipping[0]
@@ -547,8 +568,9 @@ def _amount(q,o):
     require(label,'review')
     stack=bool(re.search(r'\bkeep[\s_-]*stack\b',label))
     fee=0 if stack or subtotal>=500000 else 20000
-    require(vnd(method.get('price'))==fee and vnd(o.get('total_price'))==subtotal+fee,'review')
-    return subtotal+fee,'stack' if stack else 'ship'
+    total=subtotal+fee-discount
+    require(vnd(method.get('price'))==fee and vnd(o.get('total_price'))==total,'review')
+    return total,'stack' if stack else 'ship'
 
 
 def paid_group_ok(tx,oid,order):
@@ -583,13 +605,13 @@ def paid_group_ok(tx,oid,order):
             variant=canonical_id(line.get('variant_id'))
             require(variant in expected or not tx.one(
                 'SELECT 1 FROM scma_winpay WHERE variant=?',variant),'review')
-        _,method=_amount(q,order)
+        _,method=_amount(q,order,approved=approval(tx,oid))
         return method==q['fulfillment']
     except (Stop,TypeError,KeyError,ValueError,AttributeError):
         return False
 
 
-def evidence(q,oid,o,rows,t,*,owner_review=False):
+def evidence(q,oid,o,rows,t,*,owner_review=False,approved=None):
     """Classify a fresh pair of provider reads. No client-supplied totals, flags or times."""
     require(oid and canonical_id(o.get('id'))==oid and q['cid']==q['leader']
             and (not q['oid'] or q['oid']==oid) and not o.get('test') and o.get('source_name')=='web'
@@ -601,7 +623,8 @@ def evidence(q,oid,o,rows,t,*,owner_review=False):
     for member in q.get('members') or [q]:
         require(member['leader']==member['cid']==q['cid'] and
                 member['stop']<=member['started']<=created<min(t+1,member['deadline']),'review')
-    amount,delivery=_amount(q,o)
+    require(not approved or owner_review,'review')
+    amount,delivery=_amount(q,o,approved=approved)
     require(all(isinstance(r,dict) and canonical_id(r.get('order_id'))==oid and not r.get('test')
                 and canonical_id(r.get('id')) for r in rows),'review')
     if o.get('cancelled_on'):
@@ -622,13 +645,25 @@ def evidence(q,oid,o,rows,t,*,owner_review=False):
         require(len(success)==1,'review')
         o=dict(o,paid_on=success[0].get('created_on'))
     ref=bank_id(o,rows)
-    require(ref,'review')
+    manual=bool(approved and approved['reason']=='owner_confirmed')
+    if manual:
+        from scm_bank import match
+        require(len(rows)==1 and rows[0]['kind']=='sale' and not ref,'review')
+        flags=match(o,rows[0])
+        require(all(flags[k] for k in ('exact_gateway','web','valid_method','sale','payment_time','bank_present'))
+                and not flags['reference_present'] and not body(rows[0].get('receipt')).get('reference'),'review')
+    else:require(ref,'review')
     r=next(r for r in rows if r['kind'] in ('sale','capture') and r['status']=='success')
     paid=instant(o.get('paid_on'))
     limit=t+1 if owner_review else min(q['deadline'],t+1)
     require(vnd(r.get('amount'))==amount and r.get('currency')=='VND' and
             created<=instant(r.get('created_on'))<limit and
             created<=paid<limit,'review')
+    if manual:
+        # Separate namespace. An owner attestation is not a bank reference.
+        key='owner-sapo:'+oid+':'+str(r['id'])
+        return dict(state='paid',fulfillment=delivery,manual=True,ref=key,receipt=str(r['id']),
+                    paid_at=int(paid),fingerprint=hashlib.sha256(key.encode()).hexdigest(),total=amount)
     return dict(state='paid',fulfillment=delivery,ref=ref,receipt=str(r['id']),paid_at=int(paid),
                 fingerprint=receipt_key(body(r.get('receipt'))['reference']),total=amount)
 

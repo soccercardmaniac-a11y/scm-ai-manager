@@ -21,6 +21,35 @@ const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const vn=t=>t?new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
 const searchKey=s=>String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').trim();
 const stateNames={ready:'Sẵn sàng',waiting:'Chờ hàng',review:'Cần kiểm tra',sent:'Đã gửi',held:'Đang giữ',unpaid:'Chờ thanh toán',pickup:'Nhận tại kho',collected:'Đã nhận'};
+// Payment and warehouse eligibility are independent. Only the server may clear a hold.
+const reviewReasons={
+ discount:'Đối chiếu khoản giảm giá và tổng tiền trên Sapo.',
+ receipt:'Đối chiếu giao dịch thanh toán với biên nhận trên Sapo.',
+ winner:'Đối chiếu đơn Sapo với người thắng, sản phẩm và giá chốt phiên.',
+ warehouse:'Kiểm tra số lượng và tình trạng nhập kho của từng món.',
+ order:'Đối chiếu sản phẩm, tổng tiền và cách nhận hàng trên Sapo.',
+ fulfillment:'Kiểm tra trạng thái giao hàng và vận đơn trên Sapo để tránh gửi trùng.',
+ address:'Kiểm tra địa chỉ và số điện thoại nhận hàng trên Sapo.',
+ stack_fee:'Đối chiếu phí gửi hàng với phiếu giao Keep Stack.'
+};
+const paidBadge='<span class="pill paid">Đã thanh toán</span>';
+function orderNote(r){
+ let note='';
+ if(r.paid===true&&r.state!=='unpaid'){
+  if(r.paymentApproval==='owner_confirmed')note='<p><small>Chủ shop xác nhận đã nhận đủ tiền. Không có mã tham chiếu ngân hàng.</small></p>';
+  if(r.paymentApproval==='owner_discount'){
+   const discount=Number.isSafeInteger(r.paymentDiscount)&&r.paymentDiscount>0?' '+money(r.paymentDiscount):'';
+   note='<p><small>Chủ shop đã duyệt giảm riêng'+discount+' cho cả đơn.</small></p>'
+  }
+ }
+ if(r.state==='review'){
+  const why=typeof r.reviewReason==='string'&&Object.hasOwn(reviewReasons,r.reviewReason)?r.reviewReason:'order';
+  return note+'<p class="review-reason">'+reviewReasons[why]+'</p>'
+ }
+ if(r.state==='unpaid'&&r.paid!==true&&Number.isSafeInteger(r.paymentDue)&&r.paymentDue>0&&r.paymentDue<1e10)
+  return '<p class="payment-due">Hạn thanh toán (15 phút) · '+esc(vn(r.paymentDue))+' (giờ VN)</p>';
+ return note
+}
 const filters={all:'Tất cả',ready:'Sẵn sàng',stack:'Keep Stack',waiting:'Chờ hàng',review:'Cần kiểm tra',sent:'Đã gửi'};
 const errors={
  forbidden:'Tài khoản này chưa được cấp quyền giao hàng.',session:'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.',
@@ -448,7 +477,7 @@ export async function mount(host,ticket){
     '<a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="https://scmgroup.mysapo.net/admin/orders/'+esc(pending.anchorId)+'">Mở đơn trên Sapo '+icon('external')+'</a>'+
     '<label class="check"><input type="checkbox">Tôi đã kiểm tra Sapo và SPX, chưa có vận đơn.</label>'+
     '<button type="button" class="recover" data-row="'+index+'" disabled>Cho phép tạo lại vận đơn</button></details>':'';
-  const main='<span class="meta"><b>'+esc(sku)+'</b>'+pill(r.state)+'<small>'+(r.kind==='stack'?'Keep Stack':'Giao ngay')+(heldStack(r)?' · Có thể gộp':'')+' · '+esc(vn(r.created))+'</small></span>'+
+  const main='<span class="meta"><b>'+esc(sku)+'</b>'+(r.paid===true&&r.state!=='unpaid'?paidBadge:'')+pill(r.state)+'<small>'+(r.kind==='stack'?'Keep Stack':'Giao ngay')+(heldStack(r)?' · Có thể gộp':'')+' · '+esc(vn(r.created))+'</small></span>'+orderNote(r)+
    '<ul>'+products(r.lines)+'</ul>'+(r.tracking?'<small>Vận đơn '+esc(r.carrier)+' '+trackingHTML(r)+'</small>':r.state==='sent'?'<small>Chưa có mã vận đơn</small>':'')+
    (r.state==='sent'&&tokenOK(r.parcelBinding)?'<button type="button" class="sent-picture" data-row="'+index+'">'+icon('picture')+' Xem ảnh kiện</button>':'')+recovery+
    (firstSync&&r.state==='sent'&&tokenOK(shipBinding(r))?(r.direct&&!r.direct.manual?labelControl(index):'')+syncPanel(r.direct?.sync||r.sync,index):'');
@@ -457,7 +486,8 @@ export async function mount(host,ticket){
  function groupHTML(g,index){
   const count=g.ready.length,readyOrders=uniqueOrders(g.ready),expanded=g.id===open;
   const numbers=[...new Set(g.rows.flatMap(orderNumbers))];
-  const summary=Object.keys(stateNames).filter(s=>g.counts[s]).map(s=>pill(s,g.counts[s].size)).join('');
+  const paidReview=g.counts.review&&!g.counts.unpaid&&g.rows.every(r=>r.paid===true);
+  const summary=(paidReview?paidBadge:'')+Object.keys(stateNames).filter(s=>g.counts[s]).map(s=>pill(s,g.counts[s].size)).join('');
   const label=g.label?esc(g.label)+'<small>Khách #'+esc(g.id)+'</small>':'Khách #'+esc(g.id);
   const previews=!expanded?samples(g.rows.filter(r=>matches(r,tab))):'';
   return '<article data-index="'+index+'"'+(expanded?' class="expanded"':'')+'>'+

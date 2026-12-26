@@ -103,6 +103,59 @@ require('node:test').test('Staff desktop and mobile fulfilment, reservations and
  }finally{await browser.close()}
 })
 
+require('node:test').test('Payment is distinct from warehouse review. Never infer cancellation, expose raw reasons or release a hold',async t=>{
+ const browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined});t.after(()=>browser.close());
+ const p=await browser.newPage({viewport:{width:320,height:750},timezoneId:'America/New_York'});
+ p.setDefaultTimeout(4000);
+ const calls=[],now=Date.parse('2026-12-25T17:15:00Z')/1000;
+ const notes={discount:'giảm giá',receipt:'biên nhận',winner:'người thắng',warehouse:'nhập kho',order:'tổng tiền',
+  fulfillment:'vận đơn',address:'địa chỉ',stack_fee:'phí gửi hàng'};
+ const row=(n,customer,fields)=>({id:'o'+n,customer,number:'#'+n,created:now-1800,kind:'ship',state:'review',
+  lines:[{name:'Thẻ mẫu',quantity:1}],...fields});
+ const rows=[
+  ...Object.keys(notes).map((reviewReason,i)=>row(i+100,'12',{reviewReason,paid:true})),
+  row(108,'12',{paid:true,reviewReason:'<img src=private>'}),
+  row(110,'13',{state:'unpaid',paymentDue:now-900,paymentApproval:'owner_confirmed'}),row(111,'13',{state:'unpaid'}),
+  row(112,'13',{state:'unpaid',paymentDue:'not a date'}),row(113,'13',{reviewReason:'receipt',paid:'true'}),
+  row(114,'13',{state:'ready',paid:true,paymentApproval:'owner_discount',paymentDiscount:50000}),
+  row(115,'13',{paid:true,reviewReason:'winner',paymentApproval:'owner_confirmed',paymentReferenceTail:'NOREF'})];
+ await p.route('**/*',async r=>{
+  const req=r.request(),path=new URL(req.url()).pathname;
+  const headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'content-type','Access-Control-Allow-Methods':'POST, OPTIONS'};
+  if(req.method()==='OPTIONS')return r.fulfill({status:204,headers});
+  if(path==='/')return r.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><div id="host"></div><script type="module">import {mount} from "/s.js";mount(document.querySelector("#host"),async()=>({test:true}))</script>'});
+  if(path==='/s.js')return r.fulfill({contentType:'text/javascript',body:read('shipping.js').replace('__SHIPPING_CSS__',()=>JSON.stringify(read('shipping.css')))});
+  if(path==='/scm/auction/shipping'){calls.push(req.postDataJSON().op);return r.fulfill({headers,json:{rows,now,page:1}})}
+  return r.abort()
+ });
+ await p.goto('https://test.app/');
+ const group=id=>p.locator('article').filter({hasText:'Khách #'+id});
+ const held=group('12'),mixed=group('13');
+ await held.locator('.states .paid').waitFor();
+ assert.equal(await mixed.locator('.states .paid').count(),0);
+ await held.locator('.toggle').click();
+ assert.equal(await held.locator('.item .paid').count(),9);
+ assert.equal(await held.locator('.item .review').count(),9);
+ assert.equal(await held.locator('.item input,.preview,.pack,img').count(),0);
+ assert.doesNotMatch(await held.innerText(),/private|Chờ thanh toán/);
+ for(const [i,part] of Object.values(notes).entries()){
+  const note=held.locator('.item').filter({hasText:'#'+(100+i)}).locator('.review-reason');
+  assert.ok((await note.innerText()).includes(part))
+ }
+ assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ await mixed.locator('.toggle').click();
+ assert.equal(await mixed.locator('.item .paid').count(),2);
+ assert.equal(await mixed.locator('.item .unpaid').count(),3);
+ assert.match(await mixed.locator('.item.selectable').innerText(),/duyệt giảm riêng 50\.000₫ cho cả đơn/);
+ assert.match(await mixed.locator('.item').filter({hasText:'#115'}).innerText(),/Chủ shop xác nhận đã nhận đủ tiền\. Không có mã tham chiếu ngân hàng\./);
+ assert.equal(await mixed.getByText(/Chủ shop xác nhận/).count(),1);
+ assert.match(await mixed.locator('.payment-due').innerText(),/15 phút.*00:00.*26\/12\/26/);
+ assert.doesNotMatch(await mixed.innerText(),/đã hủy|quá hạn|Invalid Date|NOREF/i);
+ await mixed.locator('#everything').check();
+ assert.deepEqual(await mixed.locator('.item input:checked').evaluateAll(els=>els.map(e=>e.value)),['o114']);
+ assert.deepEqual(calls,['queue'])
+});
+
 require('node:test').test('Allowlisted product thumbnails and private photo of a packed parcel, on mobile and desktop',async()=>{
  const browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined});
  try{

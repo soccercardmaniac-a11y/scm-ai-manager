@@ -311,7 +311,7 @@ def check_connection() -> dict:
     """Read SCM connection and fixed catalog deployment status. Does not modify data."""
     return {'system':'SCM AI Manager','status':'connected','mode':'scm_catalog_git_jobs_v1',
             'sapo_connected':all(v=='ok' for v in status.values()),'checks':status.copy(),
-            'write_enabled':False,'payment_timeout_pilot':payment_pilot.copy(),'catalog_deploy_enabled':True,'new_catalog':new_catalog.copy(),'stock_display':stock_display.copy(),'toploader_display':toploader_display.copy(),'catalog_job':job.copy(),'themes':theme_info.copy()}
+            'write_enabled':False,'payment_timeout_pilot':dict(payment_pilot,**({'mode':'retail_qr',**auction_status['retail_timeout']} if 'retail_timeout' in auction_status else {})),'catalog_deploy_enabled':True,'new_catalog':new_catalog.copy(),'stock_display':stock_display.copy(),'toploader_display':toploader_display.copy(),'catalog_job':job.copy(),'themes':theme_info.copy()}
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def test_product_action() -> dict:

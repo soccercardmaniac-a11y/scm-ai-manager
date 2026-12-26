@@ -51,7 +51,7 @@ article{border-top:1px solid var(--line);scroll-margin-top:110px}
 .orders{font-size:14px;font-weight:500;color:var(--sub)}
 .states,.meta{gap:5px}
 .pill{display:inline-flex;align-items:center;gap:6px;border-radius:7px;padding:5px 8px;background:#eaf0f8;color:#385270;font-size:12px;font-weight:700;line-height:1.28}
-.pill.ready{background:#dcf6ec;color:var(--green)}
+.pill.ready,.pill.paid{background:#dcf6ec;color:var(--green)}
 .pill.waiting,.pill.unpaid{background:#fff1d8;color:#87500b}
 .pill.held,.pill.pickup{background:#e8f1ff;color:#1059b3}
 .pill.review{background:#ffebea;color:#a32d2e}
@@ -70,6 +70,7 @@ input[type=checkbox]{width:19px;height:19px;flex:none;accent-color:var(--blue);m
 .locked{padding-left:29px}
 .meta{gap:7px;margin-bottom:6px}
 .meta small{margin-left:auto}
+.review-reason,.payment-due{font-size:13px;margin-bottom:6px;color:#87500b}
 .track{gap:4px;text-decoration:underline;text-underline-offset:3px;vertical-align:middle;min-height:34px;max-width:100%}
 .track svg{width:16px;height:16px}
 .sent-summary{display:flex;align-items:center;flex-wrap:wrap;gap:2px 14px;padding:0 18px 9px 50px;font-size:14px}

@@ -365,6 +365,8 @@ def lots(tx,now,sale_mode=False):
             if not item['bids']:item['price']=advertised
             item.update(scm_winpay.admin(tx,item['id']))
             if item.get('orderId') and item['checkoutStatus']=='paid':
+                note=scm_winpay.approval(tx,item['orderId'])
+                if note:item.update(paymentApproval=note['reason'],paymentDiscount=note['discount'])
                 proof=tx.one("""SELECT tail,match_state FROM scma_win_receipt
                                 WHERE oid=? AND origin='manual'""",item['orderId'])
                 if proof:
