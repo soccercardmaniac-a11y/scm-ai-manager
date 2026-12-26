@@ -63,6 +63,10 @@ const paths={
  function lotLink(n){return Number.isInteger(n)&&n>10000&&n<100000000?`<a href="/dau-gia?page=${n}" rel="noopener noreferrer" target="_blank">Xem phiên ↗</a>`:''}
  export async function mount(host,ticket){
   if(window.self!==window.top)throw Error('session');
+  if(new URLSearchParams(location.search).get('giao-hang')==='1'){
+   const mod=await import('./shipping.js?v=1');
+   return mod.mount(host,ticket)
+  }
   const root=host.attachShadow({mode:'open'}),$=s=>root.querySelector(s);
   root.innerHTML='<style></style><main tabindex="-1"><p>Đang kiểm tra quyền truy cập…</p></main><dialog aria-labelledby="prompt"></dialog><div role="status" id="notice" hidden></div>';
   $('style').textContent=css;
@@ -712,6 +716,10 @@ const paths={
   }
   function shipActions(ship,mine){
    const {id,state:s,fee,count,carrier,tracking}=ship;
+   if(ship.bundled===true&&s==='sent'&&tracking){
+    return `<section class="rule tight"><b>Gửi cùng đơn giao ngay · Không thu thêm phí</b>
+     <p>Đơn vị vận chuyển · ${esc(carrier)}</p><p>Mã vận đơn · <b class="ship-tracking">${esc(tracking)}</b></p></section>`
+   }
    if(!shipToken(id)||fee!==shipFee||!Number.isInteger(count)||count<1||count>40)return '<p>Vui lòng cập nhật danh sách.</p>';
    let action='',note='';
    if(mine&&s==='ready'){

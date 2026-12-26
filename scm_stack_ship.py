@@ -85,12 +85,13 @@ def _recipient(data):
     return name,phone,address
 
 
-def _available(tx,cid,ids):
+def _available(tx,cid,ids,now):
+    from scm_shipping import locked
     rows=[]
     for token in ids:
         r=tx.one('SELECT * FROM scma_partner_stack WHERE token=? AND valid=1 AND customer=?',token,cid)
         require(r,'forbidden',403)
-        require(r['state']=='kept' and not stack.reserved(tx,r),'ship_busy')
+        require(r['state']=='kept' and not stack.reserved(tx,r) and not locked(tx,'k'+token,now),'ship_busy')
         rows.append(r)
     return rows
 
@@ -194,13 +195,13 @@ def _start(engine,cid,data):
             type(k) is str and re.fullmatch('[a-f0-9]{32}',k) for k in ids) and len(set(ids))==len(ids),'invalid')
     name,phone,address=_recipient(data)
     db,api=engine.db,engine.provider
-    with db.tx() as tx:rows=_available(tx,cid,ids)
+    with db.tx() as tx:rows=_available(tx,cid,ids,db.now())
     originals=_originals(api,rows)
     key=secrets.token_hex(16)
     with _lock(key):
         with db.tx() as tx:
             t=db.now()
-            rows=_available(tx,cid,ids)
+            rows=_available(tx,cid,ids,db.now())
             _verify(tx,rows,originals,t)
             tx.do("""INSERT INTO scma_shipment(id,seller,customer,name,phone,address,started,expires,n,state,sku)
                     VALUES(?,?,?,?,?,?,?,?,?,'preparing',?)""",
@@ -385,6 +386,8 @@ def _fulfil(engine,key,cid,owner,op,data):
         order,transactions=_read_fee(api,c,q['oid'])
     with db.tx() as tx:
         now=db.now()
+        from scm_shipping import locked
+        require(not locked(tx,'s'+key,now),'ship_busy')
         require(_authorized(tx,key,cid,owner,op)==q,'changed')
         rows=_rows(tx,key)
         require(len(rows)==q['n'] and all(r['customer']==q['customer'] and
@@ -465,6 +468,9 @@ def sweep(engine):
 
 def worker(engine):
     while engine.db:
-        try:sweep(engine)
+        try:
+            sweep(engine)
+            from scm_shipping import reconcile
+            reconcile(engine)
         except Exception:engine.info['stack_shipping']='retry'
         time.sleep(8)

@@ -70,7 +70,9 @@ LEGACY_STACK=PREVIOUS_STACK.replace('Keep Stack &amp; Đánh giá','Ship hàng K
 STACK=PREVIOUS_STACK.replace('Keep Stack &amp; Đánh giá','Ship hàng Keep Stack').replace('doi-tac=1&amp;kho=1','kho=1')
 PHONE=OLD_CONTACT+STACK
 
-# Only the account that passes SCM's signed manager check gets a menu item.
+# Pin the previous owner-only account script for an exact, edit-safe upgrade.
+PREVIOUS_CONTROL=(2059,'0d3fdf8c20ab72f07b3848ed28fb61415b46e3196aa8ba679b644d8d653d8505')
+# Only the accounts that pass SCM's signed role check get staff links.
 # Use the existing /dau-gia proofs. No owner ID, API secret, or caller-selected
 # entitlement is embedded in the theme.
 PARTNER_CONTROL=r"""
@@ -80,10 +82,11 @@ PARTNER_CONTROL=r"""
  const anchor=document.querySelector('.scm-wins-row');
  const account='{{ customer.id }}';
  if(!anchor||!/^[1-9]\d{0,18}$/.test(account))return;
- let controller,row;
+ let controller;
+ const rows=[];
  function clear(){
   controller?.abort();
-  row?.remove();
+  for(const row of rows.splice(0))row.remove();
  }
  async function show(){
   clear();
@@ -109,12 +112,16 @@ PARTNER_CONTROL=r"""
     return proof
    }));
    const role=await post({op:'role',proof:{challenge,responses}});
-   if(signal.aborted||role.verified!==true||role.manager!==true)return;
-   row=document.createElement('li');row.className='scm-wins-row';
-   const a=document.createElement('a');
-   a.className='scm-wins';a.href='/dau-gia?doi-tac=1';
-   a.textContent=new URLSearchParams(location.search).get('lang')==='en'?'Manage partners':'Quản lý đối tác';
-   row.append(a);anchor.after(row)
+   if(signal.aborted||role.verified!==true)return;
+   const en=new URLSearchParams(location.search).get('lang')==='en';
+   function link(href,label){
+    const row=document.createElement('li'),a=document.createElement('a');
+    row.className='scm-wins-row';a.className='scm-wins';a.href=href;a.textContent=label;
+    row.append(a);rows.push(row)
+   }
+   if(role.manager===true)link('/dau-gia?doi-tac=1',en?'Manage partners':'Quản lý đối tác');
+   if(role.manager===true||role.shipping===true)link('/dau-gia?doi-tac=1&giao-hang=1',en?'Shipping':'Giao hàng');
+   if(rows.length)anchor.after(...rows)
   }catch{}finally{clearTimeout(timer)}
  }
  window.addEventListener('pagehide',clear);
@@ -157,8 +164,11 @@ def original(key,text):
         return body
     if key==ACCOUNT:
         current=text.replace('\r\n','\n').rstrip('\r\n')
-        if current.endswith(PARTNER_CONTROL):
-            current=current[:-len(PARTNER_CONTROL)]
+        length,expected=PREVIOUS_CONTROL
+        suffix=len(PARTNER_CONTROL) if current.endswith(PARTNER_CONTROL) else (
+            length if hashlib.sha256(current[-length:].encode()).hexdigest()==expected else 0)
+        if suffix:
+            current=current[:-suffix]
             current=current.replace(OLD_CONTACT+LEGACY_STACK+WINS,PHONE+WINS,1)
             current=current.replace(OLD_CONTACT+PREVIOUS_STACK+WINS,PHONE+WINS,1)
             require(current.endswith(ACCOUNT_STYLE+WINS_STYLE) and current.count(PHONE+WINS+LOGOUT+'</ul>')==1,'conflict')

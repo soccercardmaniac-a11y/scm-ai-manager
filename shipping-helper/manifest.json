@@ -1,0 +1,12 @@
+{
+  "manifest_version": 3,
+  "name": "SCM · Hỗ trợ chuẩn bị giao hàng",
+  "version": "1.0.1",
+  "description": "Chuẩn bị bản nháp SPX từ liên kết đóng gói của SCM. Nhân viên kiểm tra và tự xác nhận gửi.",
+  "content_scripts": [{
+    "matches": ["https://scmgroup.mysapo.net/admin/orders/*"],
+    "js": ["discount.js", "assistant.js"],
+    "run_at": "document_idle",
+    "all_frames": false
+  }]
+}

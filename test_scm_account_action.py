@@ -59,6 +59,50 @@ class AccountAction(TestCase):
         self.assertEqual(shop.sale_updated(shop.ACCOUNT,updated),updated)
         self.assertRaises(shop.Stop,shop.sale_updated,shop.ACCOUNT,updated.replace("op:'role'","op:'view'"))
 
+    def test_shipping_replaces_only_exact_account_controls(self):
+        current=shop.sale_updated(shop.ACCOUNT,BASE)
+        self.assertEqual(current.count('doi-tac=1&giao-hang=1'),1)
+        self.assertNotIn('SCM_SHIPPING_',current)
+        old='<script>/* previous owner navigation */</script>'
+        pinned=(len(old),shop.hashlib.sha256(old.encode()).hexdigest())
+        previous=current.replace(shop.PARTNER_CONTROL,old)
+        with patch.object(shop,'PREVIOUS_CONTROL',pinned):
+            self.assertEqual(shop.sale_updated(shop.ACCOUNT,previous),current)
+            self.assertEqual(shop.sale_updated(shop.ACCOUNT,current),current)
+            self.assertRaises(shop.Stop,shop.sale_updated,shop.ACCOUNT,previous.replace('owner','other'))
+            self.assertRaises(shop.Stop,shop.sale_updated,shop.ACCOUNT,current.replace('giao-hang','new-route'))
+
+    def test_shipping_menu_role_is_private_and_does_not_imply_management(self):
+        import scm_identity as identity
+        from mcp.server.fastmcp import FastMCP
+        from starlette.testclient import TestClient
+        from test_scm_desk import proof,KEY,OWNER
+        srv=FastMCP('test',host='0.0.0.0',stateless_http=True,json_response=True)
+        identity.install(srv,'test',KEY,{},None)
+        with patch.dict(identity.os.environ,SCM_AUCTION_OWNER_REF=identity.account_ref(KEY,OWNER),
+                        SCM_SHIPPING_MEMBER='9033',SCM_SHIPPING_EMAIL='staff@example.test'), \
+             TestClient(srv.streamable_http_app()) as c:
+            c.headers.update({'origin':identity.HOST})
+            def role(cid):
+                response=c.post('/scm/auction/v1',json=dict(op='role',proof=proof(cid),
+                                manager=True,shipping=True,cid='9033'))
+                self.assertEqual(response.status_code,200)
+                self.assertIn('no-store',response.headers['cache-control'])
+                return response.json()
+            staff=dict(verified=True,manager=False,shipping=True)
+            member=dict(verified=True,manager=False)
+            owner=dict(verified=True,manager=True)
+            self.assertEqual(role('9033'),staff)
+            self.assertEqual(role('9034'),member)
+            self.assertEqual(role(OWNER),owner)
+            with patch.dict(identity.os.environ,SCM_SHIPPING_MEMBER=OWNER):
+                self.assertEqual(role(OWNER),owner)
+                self.assertEqual(role('9033'),member)
+            for config in (dict(SCM_SHIPPING_MEMBER=''),dict(SCM_SHIPPING_MEMBER='09033'),
+                           dict(SCM_SHIPPING_EMAIL=''),dict(SCM_SHIPPING_EMAIL='invalid')):
+                with patch.dict(identity.os.environ,config):
+                    self.assertEqual(role('9033'),member)
+
     def test_ship_stack_link_replaces_only_the_pinned_previous_row(self):
         current=shop.sale_updated(shop.ACCOUNT,BASE)
         previous=current.replace(shop.STACK,shop.PREVIOUS_STACK)

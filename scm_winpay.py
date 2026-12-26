@@ -102,6 +102,12 @@ def _stack_line(tx,lot):
              AND l.active=1 AND s.seller IN ('scm',k.seller)""",
            partner or 'scm','partner' if partner else 'winner',
            provider_id(row['oid']) if partner else row['oid'],row['cid'])
+    if not ship:
+        ship=tx.one("""SELECT 'sent' AS state,k.seller,p.tracking,p.carrier,p.id AS shipment
+               FROM scma_stack_bundle k JOIN scma_pack p ON p.id=k.pack
+               WHERE k.seller=? AND k.origin=? AND k.oid=? AND p.customer=? AND p.sent IS NOT NULL""",
+               partner or 'scm','partner' if partner else 'winner',
+               provider_id(row['oid']) if partner else row['oid'],row['cid'])
     return row,ship
 
 

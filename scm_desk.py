@@ -676,6 +676,9 @@ def write(engine,tx,data,t,op,checked,cid):
         require(payment.get('fulfillment')=='stack' and payment.get('checkoutStatus')=='paid' and
                 not payment.get('collectedAt') and
                 payment.get('orderId') and payment['orderId']==data.get('orderId'),'changed')
+        from scm_shipping import locked
+        for item in tx.rows("SELECT token FROM scma_partner_stack WHERE lot=?",id_):
+            require(not locked(tx,'k'+item['token'],t),'ship_busy')
         scm_winpay.collected(tx,id_,t)
     elif op=='cancel' and sale_mode and tx.one("SELECT lot FROM scma_sale WHERE lot=?",id_):
         scm_auctions.cancel(tx,id_,data.get('bids'),data.get('participants'),t)
@@ -922,16 +925,39 @@ def install(mcp,secret,engine,info):
     async def partner_api(request):
         return await guarded_api(request,scm_partner.handle)
 
+    import scm_shipping
+    shipping_bundle=(ROOT/'auction'/'shipping.js').read_text(encoding='utf-8').replace(
+        '__SHIPPING_CSS__',json.dumps((ROOT/'auction'/'shipping.css').read_text(encoding='utf-8'),ensure_ascii=False))
+
+    @mcp.custom_route('/scm/auction/shipping',methods=['POST','OPTIONS'])
+    async def shipping_api(request):
+        return await guarded_api(request,scm_shipping.handle)
+
+    @mcp.custom_route('/scm/auction/shipping.js',methods=['GET'])
+    async def shipping_script(request):
+        return Response(shipping_bundle,headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
+
+    @mcp.custom_route('/scm/auction/shipping-helper.zip',methods=['GET'])
+    async def shipping_helper(request):
+        import io,zipfile
+        buff=io.BytesIO()
+        with zipfile.ZipFile(buff,'w',zipfile.ZIP_DEFLATED) as z:
+            for name in ('manifest.json','discount.js','assistant.js','README.md'):
+                z.write(ROOT/'shipping-helper'/name,name)
+        return Response(buff.getvalue(),headers={**common,'Content-Disposition':'attachment; filename="SCM-SPX.zip"'},
+                        media_type='application/zip')
+
     async def guarded_api(request,handler):
         if request.headers.get('origin')!=HOST:return Response(status_code=403,headers=common)
         if request.method=='OPTIONS':return Response(status_code=204,headers=headers)
         try:
             require(request.headers.get('content-type','').split(';')[0].strip().lower()=='application/json','invalid',415)
             size=request.headers.get('content-length','0')
-            require(size.isdecimal() and int(size)<=MAX_BODY,'photo_total',413)
+            limit=4096 if handler is scm_shipping.handle else MAX_BODY
+            require(size.isdecimal() and int(size)<=limit,'photo_total',413)
             buf=bytearray()
             async for chunk in request.stream():
-                require(len(buf)+len(chunk)<=MAX_BODY,'photo_total',413)
+                require(len(buf)+len(chunk)<=limit,'photo_total',413)
                 buf.extend(chunk)
             try:data=json.loads(buf)
             except (UnicodeError,ValueError,RecursionError):raise Stop('invalid',400)

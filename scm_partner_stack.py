@@ -215,6 +215,10 @@ def _list(tx,cid,owner,data):
                     item['valid'] and item['customer']==r['customer'] and ready(tx,item) for item in items)
             row['ship']=dict(id=key,state=r['stage'],count=r['n'],expires=r['expires'],
                              fee=FEE,carrier=r['carrier'],tracking=r['tracking'],ready=groups[key])
+        if not r['shipment'] and r['state']=='collected':
+            from scm_shipping import bundled
+            combined=bundled(tx,r)
+            if combined:row['ship']=dict(combined,state='sent',bundled=True,fee=0,ready=True)
         if mine:
             row.update(canRate=False)
         else:
@@ -360,13 +364,14 @@ def _sync(engine,cid,oid):
     return dict(saved=True)
 
 
-def _authorize(tx,cid,owner,token,op):
+def _authorize(tx,cid,owner,token,op,now):
+    from scm_shipping import locked
     row=tx.one('SELECT * FROM scma_partner_stack WHERE token=? AND valid=1',token)
     require(row,'forbidden',403)
     if op=='releaseStack':require(owner,'forbidden',403)
     else:require(row['customer']==cid,'forbidden',403)
     require(row['state']==('kept' if op=='requestPickup' else 'requested'),'changed')
-    require(not reserved(tx,row),'ship_busy')
+    require(not reserved(tx,row) and not locked(tx,'k'+token,now),'ship_busy')
     if op!='cancelPickup':require(ready(tx,row),'ship_waiting')
     return row
 
@@ -407,14 +412,14 @@ def handle(engine,cid,owner,data):
     require(type(token) is str and len(token)==32)
     require(op!='rateSeller','forbidden',403)
     with engine.db.tx() as tx:
-        row=_authorize(tx,cid,owner,token,op)
+        row=_authorize(tx,cid,owner,token,op,engine.db.now())
     # Nothing in the request can choose the Sapo order or supply its contents.
     oid=scm_winpay.provider_id(row['oid']) if row['origin']=='winner' else row['oid']
     order=None if op=='cancelPickup' else _read(engine.provider,oid)
     with engine.db.tx() as tx:
         now=engine.db.now()
         if row['lot']:_mirror(tx,row['customer'],None)
-        row=_authorize(tx,cid,owner,token,op)
+        row=_authorize(tx,cid,owner,token,op,engine.db.now())
         valid=order is None or _verify(tx,row,order,now,op)
         if not valid:
             tx.do('UPDATE scma_partner_stack SET valid=0 WHERE token=?',token)

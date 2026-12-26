@@ -39,6 +39,16 @@ def is_manager(secret,cid):
     return bool(re.fullmatch('[a-f0-9]{24}',owner) and
                 hmac.compare_digest(owner,account_ref(secret,cid)))
 
+def shipping_member(cid):
+    """Only a signed SCM account can match this private, narrow role.
+    The shipping API separately rechecks the current Sapo profile before use.
+    """
+    member=os.getenv('SCM_SHIPPING_MEMBER','').strip()
+    email=os.getenv('SCM_SHIPPING_EMAIL','').strip()
+    return bool(type(cid) is str and re.fullmatch('[1-9][0-9]{0,18}',cid)
+                and re.fullmatch('[1-9][0-9]{0,18}',member) and hmac.compare_digest(cid,member)
+                and re.fullmatch(r'[^\s@]+@[^\s@]+\.[^\s@]+',email))
+
 def challenge(now):
     # Sapo caches the Liquid clock, but exposes the integer current_page on each render.
     # Two independent page values, paired and issued by this server. No account or
@@ -161,7 +171,10 @@ def install(mcp,key,secret,info,engine):
         manager=is_manager(secret,cid)
         # Account navigation needs no bids, store contacts, or writes. Management
         # requests continue to verify identity and permissions independently.
-        if action=='role':return dict(verified=True,manager=manager)
+        if action=='role':
+            role=dict(verified=True,manager=manager)
+            if not manager and shipping_member(cid):role['shipping']=True
+            return role
         require(not manager or action not in ('emailSave','phoneSave','bid','offer','offerBatch','winCheckout','winBatch','winReceipt'),'owner_bid',403)
         if engine and engine.ready():
             email=None

@@ -236,6 +236,8 @@ def handle(engine,cid,owner,data):
         if prior:
             require(prior['tracking']==tracking,'duplicate')
             return dict(saved=True)
+        from scm_shipping import locked
+        require(not locked(tx,'o'+oid,now),'ship_busy')
         _outbound(tx,oid,order,now)
         tx.do('INSERT INTO scma_outbound VALUES(?,?,?,?)',oid,cid,now,tracking)
         return dict(saved=True)

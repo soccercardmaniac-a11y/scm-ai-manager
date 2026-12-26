@@ -9,7 +9,7 @@ const headers={'access-control-allow-origin':'https://shop.test','access-control
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined})});
 after(async()=>{if(browser)await browser.close()});
-async function account(t,{manager=true,verified=true,id=11,lang='vi'}={}){
+async function account(t,{manager=true,verified=true,shipping=false,id=11,lang='vi'}={}){
  const page=await browser.newPage({viewport:{width:320,height:700}});
  const calls=[],errors=[];
  page.on('pageerror',e=>errors.push(e.message));
@@ -27,7 +27,7 @@ async function account(t,{manager=true,verified=true,id=11,lang='vi'}={}){
   if(url.pathname==='/scm/auction/v1'){
    const body=req.postDataJSON();calls.push(body);
    if(body.op==='challenge')return route.fulfill({headers,json:{challenge,pages}});
-   if(body.op==='role')return route.fulfill({headers,json:{verified,manager}})
+   if(body.op==='role')return route.fulfill({headers,json:{verified,manager,shipping}})
   }
   errors.push(req.method()+' '+url.pathname);return route.abort()
  });
@@ -40,13 +40,22 @@ test('only the verified owner gains the shortcut and the signed check has no sid
   assert.deepEqual(calls,[{op:'challenge'},{op:'role',proof:{challenge,responses:pages.map(n=>'11.'+n+'.'+'c'.repeat(64))}}]);
   const name=lang==='en'?'Manage partners':'Quản lý đối tác';
   assert.equal(await page.getByRole('link',{name,exact:true}).getAttribute('href'),'/dau-gia?doi-tac=1');
-  assert.deepEqual(await page.locator('li a').allTextContents(),['Giỏ thắng đấu giá',name,'Đăng xuất']);
+  const dispatch=lang==='en'?'Shipping':'Giao hàng';
+  assert.equal(await page.getByRole('link',{name:dispatch,exact:true}).getAttribute('href'),'/dau-gia?doi-tac=1&giao-hang=1');
+  assert.deepEqual(await page.locator('li a').allTextContents(),['Giỏ thắng đấu giá',name,dispatch,'Đăng xuất']);
   await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));
-  assert.equal(await page.getByRole('link',{name}).count(),0)
+  assert.equal(await page.getByRole('link',{name}).count(),0);
+  assert.equal(await page.getByRole('link',{name:dispatch}).count(),0)
  }
 });
+test('shipping staff gets only the dispatch shortcut and no partner controls',async t=>{
+ const {page}=await account(t,{manager:false,shipping:true});
+ assert.deepEqual(await page.locator('li a').allTextContents(),['Giỏ thắng đấu giá','Giao hàng','Đăng xuất']);
+ await page.evaluate(()=>window.dispatchEvent(new PageTransitionEvent('pagehide',{persisted:true})));
+ assert.deepEqual(await page.locator('li a').allTextContents(),['Giỏ thắng đấu giá','Đăng xuất'])
+});
 test('regular, unverified and changed accounts never show the privileged shortcut',async t=>{
- for(const config of [{manager:false},{verified:false},{id:12}]){
+ for(const config of [{manager:false},{verified:false,shipping:true},{id:12,shipping:true},{manager:false,shipping:'true'}]){
   const {page,calls}=await account(t,config);
   assert.deepEqual(await page.locator('li a').allTextContents(),['Giỏ thắng đấu giá','Đăng xuất']);
   assert.equal(calls.length,config.id?1:2)
