@@ -284,7 +284,8 @@ export async function mount(host){
   const stamp=data.updated?' · Cập nhật '+localTime(data.updated)+' (giờ Việt Nam)':'';
   get('summary').textContent=data.count.toLocaleString('vi-VN')+' mã đang tra cứu được'+stamp+(data.slabOnly?' · Chỉ đăng thẻ đã đánh dấu SLABED':'');
   get('summary').hidden=false;
-  stage.innerHTML='<section id="sync"><div class="line"><h2>Đồng bộ Google Sheets</h2><button id="refresh" class="alt">Làm mới</button></div>'+
+  stage.innerHTML='<section><div class="line"><h2>Ảnh Grading</h2><a href="/grading?manage=1&amp;photos=1">Chụp và duyệt ảnh →</a></div><p>Chụp hai mặt slab, tự cắt nền và cấp quyền cho nhân viên.</p></section>'+
+   '<section id="sync"><div class="line"><h2>Đồng bộ Google Sheets</h2><button id="refresh" class="alt">Làm mới</button></div>'+
    '<p id="sync-state"></p><small id="sync-meta"></small>'+
    '<div id="pairing" hidden><p><b>Kết nối Google Sheets</b></p>'+
    '<p>Trong dự án Google Apps Script riêng tư, mở phần Cài đặt dự án, thêm thuộc tính tập lệnh <b>SCM_PAIR</b>, dán mã vào ô giá trị và lưu. Chạy hàm <b>caiDat</b>, sau đó quay lại đây và bấm Làm mới.</p>'+
@@ -354,6 +355,20 @@ export async function mount(host){
   get('approve').onchange=get('drops').onchange=()=>{get('commit').disabled=!enabled()};
   get('back').onclick=()=>run('sync_status');
   get('commit').onclick=()=>{if(enabled())run('publish',()=>({version,rows,digest:data.digest,confirm:'publish'}))}
+ }
+ const params=new URLSearchParams(location.search);
+ if(params.get('photos')==='1'){
+  try{
+   const {mountPhotos}=await import('./photos.js');
+   if(disposed)return;
+   const container=document.createElement('div');
+   root.replaceChildren(container);
+   const cleanup=await mountPhotos(container,{request,en:params.get('lang')==='en'});
+   if(disposed)cleanup();else window.addEventListener('pagehide',cleanup,{once:true})
+  }catch{
+   if(!disposed)root.innerHTML='<style>'+style+'</style><main>Chưa tải được công cụ chụp ảnh. <a href="/grading?manage=1&amp;photos=1">Tải lại</a></main>'
+  }
+  return
  }
  await run('sync_status')
 }

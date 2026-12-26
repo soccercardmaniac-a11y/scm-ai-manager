@@ -122,6 +122,7 @@ class Registry:
         self.cards=None
         self.version=''
         self.updated=0
+        self.photos=None
         self.nonce=None
 
     def load(self):
@@ -280,17 +281,29 @@ class Registry:
         require(type(data) is dict and set(data)=={'code'},'invalid',400)
         cert=code(data['code'],lookup=True)
         require(cert,'invalid',400)
-        cards=self.cards
-        require(cards is not None,'service',503)
-        if cert not in cards:return dict(status='not_found')
-        return dict(status='found',card=cards[cert])
+        with self.lock:
+            cards=self.cards
+            require(cards is not None,'service',503)
+            if cert not in cards:return dict(status='not_found')
+            result=dict(status='found',card=cards[cert])
+            version=self.photos.public(cert) if self.photos else ''
+            if version:result['photos']=version
+            return result
 
     def manage(self,data):
         require(type(data) is dict and type(data.get('proof')) is dict,'session',401)
         actor=auth.verify(data['proof'],self.secret,time.time())
+        op=data.get('op')
+        if type(op) is str and op.startswith('photo_'):
+            require(self.photos and self.photos.ready,'disk',503)
+            auth.throttle('grading-camera:'+actor,35)
+            if op=='photo_request':auth.throttle('grading-request:'+actor,3)
+            if op=='photo_access':
+                owner=auth.is_manager(self.secret,actor)
+                return dict(cid=actor,owner=owner,allowed=owner or self.photos.role(actor))
+            return self.photos.manage(actor,{k:v for k,v in data.items() if k!='proof'})
         require(auth.is_manager(self.secret,actor),'forbidden',403)
         auth.throttle('grading-admin:'+actor,25)
-        op=data.get('op')
         require(op in ('status','preview','publish','sync_status','sync_approve','sync_setup'),'invalid',400)
         with self.lock:
             require(self.cards is not None,'service',503)
@@ -329,6 +342,16 @@ def install(mcp,secret,engine,theme):
         registry.load()
     except Exception as exc:
         report.update(state='offline',reason=type(exc).__name__)
+    report['photos']='offline'
+    if registry.cards is not None:
+        try:
+            from scm_grading_photos import Photos
+            registry.photos=Photos(registry)
+            if registry.photos.ready:
+                report['photos']='ready'
+                engine.grading_photos=registry.photos
+        except Exception as exc:
+            report['photo_error']=type(exc).__name__
     public=(ROOT/'view.js').read_text(encoding='utf8').replace('__GRADING_CSS__',
             json.dumps((ROOT/'view.css').read_text(encoding='utf8'),ensure_ascii=False))
     admin=(ROOT/'admin.js').read_text(encoding='utf8')
@@ -340,6 +363,33 @@ def install(mcp,secret,engine,theme):
     @mcp.custom_route('/scm/grading/admin.js',methods=['GET','HEAD'])
     async def importer(request):
         return Response(admin,media_type='text/javascript',headers=CORS)
+
+    def static_module(name,source):
+        @mcp.custom_route('/scm/grading/'+name,methods=['GET','HEAD'])
+        async def module(request):
+            return Response(source,media_type='text/javascript',headers=CORS)
+
+    for name in ('photos.js','camera.js','crop.js'):
+        static_module(name,(ROOT/name).read_text(encoding='utf8'))
+    # Unmodified jsQR 1.4.0 UMD distribution inside a local ES module. No remote reader or images.
+    vendor=ROOT/'vendor'
+    static_module('qr-reader.js','/* jsQR 1.4.0 · https://github.com/cozmo/jsQR · Apache-2.0\n'+
+                  (vendor/'LICENSE-jsQR.txt').read_text(encoding='utf8')+
+                  '\n*/\nconst module={exports:{}},exports=module.exports;\n'+
+                  (vendor/'jsQR.js').read_text(encoding='utf8')+'\nexport default module.exports;\n')
+
+    @mcp.custom_route('/scm/grading/images/{cert}/{version}/{side}.jpg',methods=['GET','HEAD'])
+    async def image(request):
+        headers={**CORS,'Content-Security-Policy':"default-src 'none'",'Access-Control-Allow-Methods':'GET, HEAD'}
+        cert,version,side=(request.path_params[k] for k in ('cert','version','side'))
+        if (registry.photos and registry.photos.ready and cert and code(cert)==cert and
+                re.fullmatch('[a-f0-9]{32}',version) and side in ('front','back')):
+            try:
+                raw=await run_in_threadpool(registry.photos.read,cert,version,side)
+                return Response(raw,media_type='image/jpeg',headers=headers)
+            except (Stop,OSError,ValueError,KeyError,TypeError):
+                pass
+        return Response(status_code=404,headers=headers)
 
     async def dispatch(request,manager=False,*,sheet=False,pairing=False):
         private=sheet or pairing
@@ -378,7 +428,7 @@ def install(mcp,secret,engine,theme):
                 response=await run_in_threadpool(registry.receive,body,signature)
             else:
                 data=json.loads(body)
-                response=(await run_in_threadpool(registry.manage,data)) if manager else registry.lookup(data)
+                response=await run_in_threadpool(registry.manage if manager else registry.lookup,data)
             return JSONResponse(response,headers=headers)
         except (ValueError,UnicodeError,RecursionError):
             return JSONResponse({'error':'invalid'},status_code=400,headers=headers)

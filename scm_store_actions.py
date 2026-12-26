@@ -123,6 +123,7 @@ PARTNER_CONTROL=r"""
    if(role.manager===true)link('/dau-gia?doi-tac=1',en?'Manage partners':'Quản lý đối tác');
    if(role.manager===true||role.shipping===true)link('/dau-gia?doi-tac=1&giao-hang=1',en?'Shipping':'Giao hàng');
    if(role.manager===true)link('/grading?manage=1',en?'Manage grading':'Quản lý Grading');
+   if(role.gradingCamera===true&&role.manager!==true)link('/grading?manage=1&photos=1'+(en?'&lang=en':''),en?'Grading photos':'Ảnh Grading');
    if(rows.length)anchor.after(...rows)
   }catch{}finally{clearTimeout(timer)}
  }

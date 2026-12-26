@@ -174,6 +174,8 @@ def install(mcp,key,secret,info,engine):
         if action=='role':
             role=dict(verified=True,manager=manager)
             if not manager and shipping_member(cid):role['shipping']=True
+            photos=getattr(engine,'grading_photos',None)
+            if not manager and photos and photos.ready and photos.role(cid):role['gradingCamera']=True
             return role
         require(not manager or action not in ('emailSave','phoneSave','bid','offer','offerBatch','winCheckout','winBatch','winReceipt'),'owner_bid',403)
         if engine and engine.ready():

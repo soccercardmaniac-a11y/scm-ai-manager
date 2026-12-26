@@ -61,6 +61,8 @@ class MobileTheme(TestCase):
         baseline='<section><ul><li>test</li></ul></section>'
         with patch.dict(s.BASELINES,{s.ACCOUNT:s.digest(baseline)}):
             before=s.sale_updated(s.ACCOUNT,baseline).removesuffix('\n'+s.ACCOUNT_UI)
+            before=before.replace("""   if(role.gradingCamera===true&&role.manager!==true)link('/grading?manage=1&photos=1'+(en?'&lang=en':''),en?'Grading photos':'Ảnh Grading');
+""",'')
             self.assertTrue(hashlib.sha256(before[-s.PREVIOUS_GRADING[0]:].encode()).hexdigest()==s.PREVIOUS_GRADING[1])
             after=s.sale_updated(s.ACCOUNT,before)
             self.assertEqual(s.original(s.ACCOUNT,after),baseline)

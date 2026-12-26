@@ -9,7 +9,7 @@ const headers={'access-control-allow-origin':'https://shop.test','access-control
 let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined})});
 after(async()=>{if(browser)await browser.close()});
-async function account(t,{manager=true,verified=true,shipping=false,id=11,lang='vi'}={}){
+async function account(t,{manager=true,verified=true,shipping=false,gradingCamera=false,id=11,lang='vi'}={}){
  const page=await browser.newPage({viewport:{width:320,height:700}});
  const calls=[],errors=[];
  page.on('pageerror',e=>errors.push(e.message));
@@ -27,7 +27,7 @@ async function account(t,{manager=true,verified=true,shipping=false,id=11,lang='
   if(url.pathname==='/scm/auction/v1'){
    const body=req.postDataJSON();calls.push(body);
    if(body.op==='challenge')return route.fulfill({headers,json:{challenge,pages}});
-   if(body.op==='role')return route.fulfill({headers,json:{verified,manager,shipping}})
+   if(body.op==='role')return route.fulfill({headers,json:{verified,manager,shipping,gradingCamera}})
   }
   errors.push(req.method()+' '+url.pathname);return route.abort()
  });
@@ -62,4 +62,9 @@ test('regular, unverified and changed accounts never show the privileged shortcu
   assert.deepEqual(await page.locator('li a').allTextContents(),['Giỏ thắng đấu giá','Đăng xuất']);
   assert.equal(calls.length,config.id?1:2)
  }
+});
+test('camera role is separate from shipping and owner-only shortcuts',async t=>{
+ const {page}=await account(t,{manager:false,gradingCamera:true});
+ assert.deepEqual(await page.locator('li a').allTextContents(),['Giỏ thắng đấu giá','Ảnh Grading','Đăng xuất']);
+ assert.equal(await page.getByRole('link',{name:'Ảnh Grading'}).getAttribute('href'),'/grading?manage=1&photos=1')
 });

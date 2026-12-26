@@ -116,6 +116,11 @@ export function mount(host){
     <div class="profile"><h2 id="player"></h2><p id="series"></p><p id="insert"></p></div>
    </div>
    <dl>${labels.map(([key,name])=>`<div><dt>${name}</dt><dd id="${key}"></dd></div>`).join('')}</dl>
+   <div id="photos" hidden></div>
+   <dialog id="enlarged" aria-labelledby="side-title">
+    <div class="photo-bar"><strong id="side-title"></strong><button id="close-photo" type="button" autofocus>${tr('Đóng','Close')} ×</button></div>
+    <img alt=""><button id="turn-photo" type="button"></button>
+   </dialog>
    <footer><span>${tr('Hãy đối chiếu kết quả với tem trên thẻ.','Compare these details with the slab label.')}</span>${link(tr('Cần kiểm tra lại','Ask for a review'))}</footer>
   </section>
   <div class="below">
@@ -144,6 +149,9 @@ export function mount(host){
  function reset(){
   request?.abort();request=null;
   result.hidden=true;current=null;
+  if($('#enlarged').open)$('#enlarged').close();
+  $('#photos').hidden=true;$('#photos').replaceChildren();
+  $('#enlarged img').removeAttribute('src');$('#turn-photo').onclick=null;
   live.className='';live.replaceChildren();
   $('#error').textContent='';input.removeAttribute('aria-invalid');
   $('#manual').hidden=true;
@@ -157,7 +165,39 @@ export function mount(host){
   live.querySelector('h2').textContent=title;
   live.querySelector('p').textContent=body
  }
- function show(card){
+ const lightbox=$('#enlarged');
+ $('#close-photo').onclick=()=>lightbox.close();
+ lightbox.onclick=e=>{if(e.target===lightbox)lightbox.close()};
+ function photos(code,version){
+  if(typeof version!=='string'||!/^[a-f0-9]{32}$/.test(version)||!/^(SCGR|SGCR)[0-9]{1,10}$/.test(code))return;
+  const gallery=$('#photos'),labels=[tr('Mặt trước','Front'),tr('Mặt sau','Back')];
+  const base=api.slice(0,api.lastIndexOf('/'))+'/images/'+code+'/'+version+'/';
+  const src=i=>base+(i?'back':'front')+'.jpg';
+  function zoom(i){
+   if(!lightbox.showModal){window.open(src(i),'_blank','noopener,noreferrer');return}
+   $('#side-title').textContent=code+' · '+labels[i];
+   const image=lightbox.querySelector('img');
+   image.alt=code+' · '+labels[i];image.src=src(i);
+   $('#turn-photo').textContent=tr('Xem ','View ')+labels[1-i].toLowerCase()+' ↻';
+   $('#turn-photo').onclick=()=>zoom(1-i);
+   if(!lightbox.open)lightbox.showModal()
+  }
+  const buttons=labels.map((label,i)=>{
+   const btn=document.createElement('button'),img=document.createElement('img');
+   btn.type='button';img.alt=code+' · '+label;img.referrerPolicy='no-referrer';
+   btn.append(img,label+' ⤢');btn.onclick=()=>zoom(i);return btn
+  });
+  gallery.replaceChildren(...buttons);
+  let loaded=0;
+  buttons.forEach((btn,i)=>{
+   const img=btn.firstChild;
+   img.onload=()=>{if(++loaded===2&&gallery.contains(btn))gallery.hidden=false};
+   img.onerror=()=>{if(gallery.contains(btn)){gallery.hidden=true;gallery.replaceChildren()}};
+   img.src=src(i)
+  })
+ }
+ function show(card,version){
+  photos(card.code,version);
   const text=(key,val)=>{$('#'+key).textContent=typeof val==='string'?val.trim():''};
   text('player',card.player);text('series',card.series);text('insert',card.insert);
   text('id','#'+card.code);text('grade',card.grade);text('rating',card.rating);
@@ -188,7 +228,7 @@ export function mount(host){
    if(response.status===400||data.status==='not_found')return notice(tr('Chưa tìm thấy kết quả cho ','No record found for ')+code,tr('Kiểm tra từng chữ số trên tem. Nếu mã đúng, hãy gửi ảnh tem cho SCM để được hỗ trợ.','Check the digits on the label. If the ID is correct, send a photo of the label to SCM for assistance.'));
    const card=data.card;
    if(data.status!=='found'||card?.code!==code||typeof card.grade!=='string'||!card.grade.trim())throw Error();
-   show(card)
+   show(card,data.photos)
   }catch{
    if(request===ctl)notice(tr('Chưa tải được kết quả','Unable to load your result'),tr('Vui lòng thử lại sau hoặc nhắn SCM kèm mã trên tem.','Try again later or message SCM with your slab ID.'))
   }finally{

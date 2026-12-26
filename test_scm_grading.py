@@ -111,7 +111,11 @@ class Certificates(unittest.TestCase):
         shop=scm_store_actions
         with patch.dict(shop.BASELINES,{shop.ACCOUNT:shop.digest(BASE)}):
             new=shop.sale_updated(shop.ACCOUNT,BASE)
-            old=new.replace("   if(role.manager===true)link('/grading?manage=1',en?'Manage grading':'Quản lý Grading');\n",'')
+            self.assertIn('role.gradingCamera===true',new)
+            before=new.replace("""   if(role.gradingCamera===true&&role.manager!==true)link('/grading?manage=1&photos=1'+(en?'&lang=en':''),en?'Grading photos':'Ảnh Grading');
+""",'')
+            self.assertEqual(shop.sale_updated(shop.ACCOUNT,before),new)
+            old=before.replace("   if(role.manager===true)link('/grading?manage=1',en?'Manage grading':'Quản lý Grading');\n",'')
             self.assertNotEqual(new,old)
             self.assertEqual(shop.sale_updated(shop.ACCOUNT,old),new)
             self.assertRaises(scm_identity.Stop,shop.sale_updated,shop.ACCOUNT,old.replace('giao-hang=1','other'))
