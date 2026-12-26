@@ -1,7 +1,7 @@
 (() => {
   'use strict';
   const url = location.href;
-  const match = /^https:\/\/scmgroup\.mysapo\.net\/admin\/orders\/([1-9]\d*)#scm-ship-spx$/.exec(url);
+  const match = /^https:\/\/scmgroup\.mysapo\.net\/admin\/orders\/([1-9]\d*)#scm-ship-spx(-direct)?$/.exec(url);
   if (!match || window !== window.top || document.querySelector('#scm-ship-helper')) return;
   const {clean, vnd, best, unavailable} = scmDiscount;
   const host = document.createElement('div');
@@ -14,8 +14,9 @@
     aside{font:14px/1.45 system-ui,sans-serif;color:#152e4f;background:#fff;border:1px solid #b4c4d7;
           border-radius:15px;box-shadow:0 8px 42px #172e5230;padding:16px;max-height:80vh;overflow:auto}
     header, label{display:flex;align-items:center;gap:8px}header{justify-content:space-between}
-    button, input{font:inherit;border-radius:8px;padding:6px 10px;border:1px solid #b4c4d7}
+    select,button,input{font:inherit;border-radius:8px;padding:6px 10px;border:1px solid #b4c4d7}
     button{background:white;cursor:pointer;color:#16345a}button:disabled{opacity:.6;cursor:default}
+    select{display:block;background:#fff;color:#123459;width:100%;margin-top:5px}.channel{display:block}
     input[type=number]{min-width:0;width:97px}input[type=checkbox]{margin:0;flex:none}
     label{margin:11px 0}#prepare{display:block;background:#075acb;color:white;width:100%;font-weight:600;border:none;padding:9px}
     p{margin:9px 0}#hint{background:#eaf5ff;color:#154578;padding:10px;border-radius:9px}
@@ -23,6 +24,8 @@
     </style>
     <aside><header><b>SCM · Chuẩn bị SPX</b><button type="button" id="hide" aria-label="Thu gọn">−</button></header>
     <div id="body">
+    <label class="channel">Kênh vận chuyển
+    <select id="channel"><option value="sapo">SPX qua Sapo Express</option><option value="direct">SPX trực tiếp</option></select></label>
     <label>Khối lượng cả bì <input type="number" id="grams" min="1" step="1" placeholder="VD 250" required> g</label>
     <label><input type="checkbox" id="checked"> Đơn đã thanh toán đủ. Đã kiểm tra hàng, người nhận, số điện thoại và địa chỉ. Điền COD 0đ nếu ô trống.</label>
     <button type="button" id="prepare">Chuẩn bị phiếu và tìm mã</button>
@@ -33,6 +36,12 @@
   const $ = sel => ui.querySelector(sel);
   const run = $('#prepare');
   const say = value => { $('#hint').textContent = value; };
+  const channel = $('#channel');
+  channel.value = match[2] ? 'direct' : 'sapo';
+  channel.onchange = () => {
+    $('#checked').checked = false;
+    say('Đã đổi kênh hỗ trợ. Đối chiếu lại kênh trên Sapo và kiểm tra phiếu trước khi tiếp tục.');
+  };
   const active = () => location.href === url && host.isConnected;
   function stop() {
     host.remove();
@@ -117,22 +126,38 @@
     return one([...units]);
   }
   const checked = el => el?.checked || el?.getAttribute('aria-checked')==='true';
-  function spx(scope) {
-    return one(list(scope,'input[type=radio],[role=radio]').filter(el=>{
-      const label = el.closest('label,[role=radio]') || el.labels?.[0];
-      const labelText = [txt(label),clean(el.getAttribute('aria-label'))].join(' ');
-      if (!/\bspx express\b/.test(labelText)) return false;
-      for(let n=label||el.parentElement;n && n!==scope;n=n.parentElement) {
-        if (!scope.contains(n)) return false;
-        if(txt(n).includes('sapo express') && !txt(n).includes('tự liên hệ') &&
-           list(n,'input[type=radio],[role=radio]').length===1) return true;
-      }
-      return false;
-    }));
+  const radios='input[type=radio],[role=radio]';
+  const spxLabel=/\bspx express\b/;
+  const sapoLabel=/\bsapo express\b/;
+  const directLabel=/(?:\bspx express\b[\s()·\-–:]*|^)(?:kết nối )?(?:trực tiếp|direct)(?:$|[\s()·\-–:])|(?:^|\s)(?:kết nối )?trực tiếp (?:với |qua )?spx express\b/;
+  const invalidLabel=/tự liên hệ|không (?:qua|phải|kết nối|hỗ trợ|khả dụng)|chưa kết nối|đã ngắt|mã giảm giá|mã ưu đãi|voucher/;
+  function carrier(scope,el) {
+    const labels=[el.closest('label'),...Array.from(el.labels||[]),el.matches('[role=radio]')?el:null,
+      ...String(el.getAttribute('aria-labelledby')||'').split(/\s+/).map(id=>id && document.getElementById(id))];
+    const parts=[...new Set(labels.filter(n=>n && scope.contains(n) && visible(n)).map(txt))];
+    parts.push(clean(el.getAttribute('aria-label')));
+    if(!parts.some(t=>spxLabel.test(t)))return null;
+    // A bare SPX radio is ambiguous. Accept a channel only on its own
+    // label or an unambiguous local service grouping, never the whole form.
+    for(let n=el.parentElement;n && n!==scope && scope.contains(n);n=n.parentElement){
+      if(n.matches('form,dialog,[role=dialog]') || /tiền thu hộ cod|khối lượng/.test(txt(n)))break;
+      if(list(n,radios).length===1 && !n.querySelector('button,input:not([type=radio])'))parts.push(txt(n));
+      const heading=one(list(n,':scope > legend,:scope > h3,:scope > h4,:scope > h5,:scope > [role=heading]'));
+      if(heading && n.matches('fieldset,section,[role=group],[role=radiogroup]'))parts.push(txt(heading));
+    }
+    const sapo=parts.some(t=>sapoLabel.test(t)),direct=parts.some(t=>directLabel.test(t));
+    if(parts.some(t=>invalidLabel.test(t)) || sapo===direct)return 'unclear';
+    return direct?'direct':'sapo';
   }
-  function confirmed(grams) {
+  function spx(scope,mode) {
+    const choices=list(scope,radios).map(el=>({el,kind:carrier(scope,el)})).filter(c=>c.kind);
+    if(choices.some(c=>checked(c.el) && c.kind!==mode))return null;
+    const choice=one(choices.filter(c=>c.kind===mode));
+    return choice && enabled(choice.el)?choice.el:null;
+  }
+  function confirmed(grams,mode) {
     const scope = draft();
-    if(!active() || !scope || !checkCod(scope) || !checked(spx(scope))) return null;
+    if(!active() || channel.value!==mode || !scope || !checkCod(scope) || !checked(spx(scope,mode))) return null;
     const f = weightField(scope), scale = f && unit(f,scope);
     if (!scale || Number(f.value)!==grams/scale) return null;
     return scope;
@@ -147,10 +172,13 @@
       .filter(el=>/mã giảm giá|voucher|mã ưu đãi/.test(txt(el)) && !txt(el).includes('tiền thu hộ cod') &&
       el.querySelector('[role=radio],input[type=radio],button[type=button]') && /giảm |tiết kiệm /.test(txt(el))));
   }
-  function findDiscount(scope, area) {
-    const bases=list(scope,'div,span,p,li,tr').map(txt).filter(t=>/^(phí vận chuyển|cước vận chuyển) (gốc|trước giảm(?: giá)?|trước ưu đãi)\s*:?\s*\d/.test(t))
-      .map(t=>vnd(t.slice(t.search(/\d/)))).filter(Boolean);
-    const base=one([...new Set(bases)]);
+  function findDiscount(scope, area, mode) {
+    if(!scope || (mode==='direct'?sapoLabel:directLabel).test(txt(area)))return null;
+    const baseLabel=/^(?:phí vận chuyển|cước vận chuyển) (?:gốc|trước giảm(?: giá)?|trước ưu đãi)\s*:?\s*\d/;
+    const bases=exact(scope,baseLabel,'div,span,p,li,tr').filter(n=>!area.contains(n)).map(txt)
+      .map(t=>vnd(t.slice(t.search(/\d/))));
+    const base=one(bases);
+    if(bases.length && !base)return null;
     if (area.matches('[aria-busy=true]') || area.querySelector('[aria-busy=true]') ||
         /đang tải|xem (thêm|tất cả)|tải thêm/.test(txt(area))) return null;
     const items=list(area,'input[type=radio],[role=radio],button[type=button]').filter(el=>
@@ -169,9 +197,10 @@
     }
     if (!rows.length || list(area,'a[href],[role=option],li,article,label').some(box=>
       /(?:giảm|tiết kiệm) (?:ngay )?\d/.test(txt(box)) && !rows.some(r=>box.contains(r.control)))) return null;
-    return best(rows,base);
+    const win=best(rows,base);
+    return win && {...win,base};
   }
-  async function prepare(grams) {
+  async function prepare(grams,mode) {
     let scope = draft();
     if (!scope) {
       const opener = localButton(document,/^đẩy vận chuyển$/);
@@ -207,26 +236,26 @@
     }
     const radio=await waitFor(()=> {
       const d=draft(), f=d && weightField(d), s=f && unit(f,d);
-      return s && Number(f.value)===grams/s && f.validity.valid && checkCod(d) && spx(d);
+      return s && Number(f.value)===grams/s && f.validity.valid && checkCod(d) && channel.value===mode && spx(d,mode);
     });
-    if (!radio || (!checked(radio) && !clickSafe(radio)) || !await waitFor(()=>confirmed(grams))) {
-      return say('Kiểm tra cân nặng, COD và chọn đúng SPX Express của Sapo Express. Chưa áp mã.');
+    if (!radio || (!checked(radio) && !clickSafe(radio)) || !await waitFor(()=>confirmed(grams,mode))) {
+      return say('Chưa xác nhận được '+(mode==='direct'?'SPX trực tiếp':'SPX qua Sapo Express')+'. Kiểm tra cân nặng, COD và kênh trên Sapo. Chưa áp mã.');
     }
     // Let any repricing triggered by the input settle. Never accept a stale control.
     await new Promise(resolve=>setTimeout(resolve,650));
-    scope=confirmed(grams);
+    scope=confirmed(grams,mode);
     if (!scope) return say('Thông tin phiếu đã đổi. Vui lòng kiểm tra lại trước khi chọn mã.');
     if (!voucherArea(scope)) {
       const openCodes=localButton(scope,/^(chọn|xem) (mã giảm giá|mã ưu đãi|voucher)( vận chuyển)?$/);
       if (openCodes && openCodes.getAttribute('aria-expanded')!=='true') clickSafe(openCodes);
     }
-    const getArea=()=>{const d=confirmed(grams);return d && voucherArea(d);};
+    const getArea=()=>{const d=confirmed(grams,mode);return d && voucherArea(d);};
     const area=await waitFor(getArea,1600);
-    const winner=area && findDiscount(confirmed(grams),area);
+    const winner=area && findDiscount(confirmed(grams,mode),area,mode);
     if (!winner) return say('Kiểm tra mã giảm giá tại Sapo. Chưa thể so sánh chắc chắn các mã khả dụng, hoặc phiếu đã có mã.');
     await new Promise(resolve=>setTimeout(resolve,350));
-    const next=getArea()===area && findDiscount(confirmed(grams),area);
-    if (!next || winner.value!==next.value || winner.row.control!==next.row.control ||
+    const next=getArea()===area && findDiscount(confirmed(grams,mode),area,mode);
+    if (!next || winner.base!==next.base || winner.value!==next.value || winner.row.control!==next.row.control ||
        winner.row.text!==next.row.text || !clickSafe(next.row.control))
       return say('Danh sách mã đã thay đổi hoặc không rõ nút chọn. Hãy kiểm tra trên Sapo.');
     const control=winner.row.control;
@@ -235,18 +264,22 @@
       const apply=localButton(area,/^áp dụng$/);
       if(apply && !apply.closest('li,article,label,[role=option]') && enabled(control)) clickSafe(apply);
     }
-    say('Đã chọn mã dự kiến giảm '+winner.value.toLocaleString('vi-VN')+'đ. Kiểm tra mã đã được áp dụng, tổng cước và COD 0đ trên Sapo trước khi tự gửi.');
+    if(!confirmed(grams,mode))return say('Phiếu đã thay đổi. Kiểm tra kênh, mã và cước trên Sapo.');
+    const net=winner.base===null?'':' Cước dự kiến sau giảm '+(winner.base-winner.value).toLocaleString('vi-VN')+'đ (chưa tính phụ phí).';
+    say('Đã chọn mã dự kiến giảm '+winner.value.toLocaleString('vi-VN')+'đ.'+net+' Kiểm tra mã đã áp dụng, tổng cước và COD 0đ trên Sapo trước khi tự gửi.');
   }
   run.addEventListener('click',async e=>{
     if(!e.isTrusted || !active() || run.disabled) return;
     const grams=$('#grams').valueAsNumber;
     if(!Number.isSafeInteger(grams) || grams<=0 || !$('#checked').checked)
       return say('Nhập số gam cả kiện, xác nhận đã thanh toán đủ và kiểm tra người nhận.');
-    run.disabled=true;
+    const mode=channel.value;
+    if(!['direct','sapo'].includes(mode))return;
+    run.disabled=channel.disabled=true;
     $('#grams').disabled=$('#checked').disabled=true;
     say('Đang kiểm tra bản nháp. Không thao tác trên phiếu trong lúc này.');
-    try { await prepare(grams); }
+    try { await prepare(grams,mode); }
     catch { say('Không đọc được phiếu. Vui lòng kiểm tra trực tiếp trên Sapo.'); }
-    finally { run.disabled=$('#grams').disabled=$('#checked').disabled=false; }
+    finally { run.disabled=channel.disabled=$('#grams').disabled=$('#checked').disabled=false; }
   });
 })();

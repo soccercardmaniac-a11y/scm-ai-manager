@@ -7,6 +7,7 @@ import secrets
 import time
 
 import scm_desk
+import scm_parcel_photos as parcel_photos
 import scm_direct
 import scm_identity as auth
 import scm_partner_stack as stack
@@ -16,7 +17,8 @@ from scm_evidence import canonical_id
 from scm_identity import Stop, require
 from scm_winpay import provider_id
 
-SCHEMA = """
+SCHEMA = parcel_photos.SCHEMA + """;
+
 CREATE TABLE IF NOT EXISTS scma_pack(
  id TEXT PRIMARY KEY,actor TEXT NOT NULL,customer TEXT NOT NULL,selection TEXT NOT NULL,
  anchor TEXT NOT NULL,signature TEXT NOT NULL,started INTEGER NOT NULL,expires INTEGER NOT NULL,
@@ -81,7 +83,7 @@ def _num(o):
     return '#'+(text if re.fullmatch('[a-zA-Z_-]{0,8}[0-9]{1,22}',text) else str(o['id']))
 
 
-def _local(tx,remote):
+def _local(tx,remote,pictures=None):
     # One paid shipping request may cover several Sapo receipts and auction wins.
     result={}
     known=set()
@@ -108,7 +110,9 @@ def _local(tx,remote):
         if state!=row['state']:
             row['state']='waiting' if {state,row['state']}=={'waiting','ready'} else 'review'
         if number not in row['orders']:row['orders'].append(number)
-        row['lines'].extend(json.loads(r['lines']))
+        lines=json.loads(r['lines'])
+        if pictures is not None:pictures.add(r,lines)
+        row['lines'].extend(lines)
         row['_count']+=1
     for row in result.values():
         count,n=row.pop('_count'),row.pop('_n')
@@ -152,6 +156,7 @@ def preflight(engine):
 def reconcile(engine):
     """A timed-out draft may already have been booked on Sapo. Fail closed on read errors."""
     db=engine.db
+    parcel_photos.expire(db)
     with db.tx() as tx:
         due=tx.rows("""SELECT id,anchor,expires,actor FROM scma_pack
             WHERE sent IS NULL AND expires<=? ORDER BY expires LIMIT 5""",db.now())
@@ -181,10 +186,10 @@ def _queue(engine,actor,page):
     except Stop:
         if page!=1:raise
         remote,more,limited=[],False,True
-    with db.tx() as tx:
+    with feed.pictures(engine.provider,remote) as pictures, db.tx() as tx:
         now=db.now()
         stack._mirror(tx,actor,'scm')
-        result,known=_local(tx,remote)
+        result,known=_local(tx,remote,pictures if page==1 else None)
         if page!=1:result={}
         current={}
         for p in tx.rows("SELECT actor,selection FROM scma_pack WHERE sent IS NULL AND expires>?",now):
@@ -196,8 +201,11 @@ def _queue(engine,actor,page):
                 if row['id'] in current and row['state']=='sent' and row['tracking']:
                     row['state']='ready'
                 result[row['id']]=row
+                pictures.add(row)
         for row in result.values():
             if current.get(row['id'],actor)!=actor and row['state']=='ready':row['state']='waiting'
+        pictures.prepare(tx)
+        parcel_photos.attach_sent(tx,result.values(),now)
         return dict(now=now,page=page,rows=list(result.values()),more=more,limited=limited)
 
 
@@ -291,7 +299,7 @@ def _booking(orders,plan,tracking):
     return carrier_code
 
 
-def _manifest(tx,actor,ids,orders,fees,now,previous=None):
+def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None):
     qset=_paid(tx,ids)
     immediate=[key[1:] for key in ids if key.startswith('o')]
     rows=[feed.verify(tx,orders[oid],now) for oid in immediate]
@@ -300,6 +308,8 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None):
     cid=next(iter(buyers))
     recipients=[r['recipient'] for r in rows]
     lines=[line for r in rows for line in r['lines']]
+    if pictures is not None:
+        for row in rows:pictures.add(row)
     items=list(ids)
     picked=[]
     for q,held in qset:
@@ -321,7 +331,9 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None):
     postage._verify(tx,all_stack,orders,now)
     for r in all_stack:
         items.append('k'+r['token'])
-        lines.extend(json.loads(r['lines']))
+        stored=json.loads(r['lines'])
+        if pictures is not None:pictures.add(r,stored)
+        lines.extend(stored)
     # A Sapo source may be split into several lots. Never create a shipping
     # label against a partially selected receipt, or mark other Stack as sent.
     sources=list(dict.fromkeys(immediate+[provider_id(r['oid']) for r in all_stack]))
@@ -437,10 +449,10 @@ def _pack(secret,engine,actor,data):
         with engine.provider.client() as client:
             for q,_ in paid:fees[q['id']]=postage._read_fee(engine.provider,client,q['oid'])
     code=_booking(orders,plan,tracking)
-    with db.tx() as tx:
+    with feed.pictures(engine.provider,orders.values(),enabled=op=='preview') as pictures, db.tx() as tx:
         now=db.now()
         require(plan==_find(tx,actor,selection,now),'changed')
-        cid,items,anchor,proof,out,qset,extra=_manifest(tx,actor,ids,orders,fees,now,previous)
+        cid,items,anchor,proof,out,qset,extra=_manifest(tx,actor,ids,orders,fees,now,previous,pictures)
         require(cid==customer,'changed')
         signature=_signature(secret,proof)
         if plan:
@@ -460,6 +472,9 @@ def _pack(secret,engine,actor,data):
                 expires=max(expires,now+2*86400)
                 tx.do('UPDATE scma_pack SET expires=? WHERE id=?',expires,key)
                 out.update(tracking=code,sapoUrl='')
+            pictures.prepare(tx)
+            rev=parcel_photos.revision(tx,key)
+            if rev:out['parcelPhoto']=rev
             return dict(out,binding=key,remaining=expires-now,expires=expires)
         require(not tx.one("""SELECT 1 FROM scma_pack WHERE tracking=? UNION ALL
              SELECT 1 FROM scma_outbound WHERE upper(tracking)=? UNION ALL
@@ -474,7 +489,7 @@ def _pack(secret,engine,actor,data):
 
 
 def handle(secret,engine,info,data):
-    require(type(data) is dict and data.get('op') in ('queue','preview','send','release'),'invalid',400)
+    require(type(data) is dict and data.get('op') in ('queue','preview','send','release','parcelPhoto','saveParcelPhoto'),'invalid',400)
     require(type(data.get('proof')) is dict,'session',401)
     actor=auth.verify(data['proof'],secret,time.time(),info)
     owner=auth.is_manager(secret,actor)
@@ -482,6 +497,8 @@ def handle(secret,engine,info,data):
     auth.throttle('shipping:'+actor,40)
     require(engine.ready() and engine.db.bid_mode and engine.provider and scm_desk.ready(engine),'offline',503)
     require(owner or _staff(engine,actor),'forbidden',403)
+    if data['op'] in ('parcelPhoto','saveParcelPhoto'):
+        return parcel_photos.handle(engine.db,actor,data)
     reconcile(engine)
     if data['op']=='queue':
         require(set(data)<={'op','page','proof'},'invalid')

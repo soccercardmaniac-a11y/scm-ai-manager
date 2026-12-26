@@ -953,7 +953,7 @@ def install(mcp,secret,engine,info):
         try:
             require(request.headers.get('content-type','').split(';')[0].strip().lower()=='application/json','invalid',415)
             size=request.headers.get('content-length','0')
-            limit=4096 if handler is scm_shipping.handle else MAX_BODY
+            limit=230000 if handler is scm_shipping.handle else MAX_BODY
             require(size.isdecimal() and int(size)<=limit,'photo_total',413)
             buf=bytearray()
             async for chunk in request.stream():
@@ -961,6 +961,8 @@ def install(mcp,secret,engine,info):
                 buf.extend(chunk)
             try:data=json.loads(buf)
             except (UnicodeError,ValueError,RecursionError):raise Stop('invalid',400)
+            if handler is scm_shipping.handle and int(size)>4096:
+                require(type(data) is dict and data.get('op')=='saveParcelPhoto','photo_total',413)
             result=await run_in_threadpool(handler,secret,engine,info,data)
             return JSONResponse(result,headers=headers)
         except Stop as exc:

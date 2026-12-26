@@ -83,3 +83,35 @@ test('Never change nonzero, disabled, readonly, placeholder amount or duplicate 
     assert.equal(await page.locator('#cod').first().inputValue(),flag==='nonzero'?'10.000đ':'');
   }
 });
+test('Explicit SPX direct hash selects only direct, even with a Sapo and unqualified SPX alternative',async t=>{
+ const p=await fixture(t,{url:root+'-direct'});
+ await p.locator('#spx').evaluate(el=>el.parentNode.insertAdjacentHTML('afterend','<label><input type="radio" name="ship" id="direct">SPX Express (kết nối trực tiếp)</label>'));
+ assert.equal(await p.locator('#channel').inputValue(),'direct');
+ assert.deepEqual(await prepare(p),['370',false,true,1,0]);
+ assert.ok(await p.locator('#direct').isChecked());
+ assert.match(await p.locator('#hint').innerText(),/sau giảm 18\.000đ/);
+});
+test('Explicit staff channel change resets confirmation, no silent carrier crossover',async t=>{
+ const p=await fixture(t);
+ assert.equal(await p.locator('#channel').inputValue(),'sapo');
+ await p.locator('#checked').check();
+ await p.locator('#channel').selectOption('direct');
+ assert.equal(await p.locator('#checked').isChecked(),false);
+ await p.locator('#spx').evaluate(el=>el.parentNode.insertAdjacentHTML('afterend','<fieldset><legend>Kết nối trực tiếp</legend><label><input type="radio" name="ship" id="direct">SPX Express</label></fieldset>'));
+ assert.deepEqual(await prepare(p),['370',false,true,1,0]);
+ assert.ok(await p.locator('#direct').isChecked());
+});
+test('Direct never inferred from a generic SPX label or a conflicting provider',async t=>{
+ const p=await fixture(t,{url:root+'-direct'});
+ await p.locator('#spx').evaluate(el=>el.parentNode.insertAdjacentHTML('afterend','<label><input type="radio" name="ship" onclick="unsafe()">SPX Express · Trực tiếp · Sapo Express</label>'));
+ assert.deepEqual(await prepare(p),['370',false,false,0,0]);
+ assert.match(await p.locator('#hint').innerText(),/Chưa áp mã/);
+});
+test('Competing direct accounts, active wrong provider and conflicting quotes block voucher application',async t=>{
+ const p=await fixture(t,{url:root+'-direct'}),q=await fixture(t,{url:root+'-direct'}),r=await fixture(t);
+ const extra='<label><input type="radio" name="ship" onclick="unsafe()">SPX Express · Trực tiếp</label>';
+ await p.locator('#spx').evaluate((el,s)=>el.parentNode.insertAdjacentHTML('afterend',s+s),extra);
+ await q.locator('#spx').evaluate((el,s)=>{el.checked=true;el.parentNode.insertAdjacentHTML('afterend',s)},extra);
+ await r.locator('#spx').evaluate(el=>el.parentNode.insertAdjacentHTML('afterend','<p>Phí vận chuyển gốc 20.000đ</p>'));
+ assert.deepEqual(await Promise.all([prepare(p),prepare(q),prepare(r)]),[['370',false,false,0,0],['370',true,false,0,0],['370',true,false,0,0]]);
+});
