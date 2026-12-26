@@ -58,6 +58,17 @@ class ShippingOrders(unittest.TestCase):
         with patch.object(self.provider,'_find_orders',side_effect=ValueError('PRIVATE')):
             self.assertRaisesRegex(Stop,'orders_unavailable',shipping.recent,self.engine)
 
+    def test_empty_success_retries_the_plain_page_without_disclosing_order_details(self):
+        counts={}
+        with patch.object(self.provider,'_find_orders',return_value=[]), patch.object(
+              self.provider,'read',side_effect=[dict(orders=[]),dict(orders=[self.order])]) as read:
+            rows,more=shipping.recent(self.engine,diagnostics=counts)
+            self.assertEqual(read.call_args.kwargs,dict(limit=100,page=1))
+        self.assertFalse(more)
+        self.assertEqual(self.show(rows[0])['state'],'ready')
+        self.assertEqual(counts['plain'],(1,1,1,1))
+        self.assertNotRegex(json.dumps([counts,rows]),'PRIVATE|SECRET|Buyer A|0900000000|0900111222|shipping_address')
+
     def test_paid_retail_fresh_label_only_and_no_double_sending(self):
         row=self.show()
         self.assertEqual((row['id'],row['customer'],row['number'],row['kind'],row['state']),

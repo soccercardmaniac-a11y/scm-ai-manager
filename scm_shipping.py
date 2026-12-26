@@ -5,7 +5,6 @@ import os
 import re
 import secrets
 import time
-import httpx
 
 import scm_desk
 import scm_direct
@@ -125,14 +124,26 @@ def preflight(engine):
         if not _staff(engine,cid):
             engine.info['shipping_desk']='check_account'
             return
-        remote,_=feed.recent(engine)
+        counts_by_source={}
+        remote,_=feed.recent(engine,diagnostics=counts_by_source)
         with engine.db.tx() as tx:
             now=engine.db.now()
             local,known=_local(tx,remote)
             queue=[feed.summary(tx,o,now) for o in remote if str(o['id']) not in known]
         from collections import Counter
         counts=Counter(r['state'] for r in queue+list(local.values()) if r)
-        print('SCM SHIP CHECK',len(remote),dict(counts),flush=True)
+        # Prove that a ready entry can go through the fresh single-order read.
+        # No label output, customer identifiers, reservations, or writes.
+        check='empty'
+        for r in [i for i in queue if i and i['state']=='ready'][:2]:
+            try:
+                order=_read(engine,r['id'][1:])
+                with engine.db.tx() as tx:feed.verify(tx,order,engine.db.now())
+                check='passed'
+                break
+            except Stop as e:check=e.reason
+            except Exception:check='read_error'
+        print('SCM SHIP CHECK',counts_by_source,len(remote),dict(counts),check,flush=True)
         engine.info['shipping_desk']='ready'
     except Exception:
         engine.info['shipping_desk']='check_source'
@@ -225,12 +236,9 @@ def _sync_stock(engine,cid):
     found=set()
     with api.client() as c:
         for page in range(1,51):
-            try:
-                orders=api.read(c,'orders.json',customer_id=cid,status='any',financial_status='paid',
-                    fulfillment_status='unfulfilled',limit=100,page=page)['orders']
-            except httpx.HTTPStatusError as exc:
-                if exc.response.status_code not in (400,422):raise
-                orders=api.read(c,'orders.json',customer_id=cid,limit=100,page=page)['orders']
+            # Same endpoint as SCM's buyer Stack. Some Sapo Web accounts return
+            # an empty success for status=any + fulfillment_status=unfulfilled.
+            orders=api.read(c,'orders.json',customer_id=cid,limit=100,page=page)['orders']
             require(type(orders) is list and len(orders)<=100,'incomplete_stack')
             batch={canonical_id(o.get('id')) for o in orders}
             require(not orders or batch-found,'incomplete_stack')

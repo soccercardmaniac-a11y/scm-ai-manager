@@ -55,20 +55,36 @@ def _project(order):
     return row
 
 
-def recent(engine,page=1):
+def recent(engine,page=1,*,diagnostics=None):
     """One physical page. The continuation flag is based on the unfiltered feed."""
     require(type(page) is int and 1<=page<=10000,'invalid')
     api=engine.provider
     try:
         with api.client() as c:
             rows=api._find_orders(c,PAGE,page,_FIELDS)
-            if any(not orders.REQUIRED.issubset(r) or not ('customer' in r or 'customer_id' in r)
-                   for r in rows):
+            def complete(batch):
+                return bool(batch) and all(orders.REQUIRED.issubset(o) and
+                    ('customer' in o or 'customer_id' in o) for o in batch) and any(
+                    stack.buyer(o) and o.get('source_name')=='web' and o.get('line_items') for o in batch)
+            def measure(label,batch):
+                if diagnostics is not None:
+                    diagnostics[label]=(len(batch),sum(o.get('source_name')=='web' for o in batch),
+                        sum(bool(stack.buyer(o)) for o in batch),sum(bool(o.get('line_items')) for o in batch))
+            measure('fields',rows)
+            # A 200 with an empty projection is not proof that the shop has no orders.
+            # Read the full page with no filter if status=any is silently ignored.
+            if not complete(rows):
                 try:
-                    rows=api.read(c,'orders.json',status='any',limit=PAGE,page=page)['orders']
+                    full=api.read(c,'orders.json',status='any',limit=PAGE,page=page)['orders']
                 except httpx.HTTPStatusError as exc:
                     if exc.response.status_code not in (400,422):raise
-                    rows=api.read(c,'orders.json',limit=PAGE,page=page)['orders']
+                    full=[]
+                measure('all',full)
+                if full:rows=full
+                if not complete(full):
+                    plain=api.read(c,'orders.json',limit=PAGE,page=page)['orders']
+                    measure('plain',plain)
+                    if plain and (complete(plain) or not rows):rows=plain
         require(type(rows) is list and len(rows)<=PAGE and all(type(o) is dict for o in rows))
         result={}
         for row in rows:
