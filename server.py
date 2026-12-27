@@ -308,10 +308,8 @@ async def payment_timeout_preview(request):
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def check_connection() -> dict:
-    """Read SCM connection and fixed catalog deployment status. Does not modify data."""
-    return {'system':'SCM AI Manager','status':'connected','mode':'scm_catalog_git_jobs_v1',
-            'sapo_connected':all(v=='ok' for v in status.values()),'checks':status.copy(),
-            'write_enabled':False,'payment_timeout_pilot':dict(payment_pilot,**({'mode':'retail_qr',**auction_status['retail_timeout']} if 'retail_timeout' in auction_status else {})),'catalog_deploy_enabled':True,'new_catalog':new_catalog.copy(),'stock_display':stock_display.copy(),'toploader_display':toploader_display.copy(),'catalog_job':job.copy(),'themes':theme_info.copy()}
+    """Compact SCM health. Sapo and background service states only."""
+    return scm_mcp.connection(status,theme_info)
 
 @mcp.tool(annotations=ToolAnnotations(readOnlyHint=True))
 def test_product_action() -> dict:
@@ -338,6 +336,8 @@ import scm_grading,scm_grading_theme
 scm_grading.install(mcp,SECRET,auction_engine,theme_info)
 import scm_featured
 scm_featured.install(mcp,auction_engine)
+import scm_mcp
+scm_mcp.install(mcp,auction_engine,SECRET)
 def check_auction_support():
     scm_portal.start(KEY,SECRET,api,get_asset,auction_status)
     if auction_status['state']=='live_verified':

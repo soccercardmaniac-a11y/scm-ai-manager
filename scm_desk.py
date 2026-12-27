@@ -800,6 +800,9 @@ def handle(secret,engine,info,data):
     op=data.get('op')
     require(type(op) is str,'invalid')
     if getattr(engine.db,'bid_mode',False):require(op not in LEGACY_STARTS,'offline')
+    if op=='mcp':
+        require(getattr(engine,'mcp_gateway',None),'offline',503)
+        return engine.mcp_gateway.owner(cid,data)
     if op=='overview':
         result=overview(engine)
         info['desk_verified']=True
@@ -891,6 +894,10 @@ def install(mcp,secret,engine,info):
     async def practice_script(request):
         from scm_portal import sandbox_js
         return Response(sandbox_js(),headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
+
+    @mcp.custom_route('/scm/auction/mcp.js',methods=['GET'])
+    async def owner_mcp_script(request):
+        return Response((ROOT/'auction'/'mcp.js').read_bytes(),headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
 
     @mcp.custom_route('/scm/auction/desk.js',methods=['GET'])
     async def script(request):
