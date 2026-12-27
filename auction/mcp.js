@@ -25,15 +25,50 @@ const err={
  one_change:'Mỗi lần duyệt chỉ được gửi một loại thay đổi.',service:'Chưa lấy được kết quả. Hãy kiểm tra lại trước khi tiếp tục.'
 };
 const formats={now:'Mở ngay',publish:'Đăng',copy_unsold:'Đăng lại phiên chưa bán',relist:'Đăng lại',grant:'Cấp quyền',revoke:'Thu hồi',single:'Thẻ lẻ',supplies:'Phụ kiện',grading:'Chụp ảnh Grading',shipping:'Giao hàng',sapo_web_created_vn:'Đơn web Sapo theo ngày tạo (giờ Việt Nam)'};
+Object.assign(labels,{
+ ledger:'Sổ giao dịch',audit:'Đối soát sổ',backup:'Sao lưu',scheduler:'Lịch tự động',shipping_desk:'Kho vận',shipment_sync:'Đồng bộ vận đơn',shipment_recovery:'Khôi phục vận đơn',stack_shipping:'Gửi Keep Stack',winner_cart:'Giỏ thắng đấu giá',payment_hours:'Hạn thanh toán (giờ)',outbid_mail:'Email khi bị vượt giá',restore_test:'Kiểm tra khôi phục',sqlite_test:'Kiểm tra cơ sở dữ liệu',qr_checkout:'Thanh toán QR',partner_dispatch:'Giao hàng đối tác',retail:'Đơn mua ngay',auto_cancel:'Tự hủy',needs_review:'Cần kiểm tra',last_check:'Lần kiểm tra cuối',checkedAt:'Lần kiểm tra cuối',winners:'Món đã thắng',remaining:'Còn lại',eligible:'Đủ điều kiện',
+ active:'Hoạt động',partner_active:'Đối tác đang hoạt động',inactive_partners:'Đối tác tạm dừng',roles:'Các quyền',supplies:'Phụ kiện',single:'Thẻ lẻ',grading:'Grading',task:'Công việc',oid:'Mã đơn',cid:'Mã tài khoản',stack_ship:'Yêu cầu gửi Keep Stack',pickups:'Chờ khách nhận',direct:'Giao thẳng',send:'Chờ gửi',verify:'Chờ xác minh',received:'Đã nhận',receive:'Chờ nhập kho',transfer:'Chờ trung chuyển',
+ basis:'Cách tính',matched_receipts_vnd:'Tổng tiền đã khớp',auction:'Đơn đấu giá',retail_expiry:'Hạn đơn mua ngay',excluded_invoice_vnd:'Giá trị đơn đã loại',known_refunds_vnd:'Đã hoàn',unknown_refund_count:'Chưa rõ số tiền hoàn',wins_vnd:'Giá thắng',discount_vnd:'Đã giảm',cancelled:'Đã hủy',expired:'Quá hạn',partially_paid:'Thanh toán một phần',refunded:'Đã hoàn',partially_refunded:'Hoàn một phần',refund_review:'Kiểm tra hoàn tiền',lot:'Phiên',sync:'Đồng bộ',number:'Số đơn',vnd:'Số tiền',next_page:'Trang tiếp theo',next_offset:'Vị trí tiếp theo',draft:'Nháp',booked:'Đã tạo vận đơn',pickup:'Chờ lấy hàng',collected:'Đã lấy hàng',split:'Tách kiện',requested:'Đã yêu cầu',shipping_paid:'Đã trả phí giao',other:'Khác',bids:'Lượt đặt',photos:'Ảnh',share:'Mã chia sẻ'
+});
+Object.assign(formats,{ledger_vn:'Sổ giao dịch SCM',sapo_web:'Đơn web Sapo','paid_at_or_first_end;retail_created':'Đấu giá theo ngày thanh toán hoặc lần chốt đầu. Mua ngay theo ngày tạo đơn.',open:'Đang mở',scheduled:'Đã lên lịch',empty:'Không có lượt đặt',won:'Đã chốt',preview:'Giới thiệu',archived:'Đã lưu',live_verified:'Đang hoạt động',attached:'Đã kết nối',balanced:'Cân bằng',verified:'Đã xác minh',ready:'Sẵn sàng',active:'Đang hoạt động',passed:'Đạt',isolated_passed:'Đạt trong môi trường riêng',idle:'Đang nghỉ',box:'Box',pack:'Pack'});
+const statusKeys=new Set(['state','action','start','kind','role','category','source','payment','shipping','task','basis','ledger','audit','backup','scheduler','shipping_desk','shipment_sync','shipment_recovery','stack_shipping','winner_cart','outbid_mail','restore_test','sqlite_test','qr_checkout','partner_dispatch']);
+function lotLink(id,title){
+ const a=el('a',title,'link');
+ a.href='/dau-gia?quan-tri=1&phien='+encodeURIComponent(id);return a
+}
+function itemsList(obj){
+ const goods=obj.columns==='id variant name option sku price stock';
+ const list=el('div',null,'m-lines');
+ if(!obj.rows.length){
+  list.append(el('p',obj.next_page?'Chưa thấy sản phẩm phù hợp trong các trang vừa kiểm tra. Còn dữ liệu ở trang sau.':goods?'Không có sản phẩm bán sẵn phù hợp.':'Không có phiên phù hợp.','note'));
+ }
+ for(const row of obj.rows){
+  const d=Object.fromEntries(obj.columns.split(' ').map((k,i)=>[k,row[i]]));
+  const entry=el('div',null,'m-entry'),left=el('div'),right=el('div');
+  const title=goods?d.name:d.title;
+  left.append(!goods&&/^SCM-[A-F0-9]{12}$/.test(d.id)?lotLink(d.id,title):el('b',title));
+  const line=goods?[d.option!=='Default Title'?d.option:'',d.sku]:[value('state',d.state),d.bids+' lượt đặt',d.end?'Chốt '+value('end',d.end):''];
+  left.append(el('small',line.filter(Boolean).join(' · ')));
+  const ids=el('details');
+  ids.append(el('summary',goods?'Mã sản phẩm và phân loại':'Mã phiên và ảnh'),el('small',goods?d.id+' · '+d.variant:d.id+' · '+d.photos+' ảnh'+(d.share?' · Mã chia sẻ '+d.share:'')));
+  left.append(ids);
+  right.append(el('b',value('price',goods?d.price:d.vnd)));
+  if(goods)right.append(el('small',d.stock===null?'Chưa theo dõi tồn':'Tồn '+d.stock));
+  entry.append(left,right);list.append(entry)
+ }
+ return list
+}
 function value(k,v){
  if(v===null)return '—';
  if(typeof v==='boolean')return v?'Có':'Không';
  if(typeof v==='number'){
   if(['end','start','first','last','checkedAt','dueAt'].includes(k))return new Date(v*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh'});
   if(k.endsWith('_bps'))return (v/100).toLocaleString('vi-VN')+'%';
-  if(k.endsWith('_vnd')||['opening','price','expect_price','referencePrice'].includes(k))return v.toLocaleString('vi-VN')+'₫'
+  if(k==='vnd'||k.endsWith('_vnd')||['opening','price','expect_price','referencePrice'].includes(k))return v.toLocaleString('vi-VN')+'₫'
  }
- if(['action','start','kind','role','category','source'].includes(k)&&Object.hasOwn(formats,v))return formats[v];
+ if(k==='error'&&Object.hasOwn(err,v))return err[v];
+ if(statusKeys.has(k)&&Object.hasOwn(formats,v))return formats[v];
+ if(['payment','shipping','task','state'].includes(k)&&Object.hasOwn(labels,v))return labels[v];
  return String(v)
 }
 function el(tag,text,cls){
@@ -44,8 +79,11 @@ function el(tag,text,cls){
 }
 function render(obj,depth=0){
  const wrap=el('div',null,'m-record');
+ const lists=Array.isArray(obj.rows)&&['id variant name option sku price stock','id title category state vnd bids end photos share'].includes(obj.columns);
+ if(lists)wrap.append(itemsList(obj));
  if(!Object.keys(obj).length)wrap.append(el('span','Không có dữ liệu','muted'));
  for(const [k,v] of Object.entries(obj)){
+  if(lists&&['columns','rows'].includes(k))continue;
   const sub=el('div',null,'m-pair');
   const name=Array.isArray(obj)?'#'+(Number(k)+1):Object.hasOwn(labels,k)?labels[k]:k;
   if(v!==null&&typeof v==='object'){
@@ -55,7 +93,7 @@ function render(obj,depth=0){
    const box=el('section',null,'m-group');
    box.append(el(depth?'b':'h3',name),render(v,depth+1));wrap.append(box)
   }else{
-   sub.append(el('small',name),el('span',value(k,v)));
+   sub.append(el('small',name),k==='lot'&&/^SCM-[A-F0-9]{12}$/.test(v)?lotLink(v,v+' ↗'):el('span',value(k,v)));
    if(k==='partial'&&v||k==='error'||k==='review'&&v)sub.classList.add('m-alert');
    wrap.append(sub)
   }
@@ -81,6 +119,8 @@ export async function mount(main,ticket,endpoint){
  .m-record,.m-group{display:grid;min-width:0;overflow-wrap:anywhere}.m-record{gap:6px}.m-group{padding:8px 0;gap:6px}
  .m-group .m-group{border-left:2px solid #d4e9f9;padding-left:12px}.m-pair{padding:6px 0;border-bottom:1px solid #edf1f6;display:grid;grid-template-columns:minmax(92px,36%) 1fr;gap:10px}
  .m-pair span{min-width:0;white-space:pre-wrap;unicode-bidi:plaintext}.m-group>h3{color:var(--blue)}
+ .m-entry{display:flex;justify-content:space-between;gap:12px;align-items:baseline;padding:14px 0;border-top:1px solid var(--border)}
+ .m-entry>div:last-child{text-align:right;min-width:fit-content}.m-entry .link{display:block;font-size:15px}.m-entry small{display:block;margin-top:3px}.m-entry summary{padding:5px 0;color:var(--muted);font-size:12px;cursor:pointer}
  .m-work .m-alert{background:#fff6e7;color:#804407;padding:12px;border-radius:10px}.m-work .m-alert b{color:inherit}
  .m-confirm{display:flex;gap:10px;align-items:flex-start;cursor:pointer;font-size:15px}.m-confirm input{width:20px;min-height:0;height:20px;flex:none}
  .m-work input[type=text]{width:100%}.m-work code{overflow-wrap:anywhere;font-size:14px}
@@ -109,7 +149,7 @@ export async function mount(main,ticket,endpoint){
    const data=await res.json();
    if(!res.ok||data.error)throw Error(data.error||'service');
    if(disposed)return;
-   msg.textContent='';draw(data);
+   msg.textContent='';draw(data,mode==='local'?args.calls:null);
    pane.scrollIntoView({block:'nearest'})
   }catch(e){
    if(disposed)return;
@@ -121,14 +161,23 @@ export async function mount(main,ticket,endpoint){
    }else msg.textContent=Object.hasOwn(err,e.message)?err[e.message]:err.service
   }finally{clearTimeout(timer);main.inert=false;main.removeAttribute('aria-busy');busy=false}
  }
- function draw(d){
+ function draw(d,calls){
   const panel=el('div',null,'panel m-panel');pane.replaceChildren(panel);
   if(d.denied||d.phase==='denied'){panel.append(el('h2','Đã từ chối yêu cầu'));return}
   if(d.phase==='done'){
    if(d.result?.status==='review')panel.append(el('h2','Cần kiểm tra lại'),el('p','Đối chiếu với SCM và Sapo trước khi tiếp tục. Không gửi lại lệnh.','m-alert'));
    else panel.append(el('h2',d.write?'Đã xử lý yêu cầu':d.external?'Đã duyệt chia sẻ báo cáo':'Kết quả tra cứu'));
    if(d.external)panel.append(el('p','Bên gửi có thể nhận kết quả một lần trong 5 phút.','muted'));
-   panel.append(render(d.result));return
+   panel.append(render(d.result));
+   if(!d.write&&!d.external&&calls?.length===1){
+    const q=calls[0],report=d.result[q.op];
+    if(['products','auctions'].includes(q.op)&&Number.isInteger(report?.next_offset)){
+     const next={...q,offset:report.next_offset};
+     if(q.op==='products')next.page=report.next_page;
+     panel.append(button('Xem trang tiếp theo',()=>request('local',{calls:[next]})))
+    }
+   }
+   return
   }
   if(!['waiting','review'].includes(d.phase)){panel.append(el('p','Yêu cầu đang được xử lý. Không gửi lại.'));return}
   const name=d.calls.map(c=>titles[c.op]||c.op).join(' · ');

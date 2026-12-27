@@ -169,28 +169,35 @@ def products(engine,actor,p):
     query = desk.string(p.get('q',''),80,True).casefold()
     threshold = desk.integer(p['stock_max'],0,1000000) if 'stock_max' in p else None
     api = engine.provider
-    with api.client() as c:
-        if 'id' in p:
-            require(page==1,'invalid')
-            rows=[_product(api,c,canonical_id(p['id']))]
-        else:
-            rows=api.read(c,'products.json',published_status='published',limit=50,page=page)['products']
-        require(type(rows) is list and len(rows)<=50,'review')
+    # Do not spend an MCP round trip on a page of protected payment
+    # products. Read a bounded window and continue from the exact position.
     result=[]
-    with engine.db.tx() as tx:
-        for obj in rows:
-            variants = _retail(tx,obj)
-            if not variants:continue
-            for vid,v in variants.items():
-                sku = v.get('sku') or ''
-                label = v.get('title') or v.get('option1') or ''
-                n = _stock(v)
-                if threshold is not None and (n is None or n>threshold):continue
-                if query and query not in (' '.join((obj['name'],sku,label))).casefold():continue
-                result.append([str(obj['id']),vid,obj['name'][:54],label[:28],sku[:40],vnd(v['price']),n])
+    single='id' in p
+    if single:require(page==1 and canonical_id(p['id']),'invalid')
+    with api.client() as c:
+        for current in range(page,min(page+4,1001)):
+            if single:
+                rows=[_product(api,c,canonical_id(p['id']))]
+            else:
+                rows=api.read(c,'products.json',published_status='published',limit=50,page=current)['products']
+            require(type(rows) is list and len(rows)<=50,'review')
+            with engine.db.tx() as tx:
+                for obj in rows:
+                    variants = _retail(tx,obj)
+                    if not variants:continue
+                    for vid,v in variants.items():
+                        sku = v.get('sku') or ''
+                        label = v.get('title') or v.get('option1') or ''
+                        n = _stock(v)
+                        if threshold is not None and (n is None or n>threshold):continue
+                        if query and query not in (' '.join((obj['name'],sku,label))).casefold():continue
+                        result.append([str(obj['id']),vid,obj['name'][:54],label[:28],sku[:40],vnd(v['price']),n])
+            if len(rows)<50 or result or offset:break
     out=dict(columns='id variant name option sku price stock',rows=result[offset:offset+limit])
-    if len(result)>offset+limit:out.update(next_page=page,next_offset=offset+limit)
-    elif len(rows)==50:out.update(next_page=page+1,next_offset=0)
+    if len(result)>offset+limit:out.update(next_page=current,next_offset=offset+limit)
+    elif len(rows)==50:
+        if current<1000:out.update(next_page=current+1,next_offset=0)
+        else:out.update(partial=True)
     return out
 
 

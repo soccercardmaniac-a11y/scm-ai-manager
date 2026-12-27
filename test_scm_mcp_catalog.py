@@ -214,6 +214,22 @@ class TestCommands(unittest.TestCase):
         with self.assertRaises(Stop):
             self.preview('draft_batch',dict(items=[dict(title='A',photo=IMAGE)]))
 
+    def test_products_skips_protected_pages_and_resumes_within_real_page(self):
+        pages=[]
+        def read(c,path,**opts):
+            pages.append(opts['page'])
+            return {'products':[dict(self.api.obj,name='SCM - Thanh toán phiên')] * 50
+                    if opts['page']<5 else [self.api.obj]}
+        with patch.object(self.api,'read',side_effect=read):
+            a=m.products(self.engine,OWNER,{})
+            self.assertEqual((pages,a['rows'],a['next_page'],a['next_offset']),([1,2,3,4],[],5,0))
+            b=m.products(self.engine,OWNER,dict(page=5,limit=1))
+            self.assertEqual((b['next_page'],b['next_offset'],b['rows'][0][1]),(5,1,'201'))
+            c=m.products(self.engine,OWNER,dict(page=5,offset=1,limit=1))
+            self.assertEqual(c['rows'][0][1],'202')
+            self.assertNotIn('next_page',c)
+            self.assertFalse(self.api.puts)
+
     def test_products_price_update_only_one_sku_delta_without_absolute_stock(self):
         out=m.products(self.engine,OWNER,dict(q='box-202',stock_max=4))
         self.assertEqual(out['rows'],[['301','202','Box 1','M202','BOX-202',50000,4]])

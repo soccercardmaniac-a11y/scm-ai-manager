@@ -377,7 +377,8 @@ def payments(engine,actor,p):
         if 'state' in p and state!=p['state']: continue
         row = dict(state=state, lots=r['lots'], wins_vnd=r['wins_vnd'])
         if r['oid']: row['id']=_id(r['oid'])
-        elif re.fullmatch('[A-Za-z0-9_-]{3,48}', r['first_lot']): row['lot']=r['first_lot']
+        if (not r['oid'] or state=='review') and re.fullmatch('[A-Za-z0-9_-]{3,48}',r['first_lot']):
+            row['lot']=r['first_lot']
         if state=='paid':
             row['paid_vnd']=vnd(r['total'])
             if r['discount']: row['discount_vnd']=r['discount']

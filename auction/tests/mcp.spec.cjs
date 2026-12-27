@@ -23,6 +23,10 @@ async function start(t,width){
   if(d.mode==='inspect')return ok({...data,phase:'waiting'});
   if(d.mode==='preview')return ok({...data,phase:'review',approval:'x'.repeat(40),preview:{product_update:{name:'<img src=x onerror=alert(1)>',sku:'SCM-Test',price:65000}}});
   if(d.mode==='approve')return ok({phase:'done',write:true,external:true,result:{product_update:{verified:true,price:65000}}});
+  if(d.mode==='local'&&d.calls[0]?.op==='products'){
+   const done=d.calls[0].page===3;
+   return ok({phase:'done',external:false,result:{products:{columns:'id variant name option sku price stock',rows:done?[['123','456','Box <img src=x>','Đỏ','ABC',75000,0]]:[],...(done?{}:{next_page:3,next_offset:0})}}})
+  }
   if(d.mode==='local')return ok({phase:'done',external:false,result:{sales:{partial:true,goods_net_vnd:450000}}});
   if(d.mode==='deny')return ok({denied:true});
   return ok({error:'invalid'})
@@ -71,4 +75,18 @@ test('Private quick reports, no requests on mount, denial and no fragments as co
  await page.goto(origin+'#forged');
  await page.getByText(/Yêu cầu đã hết hạn/).waitFor();
  assert.equal(calls.length,3);assert.deepEqual(errors,[])
+});
+test('Product pages give the owner a bounded continuation and readable rows on mobile',async t=>{
+ const {page,calls,el,errors}=await start(t,360);
+ await page.goto(origin);
+ await page.getByText('Sản phẩm',{exact:true}).click();
+ await page.getByText(/Còn dữ liệu ở trang sau/).waitFor();
+ await page.getByRole('button',{name:'Xem trang tiếp theo'}).click();
+ await page.getByText('Tồn 0').waitFor();
+ assert.deepEqual(calls[1].calls,[{op:'products',limit:8,offset:0,page:3}]);
+ assert.match(await el('#m-pane').innerText(),/75\.000₫/);
+ assert.equal(await el('#m-pane img').count(),0);
+ assert.equal(await page.evaluate(()=>document.documentElement.scrollWidth<=window.innerWidth),true);
+ assert.equal(await page.getByText('Xem trang tiếp theo').count(),0);
+ assert.deepEqual(errors,[])
 });
