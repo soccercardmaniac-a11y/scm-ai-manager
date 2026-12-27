@@ -143,7 +143,9 @@ dialog header{position:sticky;top:0;background:#fff;align-items:center;padding:1
 .helper ol{margin:8px 0;padding-left:20px}
 .helper li{display:list-item}
 .helper p{margin-bottom:6px}
-.bundled,#autoStack{background:#e4f6ef;color:var(--green);font-size:14px;border-radius:8px;padding:9px 12px;width:100%}
+.bundled{background:#e4f6ef;color:var(--green)}
+#stackHint{background:var(--wash);color:var(--ink)}
+.bundled,#stackHint{font-size:14px;border-radius:8px;padding:9px 12px;width:100%}
 .lease,#checkRelease,.recovery{background:#fff4df;color:#74450a;font-size:13px;padding:10px 12px;border-radius:9px}
 .recovery{margin-top:8px}
 .recovery summary{font-weight:700;cursor:pointer}
@@ -239,7 +241,7 @@ dialog header{position:sticky;top:0;background:#fff;align-items:center;padding:1
  .rate-inputs,.prices{grid-template-columns:1fr}
  .prices>div{display:flex;align-items:baseline;justify-content:space-between;gap:5px}
  .prices b{margin-top:0;text-align:right;font-size:14px}
- #autoStack{font-size:13px;padding:8px 10px}
+ #stackHint{font-size:13px;padding:8px 10px}
 }
 /* Single workspace for packing, booking, and separate physical handoff. */
 dialog header{z-index:2}

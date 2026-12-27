@@ -73,7 +73,7 @@ class Direct(TestCase):
         return httpx.Response(200,json={'ret_code':0,'data':response})
 
     def call(self,action,who=STAFF,**kw):
-        return self.ship.act('directSPX',who,action=action,confirm=action,ids=['o601'],binding=self.pack,**kw)
+        return self.ship.act('directSPX',who,action=action,confirm=action,ids=self.c.ids,binding=self.pack,**kw)
 
     def data(self):
         q=self.call('quote',**FORM)
@@ -83,7 +83,7 @@ class Direct(TestCase):
         return dict(FORM,offerId='FLAT16',total=16000,pickupId=q['pickup'][0]['id'],quoteId=q['quoteId'])
 
     def preview(self):
-        return self.ship.act('preview',ids=['o601'])
+        return self.ship.act('preview',ids=self.c.ids)
 
     def test_one_create_two_full_receipts_no_second_shipping_fee(self):
         self.assertTrue(self.preview()['direct']['enabled'])
@@ -116,8 +116,8 @@ class Direct(TestCase):
         self.assertFalse(self.c.f.signed('223','myStack').get('parcels'))
         self.assertNotIn('0900000002',json.dumps(mine))
         self.assertTrue(all(r['ship']['state']=='booked' for r in mine['rows']))
-        with self.assertRaises(Stop):self.ship.send(p,tracking='SPXWRONG1')
-        self.assertTrue(self.ship.send(p,tracking=fixture.CODE)['saved'])
+        with self.assertRaises(Stop):self.ship.send(p,ids=self.c.ids,tracking='SPXWRONG1')
+        self.assertTrue(self.ship.send(p,ids=self.c.ids,tracking=fixture.CODE)['saved'])
         self.assertTrue(self.c.f.signed(USER,'myStack')['parcels'][0]['sent'])
         with self.db.tx() as tx:self.assertIsNone(direct.record(tx,self.pack)['details'])
         self.assertTrue(all(r['direct']['sync']['synced']==2 for r in self.ship.act()['rows']))
@@ -132,8 +132,8 @@ class Direct(TestCase):
         with self.assertRaises(Stop):self.call('book',**d)
         with self.assertRaises(Stop):self.call('register',tracking=fixture.CODE)
         self.c.f.t+=901
-        with self.assertRaises(Stop):self.ship.spx(p,'reset',OWNER)
-        with self.assertRaises(Stop):self.ship.act('release',ids=['o601'],binding=self.pack,confirm='release')
+        with self.assertRaises(Stop):self.ship.spx(p,'reset',OWNER,ids=self.c.ids)
+        with self.assertRaises(Stop):self.ship.act('release',ids=self.c.ids,binding=self.pack,confirm='release')
         done=self.call('lookup')
         self.assertEqual(done['sync']['synced'],2)
         self.assertEqual(len(self.creates),1)
@@ -276,4 +276,4 @@ class Direct(TestCase):
             self.assertEqual(self.preview()['weightGrams'],1350)
             self.assertEqual(self.c.orders['601']['shipping_address']['name'],'An')
             self.assertFalse(self.requests)
-            self.assertTrue(self.ship.send(self.preview(),tracking=fixture.CODE)['saved'])
+            self.assertTrue(self.ship.send(self.preview(),ids=self.c.ids,tracking=fixture.CODE)['saved'])

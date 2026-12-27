@@ -403,13 +403,11 @@ def _queue(engine,actor,page,*,owner=False,customer=None):
         current={}
         anchors=set()
         direct_keys={row['pack'] for row in tx.rows('SELECT d.pack FROM scma_spx_direct d JOIN scma_pack p ON d.pack=p.id WHERE p.sent IS NULL')}
-        bundling=set()
         for p in tx.rows("""SELECT p.id,p.actor,p.customer,p.selection,p.anchor,p.sent,p.tracking,p.carrier,l.item,x.created AS attempted
                 FROM scma_pack p JOIN scma_pack_item l ON p.id=l.pack
                 LEFT JOIN scma_spx_lock x ON x.pack=p.id WHERE p.sent IS NULL AND p.expires>?""",now):
             current[p['item']]=p
             if p['anchor']:anchors.add(p['anchor'])
-            if p['item'].startswith(('o','h')):bundling.add(p['customer'])
         anchors.update(r['oid'] for r in tx.rows('''SELECT s.oid FROM scma_sapo_ship_sync s
                   JOIN scma_pack p ON p.id=s.pack WHERE p.sent IS NULL'''))
         result,known=_local(tx,remote,pictures if page==1 else None,anchors,customer)
@@ -431,9 +429,6 @@ def _queue(engine,actor,page,*,owner=False,customer=None):
         reservations={}
         for row in result.values():
             reservation=current.get(row['id'])
-            if not reservation and row['state']=='held' and row['customer'] in bundling:
-                # Newly arrived items must not appear in a sealed reservation.
-                row['state']='waiting'
             if reservation and reservation['actor']!=actor and row['state'] in ('ready','held'):
                 row['state']='waiting'
                 if (owner and reservation['id'] not in direct_keys and reservation['attempted'] is not None and now>=reservation['attempted']+900
@@ -445,11 +440,8 @@ def _queue(engine,actor,page,*,owner=False,customer=None):
                         row['spxRecovery']=dict(binding=reservation['id'],ids=ids,anchorId=anchor)
                         offered.add(reservation['id'])
             if row['state']=='held':
-                # A fresh Sapo-only receipt becomes local custody on preview. Its
-                # stable trigger lets the same operator reopen the exact draft.
-                if reservation:
-                    trigger=next((i for i in json.loads(reservation['selection']) if i.startswith('h')),None)
-                    if trigger:row['stackId']=trigger
+                # Every eligible lot retains its own receipt ID, even in a
+                # resumed parcel. The binding identifies the entire parcel.
                 row['canPack']=True
             else:row.pop('stackId',None)
             _decorate_reservation(tx,row,reservation,actor,reservations)
@@ -460,7 +452,7 @@ def _queue(engine,actor,page,*,owner=False,customer=None):
         direct_spx.attach_sent(tx,result.values())
         _attach_sapo(tx,result.values(),actor,owner)
         _milestones(result.values(),remote)
-        return dict(now=now,page=page,rows=list(result.values()),more=more,limited=limited,live=True,
+        return dict(now=now,page=page,rows=list(result.values()),more=more,limited=limited,live=True,manualStack=True,
                     **({'spxSetup':direct_spx.setup()} if owner else {}))
 
 
@@ -491,35 +483,21 @@ def _paid(tx,ids):
     return rows
 
 
-def _extras(tx,cid):
-    return [r for r in _rows(tx,cid) if r['valid'] and not r['shipment'] and not r['bundled']
-            and r['state']=='kept' and stack.ready(tx,r) and _paid_source(tx,r)]
+def _selected_stack(tx,cid,requested,previous=None):
+    # h<receipt> opts in the available lots of ONE receipt. Once reserved,
+    # only the original lot tokens may enter any subsequent calculation.
+    if not requested:return []
+    rows=[r for r in _rows(tx,cid) if provider_id(r['oid']) in requested
+          and (previous is None or 'k'+r['token'] in previous)
+          and r['valid'] and not r['shipment'] and not r['bundled']
+          and r['state']=='kept' and stack.ready(tx,r) and _paid_source(tx,r)]
+    require({provider_id(r['oid']) for r in rows}==requested,'changed')
+    return rows
 
 
-def _sync_stock(engine,cid):
-    """Discover still-open retail stack, including older pages. Always check actual customer ID."""
-    db=engine.db
-    api=engine.provider
-    found=set()
-    with api.client() as c:
-        for page in range(1,51):
-            # Same endpoint as SCM's buyer Stack. Some Sapo Web accounts return
-            # an empty success for status=any + fulfillment_status=unfulfilled.
-            orders=api.read(c,'orders.json',customer_id=cid,limit=100,page=page)['orders']
-            require(type(orders) is list and len(orders)<=100,'incomplete_stack')
-            batch={canonical_id(o.get('id')) for o in orders}
-            require(not orders or batch-found,'incomplete_stack')
-            found.update(batch)
-            from scm_partner_orders import _delivery
-            with db.tx() as tx:
-                missing=[canonical_id(o.get('id')) for o in orders if stack.buyer(o)==cid
-                   and canonical_id(o.get('id')) and o.get('financial_status')=='paid'
-                   and not o.get('cancelled_on') and not o.get('closed_on') and not o.get('refunds')
-                   and o.get('fulfillment_status') in feed._OPEN and not o.get('fulfillments') and _delivery(o)=='stack'
-                   and stack._missing(tx,o)]
-            for oid in missing:stack._discover(engine,cid,oid)
-            if len(orders)<100:break
-        else:raise Stop('incomplete_stack')
+def _reserved_stack_ids(tx,cid,previous):
+    return {provider_id(r['oid']) for r in _rows(tx,cid)
+            if not r['shipment'] and 'k'+r['token'] in previous}
 
 
 def _signature(secret,data):
@@ -591,7 +569,7 @@ def _booking(orders,plan,tracking,external=None,linked=None):
 _weight=direct_spx.weight
 
 
-def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,excluded=()):
+def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,*,legacy_held=None):
     qset=_paid(tx,ids)
     immediate=[key[1:] for key in ids if key.startswith('o')]
     requested={key[1:] for key in ids if key.startswith('h')}
@@ -616,13 +594,7 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,excluded=
     def comparable(r):
         return tuple(' '.join(r[k].casefold().split()) for k in ('name','phone','address'))
     require(len(set(map(comparable,recipients)))<=1,'different_address')
-    extra=_extras(tx,cid) if immediate or requested else []
-    if previous:
-        # Preserve the exact picked items when a new purchase comes in during packing.
-        extra=[r for r in extra if 'k'+r['token'] in previous]
-    elif excluded:
-        extra=[r for r in extra if provider_id(r['oid']) not in excluded]
-    require(requested.issubset({provider_id(r['oid']) for r in extra}),'changed')
+    extra=_selected_stack(tx,cid,requested if legacy_held is None else legacy_held,previous)
     all_stack=picked+extra
     require(all(provider_id(r['oid']) in orders for r in all_stack),'changed')
     for oid in set(orders)-set(immediate):
@@ -641,6 +613,7 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,excluded=
     # label against a partially selected receipt, or mark other Stack as sent.
     sources=list(dict.fromkeys(immediate+[provider_id(r['oid']) for r in all_stack]))
     require(set(sources)==set(orders) and len(items)==len(set(items)),'changed')
+    if previous is not None:require(set(items)==previous,'changed')
     complete=set(immediate)|{oid for oid,n in counts.items()
                     if n==sum(line['quantity'] for line in orders[oid]['line_items'])}
     anchor=next((oid for oid in sources if oid in complete),None)
@@ -773,6 +746,9 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
     selection=json.dumps(ids,separators=(',',':'))
     op=data['op']
     allowed={'proof','op','ids','binding'}
+    if op=='preview' and 'manualStack' in data:
+        allowed.add('manualStack')
+        require(data['manualStack'] is True,'manual_stack_required')
     carrier=tracking=None
     binding=data.get('binding')
     if op=='preview' and 'binding' in data:
@@ -835,34 +811,36 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
     customers={stack.buyer(o) for o in orders.values()}|{q['customer'] for q,_ in paid}
     require(None not in customers and len(customers)==1,'different_customer')
     customer=next(iter(customers))
-    if orders and not plan:
-        # Never grant a shipping user a customer lookup through an arbitrary order.
+    # Validate only the selected receipts. Never use a buyer-wide order
+    # scan to decide what to reserve, weigh, hand off or copy to Sapo.
+    previous=legacy_held=None
+    if not plan:
+        # A stale tab's quick button could also include a paid Stack shipping
+        # request (s...) by default. Require the new picker for that combination.
+        if immediate and paid:require(data.get('manualStack') is True,'manual_stack_required')
         with db.tx() as tx:
             for oid in immediate:feed.verify(tx,orders[oid],db.now())
             for oid in requested:feed.verify_stack(tx,orders[oid],db.now())
-        try:_sync_stock(engine,customer)
-        except Exception:raise Stop('incomplete_stack') from None
-    with db.tx() as tx:
-        extras=_extras(tx,customer) if immediate or requested else []
-        previous=None
-        if plan:
+            missing=[oid for oid in requested if stack._missing(tx,orders[oid])]
+        for oid in missing:
+            try:stack._discover(engine,customer,oid)
+            except Exception:raise Stop('incomplete_stack') from None
+    else:
+        with db.tx() as tx:
             previous={r['item'] for r in tx.rows('SELECT item FROM scma_pack_item WHERE pack=?',plan['id'])}
-            extras=[r for r in extras if 'k'+r['token'] in previous]
-    ticket_items=[r for _,items in paid for r in items]
-    held=extras+ticket_items
-    for oid in dict.fromkeys(provider_id(r['oid']) for r in held):
+            sealed=_reserved_stack_ids(tx,customer,previous)
+            require(set(requested)<=sealed,'changed')
+            if sealed!=set(requested):
+                # Prior versions automatically added unselected Stack. Only
+                # protect such parcels if an actual booking already exists or
+                # is in flight. Never quote or dispatch an old unbooked draft.
+                require(binding or verified is not None or recovery,'reselect_stack')
+                legacy_held=sealed
+    sources={provider_id(r['oid']) for _,rows in paid for r in rows}
+    if legacy_held is not None:sources.update(legacy_held)
+    for oid in sorted(sources):
         require(canonical_id(oid)==oid and oid not in immediate,'changed')
         if oid not in orders:orders[oid]=_read(engine,oid)
-    # An old, locally mirrored receipt may have been sent or refunded directly
-    # on Sapo. Only omit those from automatic additions to a *new* draft.
-    # An explicit selection or an existing reservation must match in full.
-    excluded=set()
-    if not plan:
-        selected=set(immediate+requested)|{provider_id(r['oid']) for r in ticket_items}
-        for oid in set(orders)-selected:
-            if stack.buyer(orders[oid])==customer and _unavailable(orders[oid]):
-                excluded.add(oid)
-                del orders[oid]
     fees={}
     if paid:
         with engine.provider.client() as client:
@@ -879,7 +857,10 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
             require(external==direct_spx.record(tx,plan['id']),'changed')
             if not external:
                 require(bool(linked)==bool(tx.one('SELECT 1 FROM scma_sapo_ship_sync WHERE pack=?',plan['id'])),'changed')
-        cid,items,anchor,proof,out,qset,extra=_manifest(tx,actor,ids,orders,fees,now,previous,pictures,excluded)
+        if legacy_held is not None:
+            require(code or external or _spx_pending(tx,plan['id']),'reselect_stack')
+        cid,items,anchor,proof,out,qset,extra=_manifest(tx,actor,ids,orders,fees,now,previous,pictures,
+                                                       legacy_held=legacy_held)
         require(cid==customer,'changed')
         signature=_signature(secret,proof)
         if plan:

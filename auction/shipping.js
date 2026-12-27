@@ -69,6 +69,8 @@ const errors={
  ship_waiting:'Kiện này còn hàng chưa về kho. Hãy kiểm tra lại trước khi gửi.',
  ship_phone:'Số điện thoại người nhận chưa hợp lệ. Vui lòng báo quản lý kiểm tra.',
  ship_address:'Kiểm tra lại địa chỉ. Chỉ gộp đơn khi trùng người nhận, số điện thoại và nơi giao.',
+ reselect_stack:'Phiếu cũ có đơn tự gộp. Hãy chọn lại sau khi hết thời gian giữ kiện (15 phút từ lúc tạo phiếu).',
+ manual_stack_required:'SCM đang cập nhật cách chọn Keep Stack. Bấm Cập nhật trước khi soạn kiện mới.',
  incomplete_stack:'Chưa thể gộp đủ Keep Stack. Hãy kiểm tra các món đang chờ hoặc đã có yêu cầu gửi riêng.',
  confirm_stack:'Hãy xác nhận với khách việc gửi Keep Stack và địa chỉ nhận hàng.',
  wrong_tracking:'Mã vận đơn không khớp. Hãy kiểm tra đúng kiện đã tạo trên Sapo.',
@@ -109,7 +111,9 @@ const reason=e=>Object.hasOwn(errors,e.message)?errors[e.message]:errors.service
 const qty=lines=>lines.reduce((n,l)=>n+Number(l.quantity),0);
 const orderNumbers=r=>r.orders?.length?r.orders:[r.number];
 const uniqueOrders=rows=>new Set(rows.flatMap(orderNumbers)).size;
-const heldStack=r=>!!r&&!reserved(r)&&r.kind==='stack'&&r.state==='held'&&r.canPack===true;
+const heldStack=r=>!!r&&!reserved(r)&&r.kind==='stack'&&r.state==='held'&&r.canPack===true&&/^h[1-9][0-9]{0,18}$/.test(r.stackId);
+// A single receipt can span several auction lots. Submit its ID only once.
+const shipKey=r=>heldStack(r)?r.stackId:r.id;
 const selectable=r=>!reserved(r)&&(r.state==='ready'||heldStack(r));
 // Build the public carrier URL from the code. Never follow an arbitrary URL on a receipt.
 function trackingHTML(row){
@@ -344,7 +348,7 @@ export async function mount(host,ticket){
  const find=s=>root.querySelector(s);
  let all=[],page=0,more=false,limited=false,tab='all',open=null,pending=false,disposed=false,controller,prepared=null,expire,quoteExpiry,cleanupPrint;
  const data=new Map(),selected=new Set(),pages=new Map(),priorRows=new Map();
- let watch=null,watchTimer=null,liveQueue=false,history=null,noticeFor=null;
+ let watch=null,watchTimer=null,liveQueue=false,manualStack=false,history=null,noticeFor=null;
  let inProgress=null;
 
  root.innerHTML='<style>'+css+'</style><main>'+
@@ -499,14 +503,20 @@ export async function mount(host,ticket){
   history={customer:buyer,limited:!!res.limited}
  }
  function applyRows(){
+  const prior=new Map([...selected].map(id=>[id,data.get(id)]));
   data.clear();
   for(const rows of pages.values())for(const row of rows)if(row.id&&row.customer&&!data.has(row.id))data.set(row.id,row);
   for(const [id,row] of priorRows)if(!data.has(id))data.set(id,row);
   all=groups(data.values());
-  for(const id of selected){
+  // Refresh must never extend a selection to newly arrived lots or requests.
+  const changed=new Set();
+  for(const [id,old] of prior){
    const row=data.get(id);
-   if(!row||String(row.customer)!==open||!selectable(row))selected.delete(id)
+   if(!row||String(row.customer)!==open||!selectable(row)||shipKey(row)!==shipKey(old)||
+      JSON.stringify(orderNumbers(row))!==JSON.stringify(orderNumbers(old))||qty(row.lines)!==qty(old.lines))changed.add(shipKey(old))
   }
+  for(const row of all.find(g=>g.id===open)?.ready||[])if(!selected.has(row.id))changed.add(shipKey(row));
+  for(const [id,old] of prior)if(changed.has(shipKey(old)))selected.delete(id);
   if(open&&!all.some(g=>g.id===open)){open=null;selected.clear();history=null}
  }
  function refreshRows(){
@@ -565,6 +575,7 @@ export async function mount(host,ticket){
    const res=await call('queue',buyer?{customer:buyer}:{page:1},quiet);
    if(!current()||document.hidden)return;
    if(!Array.isArray(res.rows)||(!buyer&&res.page!==1)||res.live!==true)throw Error('service');
+   manualStack=res.manualStack===true;
    if(buyer){
     if(res.rows.some(r=>String(r.customer)!==buyer))throw Error('service');
     buyerRows(buyer,res)
@@ -599,6 +610,7 @@ export async function mount(host,ticket){
    const result=await call('queue',{page:next});
    if(!Array.isArray(result.rows)||result.page!==next)throw Error('service');
    liveQueue=result.live===true;
+   manualStack=result.manualStack===true;
    if(next===1){
     settings(result.spxSetup);
     if(!liveQueue||notice){pages.clear();priorRows.clear();open=null;selected.clear();page=0}
@@ -621,7 +633,7 @@ export async function mount(host,ticket){
  const shipBinding=r=>r?.direct?.binding||r?.binding;
 
  const resumeButton=(r,index)=>'<button class="resume primary" data-row="'+index+'">'+icon('box')+' '+(r.draft?'Soạn tiếp':'Mở phiếu')+'</button>';
- function rowHTML(r,index,firstSync){
+ function rowHTML(r,index,firstSync,linkedLots){
   const sku=orderNumbers(r).join(', ');
   const pending=r.spxRecovery;
   const recovery=pending&&tokenOK(pending.binding)&&Array.isArray(pending.ids)&&pending.ids.length&&/^[1-9][0-9]{0,18}$/.test(pending.anchorId)?
@@ -634,7 +646,7 @@ export async function mount(host,ticket){
    ' · <a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="https://scmgroup.mysapo.net/admin/orders/'+esc(r.id.slice(1))+'">Xem đơn trên Sapo '+icon('external')+'</a>':'';
   const active=reserved(r)&&(firstSync||!shipBinding(r))?(canResume(r)?resumeButton(r,index):'<small>Nhân viên khác đang xử lý kiện này.</small>'):'';
   const main='<span class="meta"><b>'+esc(sku)+'</b>'+(r.paid===true&&r.state!=='unpaid'?paidBadge:'')+pill(phase(r))+deliveryBadge(r)+
-   '<small>'+affected(r)+(heldStack(r)?' · Có thể gộp':'')+' · '+esc(vn(r.created))+'</small></span>'+orderNote(r)+
+   '<small>'+affected(r)+(linkedLots?' · Tích một lần cho cả đơn':heldStack(r)?' · Có thể gộp':'')+' · '+esc(vn(r.created))+'</small></span>'+orderNote(r)+
    '<ul>'+products(r.lines)+'</ul>'+
    '<div class="row-tools">'+(r.tracking?'<small>Vận đơn '+esc(r.carrier)+' '+trackingHTML(r)+'</small>':missingCode(r)?'<small class="sync-help">Chưa có mã vận đơn'+source+'</small>':'')+
    (r.state==='sent'&&tokenOK(r.parcelBinding)?'<button type="button" class="sent-picture" data-row="'+index+'">'+icon('picture')+' Xem ảnh kiện</button>':'')+
@@ -642,17 +654,19 @@ export async function mount(host,ticket){
    (firstSync&&r.state==='sent'&&tokenOK(shipBinding(r))?(r.direct&&!r.direct.manual?labelControl(index):'')+syncPanel(progress,index):
     firstSync&&reserved(r)?syncBadge(progress):'');
   const key=' data-key="'+esc(r.id)+'"';
-  return selectable(r)?'<div class="item selectable"'+key+'><input type="checkbox" value="'+esc(r.id)+'" aria-label="Chọn '+esc(sku)+(heldStack(r)?' cùng các đơn Keep Stack đủ điều kiện':'')+'"><div>'+main+'</div></div>':'<div class="item locked"'+key+'><div>'+main+'</div></div>'
+  return selectable(r)?'<div class="item selectable"'+key+'><input type="checkbox" value="'+esc(r.id)+'" aria-label="Chọn '+esc(sku)+(heldStack(r)?' · Keep Stack':'')+'"><div>'+main+'</div></div>':'<div class="item locked"'+key+'><div>'+main+'</div></div>'
  }
  function sectionsHTML(g){
   const showMissing=tab==='missing';
   const rendered=new Set(),hasStack=g.sections.some(s=>s.key.startsWith('stack'));
+  const lotCounts=new Map();
+  for(const r of g.ready)if(heldStack(r))lotCounts.set(r.stackId,(lotCounts.get(r.stackId)||0)+1);
   return g.sections.map(({rows,key,label})=>{
    if(showMissing){rows=rows.filter(missingCode);if(!rows.length)return ''}
    const content=rows.map(r=>{
     const binding=shipBinding(r),first=!!binding&&!rendered.has(binding);
     if(binding)rendered.add(binding);
-    return rowHTML(r,g.rows.indexOf(r),first)
+    return rowHTML(r,g.rows.indexOf(r),first,heldStack(r)&&lotCounts.get(r.stackId)>1)
    }).join('');
    return hasStack||g.sections.length>1?'<details class="bucket" data-bucket="'+key+'" open><summary><b>'+label+'</b><small>'+
     uniqueOrders(rows)+' đơn · '+rows.reduce((n,r)=>n+qty(r.lines),0)+' món</small></summary>'+content+'</details>':content
@@ -672,7 +686,7 @@ export async function mount(host,ticket){
   const breakdown=tab!=='missing'&&(unsent||sent)?'<span class="stack-count">Keep Stack · <b>'+uniqueOrders(unsent?.rows||[])+' chưa gửi</b> · '+uniqueOrders(sent?.rows||[])+' đã gửi</span>':'';
   const only=g.resumable.length===1?g.resumable[0]:null;
   const quick=tab==='missing'?'':only?resumeButton(only,g.rows.indexOf(only)):g.resumable.length>1?'<button class="see-packs primary">Xem '+g.resumable.length+' kiện</button>':
-   count?'<button class="pack primary">'+icon('truck')+' '+(g.ready.every(heldStack)?'Soạn Keep Stack':readyOrders===1?'Giao hàng':'Gộp '+readyOrders+' đơn')+'</button>':'';
+   count?'<button class="pack primary">'+icon('truck')+' '+(g.ready.every(r=>r.kind==='stack')?'Soạn Keep Stack':g.ready.some(r=>r.kind==='stack')?'Chọn đơn':readyOrders===1?'Giao hàng':'Gộp '+readyOrders+' đơn')+'</button>':'';
   return '<article data-index="'+index+'"'+(expanded?' class="expanded"':'')+'>'+
    '<div class="summary"><button class="toggle" aria-expanded="'+expanded+'">'+icon('down')+
     '<span class="customer"><strong>'+label+'</strong><small>'+numbers.length+' đơn · '+displayed.reduce((n,r)=>n+qty(r.lines),0)+' món</small></span>'+
@@ -680,27 +694,24 @@ export async function mount(host,ticket){
     '<span class="states">'+summary+'</span></button>'+
     (previews?'<div class="samples">'+previews+'</div>':'')+(!expanded?quick:'')+
    '</div>'+(expanded?'<section class="details">'+(liveQueue?'<div class="history-status" role="status"></div>':'')+
-    (count?'<div class="selection"><label><input type="checkbox" id="everything">Chọn tất cả ('+readyOrders+' đơn có thể soạn)</label><button class="primary preview"></button><p id="autoStack" hidden></p></div>':'')+
+    (count?'<div class="selection"><label><input type="checkbox" id="everything">Chọn tất cả ('+readyOrders+' đơn có thể soạn)</label><button class="primary preview"></button><p id="stackHint" role="status" hidden></p></div>':'')+
    '<p class="error" role="alert"></p>'+sectionsHTML(g)+'</section>':(tab==='sent'||tab==='all'||tab==='sync'?sentSummary(g.rows):''))+'</article>'
  }
  function selection(){
   const checkbox=find('#everything');
   if(!checkbox)return;
   const ready=all.find(g=>g.id===open).ready;
-  const immediate=ready.some(r=>r.kind==='ship'&&selected.has(r.id));
-  const stack=immediate||ready.some(r=>heldStack(r)&&selected.has(r.id));
-  const picked=ready.filter(r=>selected.has(r.id)||(stack&&heldStack(r)));
-  for(const input of root.querySelectorAll('.item.selectable>input')){
-   input.disabled=immediate&&heldStack(data.get(input.value));
-   input.checked=stack&&heldStack(data.get(input.value))||selected.has(input.value)
-  }
+  const picked=ready.filter(r=>selected.has(r.id));
+  for(const input of root.querySelectorAll('.item.selectable>input'))input.checked=selected.has(input.value);
   checkbox.checked=picked.length===ready.length;
   checkbox.indeterminate=!!picked.length&&!checkbox.checked;
-  const b=find('.preview'),hint=find('#autoStack');
+  const b=find('.preview'),hint=find('#stackHint');
   b.disabled=!picked.length;
-  hint.hidden=!immediate&&!ready.some(heldStack);
-  hint.textContent=immediate?'Tự gộp Keep Stack có sẵn · Kiểm tra đủ hàng trên phiếu trước khi tạo vận đơn.':
-   'Chọn một món Keep Stack để gộp tất cả món đủ điều kiện. Soạn kiện chưa thu phí hay gửi hàng.';
+  const stack=uniqueOrders(ready.filter(r=>r.kind==='stack'));
+  const count=uniqueOrders(picked.filter(r=>r.kind==='stack'));
+  hint.hidden=!stack;
+  hint.textContent=count?'Đã chọn '+count+'/'+stack+' đơn Keep Stack. Đơn chưa chọn vẫn giữ tại kho.':
+   'Tích từng đơn Keep Stack muốn gửi. Đơn chưa chọn vẫn giữ tại kho.';
   b.textContent='Giao hàng'+(picked.length?' · '+uniqueOrders(picked)+' đơn · '+picked.reduce((n,r)=>n+qty(r.lines),0)+' món · 1 kiện':'')
  }
  function render(){
@@ -712,7 +723,7 @@ export async function mount(host,ticket){
   find('nav').innerHTML=Object.entries(filters).map(([k,label])=>'<button data-tab="'+k+'" aria-pressed="'+(tab===k)+'">'+label+' <b>'+filtered(k).length+'</b></button>').join('');
   find('#total').textContent=visible.length+' khách · '+visible.reduce((n,g)=>n+uniqueOrders(tab==='missing'?g.rows.filter(missingCode):g.rows),0)+(tab==='missing'?' đơn thiếu mã':' đơn');
   find('#scope').textContent=(limited?'Danh sách Sapo chưa đầy đủ. ':'')+(more?'Tải thêm để tìm khách cũ. ':'')+
-   (tab==='missing'?'Đơn đã xử lý nhưng chưa có mã vận đơn. Đối chiếu phiếu gốc, không tạo lại vận đơn.':liveQueue?'Mở tên khách để xem toàn bộ đơn. Chọn Giao hàng hoặc Gộp đơn để soạn ngay.':'Mở từng dòng để xem tất cả đơn đã tải của khách đó.');
+   (tab==='missing'?'Đơn đã xử lý nhưng chưa có mã vận đơn. Đối chiếu phiếu gốc, không tạo lại vận đơn.':liveQueue?'Mở tên khách để xem toàn bộ đơn. Chọn các đơn cần gửi rồi bấm Giao hàng.':'Mở từng dòng để xem tất cả đơn đã tải của khách đó.');
   find('#more').hidden=!more;
   find('#list').innerHTML=visible.map(g=>groupHTML(g,g.index)).join('')||
    '<div class="empty">'+icon('box')+'<b>'+(all.length?'Không có khách phù hợp':'Chưa có đơn hàng')+'</b>'+(all.length?'<button class="reset">Bỏ bộ lọc</button>':'')+'</div>';
@@ -746,7 +757,8 @@ export async function mount(host,ticket){
     if(b.checked)selected.add(el.value);else selected.delete(el.value)
    }
   }else if(heldStack(data.get(b.value))){
-   for(const r of all.find(g=>g.id===open).ready.filter(heldStack)){
+   const key=shipKey(data.get(b.value));
+   for(const r of all.find(g=>g.id===open).ready.filter(r=>shipKey(r)===key)){
     if(b.checked)selected.add(r.id);else selected.delete(r.id)
    }
   }else if(b.checked)selected.add(b.value);else selected.delete(b.value);
@@ -777,6 +789,7 @@ export async function mount(host,ticket){
    return
   }
   if(b.classList.contains('sent-picture'))return sentPhoto(g.rows[Number(b.dataset.row)]);
+  if(b.classList.contains('reselect')){selected.clear();selection();return queue()}
   if(b.classList.contains('preview'))return preview(g);
   if(b.classList.contains('resume')){
    const row=g.rows[Number(b.dataset.row)];
@@ -786,11 +799,11 @@ export async function mount(host,ticket){
   }
   stopWatch();selected.clear();
   open=open===g.id?null:g.id;history=null;
-  if(b.classList.contains('pack'))for(const r of g.ready)selected.add(r.id);
+  if(b.classList.contains('pack'))for(const r of g.ready)if(r.kind==='ship')selected.add(r.id);
   render();schedule();
   const toggle=find('article[data-index="'+index+'"] .toggle');
   toggle.focus({preventScroll:true});toggle.scrollIntoView({block:'nearest'});
-  if(selected.size)preview(g)
+  if(selected.size&&g.ready.every(r=>r.kind==='ship'))preview(g)
  };
  async function printLabel(binding,b){
   if(pending||disposed||b.disabled||!tokenOK(binding))return;
@@ -847,18 +860,20 @@ export async function mount(host,ticket){
  async function preview(g,resume=null){
   const picked=g.ready.filter(r=>selected.has(r.id));
   if(pending||(!resume&&(!picked.length||picked.length!==selected.size)))return;
-  // The server discovers the full set of eligible Stack items for this account.
-  // Immediate shipments already do this. Otherwise a single stable Stack ID suffices.
-  const ids=resume?[...resume.resumeIds]:picked.filter(r=>!heldStack(r)).map(r=>r.id);
-  const held=picked.find(heldStack);
-  if(!resume&&held&&!picked.some(r=>r.kind==='ship'))ids.push(held.stackId||held.id);
+  const ids=resume?[...resume.resumeIds]:[...new Set(picked.map(shipKey))];
   const note=find('.details .error');
-  if(ids.length>40){note.textContent='Mỗi kiện chọn tối đa 40 dòng. Hãy bỏ bớt đơn để tiếp tục.';note.scrollIntoView({block:'nearest'});return}
+  if(!resume&&liveQueue&&!manualStack){error(Error('manual_stack_required'),note);note.scrollIntoView({block:'nearest'});return}
+  if(ids.length>40){note.textContent='Mỗi kiện chọn tối đa 40 đơn. Hãy bỏ bớt đơn để tiếp tục.';note.scrollIntoView({block:'nearest'});return}
   busy(true);note.textContent='Đang kiểm tra hàng, thanh toán và địa chỉ…';
   note.scrollIntoView({block:'nearest'});
   try{
-   const result=await call('preview',{ids,...(resume?{binding:resume.binding}:{})});
+   const result=await call('preview',{ids,...(resume?{binding:resume.binding}:{manualStack:true})});
    if((!result.recipient&&result.stackOnly!==true)||!result.binding||!Array.isArray(result.lines)||!Array.isArray(result.orders))throw Error('service');
+   if(!resume){
+    const expected=new Set(picked.flatMap(orderNumbers));
+    if(result.orders.length!==expected.size||result.orders.some(n=>!expected.delete(n))||
+       qty(result.lines)!==picked.reduce((n,r)=>n+qty(r.lines),0))throw Error('changed')
+   }
    if(resume&&((result.binding!==resume.binding&&result.resumeToken!==resume.binding)||(resume.tracking&&resume.tracking!==result.tracking)))throw Error('changed');
    if((!resume&&picked.every(heldStack)&&result.stackOnly!==true)||(result.cod!==undefined&&result.cod!==0))throw Error('changed');
    note.textContent='';
@@ -866,6 +881,7 @@ export async function mount(host,ticket){
    showPackage()
   }catch(e){
    error(e,note);
+   if(e.message==='reselect_stack')note.insertAdjacentHTML('beforeend',' <button type="button" class="reselect">Chọn lại</button>');
    note.scrollIntoView({block:'nearest'})
   }finally{busy(false)}
  }
@@ -1227,7 +1243,7 @@ export async function mount(host,ticket){
   dlg.classList.toggle('label-ready',!!existing);
   dlg.innerHTML='<header><h2 id="title">'+(existing?'Bàn giao · '+orders.length+' đơn · '+qty(lines)+' món':'Giao hàng · 1 kiện')+'</h2><button id="close" aria-label="Đóng" autofocus>'+icon('close')+'</button></header>'+
    guide+'<div class="pad"><div class="contents-pane"><div class="spread"><h3>'+orders.length+' đơn · '+qty(lines)+' món · 1 kiện</h3><button id="print">'+icon('print')+' In phiếu soạn</button></div>'+
-   (extraCount?'<div class="bundled">Gộp <b>'+esc(extraCount)+' món Keep Stack</b> · '+esc((includedStack||[]).join(', '))+'</div>':'')+
+   (extraCount?'<div class="bundled">Đã chọn <b>'+esc(extraCount)+' món Keep Stack</b> · '+esc((includedStack||[]).join(', '))+'</div>':'')+
    '<div class="packing"><b>'+esc(orders.join(', '))+'</b><ul>'+products(lines,true,lineOrders)+'</ul></div>'+
    prices+(isDraft?originalAddress:destinationMarkup)+(split?'<section id="parcel-camera"></section>':'')+'</div>'+
    '<div class="booking-pane">'+

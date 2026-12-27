@@ -77,7 +77,10 @@ require('node:test').test('Staff desktop and mobile fulfilment, reservations and
  await p.setViewportSize({width:375,height:810});
  mode='mismatch';await p.locator('.preview').click();await p.getByText(/Khác thông tin/).waitFor();mode='ok';
  await p.locator('.toggle').click();
- await p.locator('.pack').click();await visible('dialog');
+ await p.locator('.pack').click();
+ assert.deepEqual(await p.locator('.item input:checked').evaluateAll(els=>els.map(e=>e.value)),['o9011']);
+ assert.equal(await p.locator('dialog[open]').count(),0);
+ await p.locator('#everything').check();await p.locator('.preview').click();await visible('dialog');
  assert.equal(await p.locator('dialog .action').getAttribute('href'),'https://scmgroup.mysapo.net/admin/orders/12345#scm-ship-spx-direct');
  assert.ok(await p.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
  await p.locator('#tracking').fill('SPXABC10000');assert.ok(!(await p.locator('#send').isEnabled()));
@@ -343,7 +346,7 @@ require('node:test').test('One paid delivery + three held orders, quote, SPX boo
   await snap('select-all');
   await el('.preview').click();
   await el('#verified').waitFor();
-  assert.deepEqual(calls.at(-1).ids,['o201']);
+  assert.deepEqual(calls.at(-1).ids,['o201','h301','h302','h303']);
   assert.match(await el('#title').textContent(),/Giao hàng/);
   assert.match(await el('.bundled').textContent(),/3 món Keep Stack/);
   assert.match(await el('dialog').innerText(),/420.000₫/);
@@ -389,7 +392,7 @@ require('node:test').test('One paid delivery + three held orders, quote, SPX boo
   assert.ok(await el('#release').isHidden());assert.ok(await el('#book').isHidden());
   await el('#printLabel').waitFor();
   assert.equal(calls.filter(c=>c.action==='book').length,2);
-  assert.deepEqual(calls.filter(c=>c.action==='book').at(-1),{op:'spxTicket',proof:{test:true},action:'book',confirm:'book',binding,ids:['o201'],channel:'direct',grams:750,quoteId,total:19000,syncSapo:true});
+  assert.deepEqual(calls.filter(c=>c.action==='book').at(-1),{op:'spxTicket',proof:{test:true},action:'book',confirm:'book',binding,ids:['o201','h301','h302','h303'],channel:'direct',grams:750,quoteId,total:19000,syncSapo:true});
   assert.equal(calls.at(-1).op,'preview');
   assert.equal(await el('.booked .track').getAttribute('href'),url);
   assert.ok(await el('#book').isHidden());assert.ok(await el('#release').isHidden());
@@ -397,7 +400,7 @@ require('node:test').test('One paid delivery + three held orders, quote, SPX boo
   assert.equal(await el('#send').isEnabled(),false);
   await snap('label');
   await el('#printLabel').click();await el('#printStatus').getByText(/Kiểm tra phiếu/).waitFor();
-  assert.deepEqual(calls.at(-1),{op:'spxTicket',proof:{test:true},action:'print',confirm:'print',binding,ids:['o201'],channel:'direct',grams:null,quoteId:''});
+  assert.deepEqual(calls.at(-1),{op:'spxTicket',proof:{test:true},action:'print',confirm:'print',binding,ids:['o201','h301','h302','h303'],channel:'direct',grams:null,quoteId:''});
   const bridge=await page.evaluate(()=>window.calls);
   for(const request of bridge){
    const {requestId,action}=request;
@@ -463,17 +466,21 @@ require('node:test').test('Keep Stack without ticket, missing address, consent a
   await el('nav [data-tab=stack]').click();
   await el('.toggle').click();
   await el('.item input').last().check();
+  assert.equal(await el('.item input:checked').count(),1);
+  await el('.item input').first().check();
   assert.equal(await el('.item input:checked').count(),2);
   await el('.preview').click();
   await el('#parcel-camera').waitFor();
-  assert.deepEqual(calls.at(-1).ids,['h451']);
+  assert.deepEqual(calls.at(-1).ids,['h451','h452']);
   assert.match(await el('dialog').innerText(),/thông tin giao hàng khác nhau/);
   assert.equal(await el('dialog a, #send, #checkTracking, #copy').count(),0);
   assert.ok(await el('#print').isEnabled());assert.ok(await el('#shoot-parcel').isEnabled());
   await el('#release').click();await el('#doRelease').click();await p.getByText('Đã bỏ giữ kiện.').waitFor();
-  assert.deepEqual(calls.find(c=>c.op==='release').ids,['h451']);
+  assert.deepEqual(calls.find(c=>c.op==='release').ids,['h451','h452']);
   address=true;
-  await el('.pack').click();await el('#confirmStack').waitFor();
+  await el('.pack').click();
+  assert.equal(await el('.item input:checked').count(),0);
+  await el('#everything').check();await el('.preview').click();await el('#confirmStack').waitFor();
   assert.ok(await el('#send').isHidden());assert.equal(await el('a.action').getAttribute('href'),null);
   assert.match(await el('dialog').innerText(),/không thu phí/);
   await el('#confirmStack').check();await el('a.action').waitFor();
@@ -484,7 +491,7 @@ require('node:test').test('Keep Stack without ticket, missing address, consent a
   await el('#confirmStack').check();assert.ok(await el('#send').isDisabled());
   await el('#handed').check();await el('#send').click();
   await el('#status a.track').waitFor();
-  assert.deepEqual(calls.find(c=>c.op==='send'),{proof:{test:true},op:'send',confirm:'send',binding,ids:['h451'],carrier:'SPX Express',tracking:'SPXVNTEST-02',confirmStack:true});
+  assert.deepEqual(calls.find(c=>c.op==='send'),{proof:{test:true},op:'send',confirm:'send',binding,ids:['h451','h452'],carrier:'SPX Express',tracking:'SPXVNTEST-02',confirmStack:true});
   assert.ok(!calls.some(c=>c.op==='spxTicket'));
   await el('nav [data-tab=ready]').click();await el('.pack').click();await el('#checkTracking').waitFor();
   assert.equal(await el('#send,#book,#resetBooking,#release,a.action').count(),0);
@@ -567,7 +574,7 @@ require('node:test').test('Sapo 2.1 is primary without SPX credentials, verifies
  },{quoteId});
  const el=s=>page.locator(s);
  await page.goto('https://test.app/');
- await el('.pack').click();await el('#verified').waitFor();
+ await el('.pack').click();await el('#everything').check();await el('.preview').click();await el('#verified').waitFor();
  assert.match(await el('#sapoRecipient').innerText(),/Khách mẫu/);
  assert.ok(await el('#directEditor').isHidden());assert.ok(await el('#handoff').isHidden());
  assert.equal(await el('#grams').inputValue(),'125');
@@ -606,7 +613,7 @@ require('node:test').test('Sapo 2.1 is primary without SPX credentials, verifies
  assert.equal(calls.filter(c=>c.op==='syncSapo').length,2);
  assert.deepEqual(calls.at(-1),{op:'syncSapo',proof:{test:true},confirm:'syncSapo',tracking,binding});
  mode='manual';handed=false;progress=null;
- await el('#refresh').click();await el('.pack').click();await el('#syncCheck').waitFor();
+ await el('#refresh').click();await el('.pack').click();await el('#everything').check();await el('.preview').click();await el('#syncCheck').waitFor();
  assert.ok(await el('#sapoSync .retry-sync').isDisabled());
  assert.equal(calls.filter(c=>c.op==='syncSapo').length,2);
  await el('#syncCheck').check();await el('#sapoSync .retry-sync').click();
@@ -614,7 +621,7 @@ require('node:test').test('Sapo 2.1 is primary without SPX credentials, verifies
  assert.equal(calls.filter(c=>c.op==='syncSapo').length,3);
  await el('#close').click();
  mode='stack';booked=false;
- await el('#refresh').click();await el('.pack').click();await el('#confirmStack').waitFor();
+ await el('#refresh').click();await el('.pack').click();await el('#everything').check();await el('.preview').click();await el('#confirmStack').waitFor();
  assert.ok(await el('#quote').isHidden());
  await el('#confirmStack').check();await el('#verified').check();await el('#quote').click();
  await el('#book').waitFor();assert.equal(calls.at(-1).confirmStack,true);
@@ -629,7 +636,7 @@ require('node:test').test('Live buyer history, sealed parcel resume, pending lab
   const p=await browser.newPage({viewport:{width:1366,height:900}});
   p.setDefaultTimeout(4500);
   const errors=[],calls=[],now=1798290000,customer='2001',binding='a'.repeat(32);
-  const tracking='SPXVNTEST001',carrier='SPX Express',ids=['o1201'],resumeToken='c'.repeat(32);
+  const tracking='SPXVNTEST001',carrier='SPX Express',ids=['o1201','h1202','h1203','h1204'],resumeToken='c'.repeat(32);
   const label='Khách mẫu · •••• 0000';
   const lines=['Thẻ lẻ Kevin De Bruyne · Mystic Nights','1 Box DAKA Top Audience 2026','Toploader 35PT · 25 cái/gói','SCM SLABAY BOX 2025/26','Thẻ lẻ Topps Chrome'];
   const order=(n,name)=>({id:'o'+n,number:'#'+n,label,customer,created:now-60*n,kind:n===1201?'ship':'stack',paid:true,
@@ -658,8 +665,8 @@ require('node:test').test('Live buyer history, sealed parcel resume, pending lab
    if(revoked)return ok({error:'forbidden'});
    if(d.op==='queue'){
     const updated=rows.map(r=>({...r,...(stage==='sent'?{...booked(),state:'sent',deliveryStage:'transit'}:stage==='booked'?{...booked(),booked:true,resumeIds:ids}:stage==='pending'?{binding:resumeToken,bookingPending:true,resumeIds:ids}:{})}));
-    if(d.customer&&d.customer!==customer)return ok({live:true,now,page:1,rows:[foreign,historical]});
-    return ok({now,page:1,more:true,live:true,limited,rows:d.customer?(limited?updated.slice(0,1):[...updated,older]):[...updated,foreign,historical]})
+    if(d.customer&&d.customer!==customer)return ok({live:true,manualStack:true,now,page:1,rows:[foreign,historical]});
+    return ok({now,page:1,more:true,live:true,manualStack:true,limited,rows:d.customer?(limited?updated.slice(0,1):[...updated,older]):[...updated,foreign,historical]})
    }
    if(d.op==='preview'){
     if(stage==='new')stage='pending';
@@ -752,4 +759,67 @@ require('node:test').test('Live buyer history, sealed parcel resume, pending lab
   assert.equal(await el('#query').inputValue(),'');
   assert.deepEqual(errors,[])
  }finally{await browser.close()}
+});
+
+require('node:test').test('Mixed shipping is opt-in per Stack receipt, even after polling and legacy draft recovery',async t=>{
+ const browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined});
+ t.after(()=>browser.close());
+ const page=await browser.newPage({viewport:{width:390,height:850}});
+ page.setDefaultTimeout(5000);
+ const now=1798290000,customer='51',binding='d'.repeat(32),errors=[],previews=[];
+ const row=(id,n)=>({id,customer,created:now,number:'#'+n,lines:[{name:'Món '+id,quantity:1}],
+  ...(id.startsWith('k')?{state:'held',kind:'stack',canPack:true,stackId:'h'+n}:
+   {state:'ready',kind:id.startsWith('o')?'ship':'stack'})});
+ const rows=[row('o10',10),row('k11a',11),row('k11b',11),row('k12',12),row('s'+'c'.repeat(32),13)];
+ let mode='legacy-api';
+ const el=s=>page.locator(s),checked=()=>el('.item input:checked').evaluateAll(els=>els.map(e=>e.value).sort());
+ const refresh=()=>page.evaluate(()=>document.dispatchEvent(new Event('visibilitychange')));
+ page.on('pageerror',e=>errors.push(e.message));
+ await page.route('**/*',async route=>{
+  const req=route.request(),url=new URL(req.url()),headers={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'content-type','Access-Control-Allow-Methods':'POST, OPTIONS'};
+  if(req.method()==='OPTIONS')return route.fulfill({headers,status:204});
+  if(url.pathname==='/')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><main id="host"></main><script type="module">import {mount} from "/s.js"; mount(document.querySelector("#host"),async force=>({test:force}))</script>'});
+  if(url.pathname==='/s.js')return route.fulfill({contentType:'text/javascript',body:read('shipping.js').replace('__SHIPPING_CSS__',()=>JSON.stringify(read('shipping.css')))});
+  if(url.pathname!=='/scm/auction/shipping')return route.abort();
+  const data=req.postDataJSON(),ok=json=>route.fulfill({headers,json});
+  if(data.op==='queue')return ok({now,rows,page:1,live:true,...(mode==='legacy-api'?{}:{manualStack:true})});
+  if(data.op!=='preview')return ok({error:'invalid'});
+  if(data.manualStack!==true)return ok({error:'manual_stack_required'});
+  previews.push(data.ids);
+  if(mode==='legacy-draft')return ok({error:'reselect_stack'});
+  const picked=rows.filter(r=>data.ids.includes(r.stackId||r.id)||mode==='unexpected'&&r.id==='k12');
+  return ok({binding,recipient:{name:'Thử nghiệm',address:'Hà Nội',phone:'0000000000'},
+   orders:[...new Set(picked.map(r=>r.number))],lines:picked.flatMap(r=>r.lines),cod:0})
+ });
+ await page.goto('https://scmhobbystore.com/');
+ await el('.pack').filter({hasText:'Chọn đơn'}).click();
+ assert.deepEqual(await checked(),['o10']);
+ assert.deepEqual(previews,[]);
+ await el('.preview').click();await el('.details .error').filter({hasText:'SCM đang cập nhật'}).waitFor();
+ assert.deepEqual(previews,[]);
+ mode='unexpected';
+ rows.push(row('k14',14));await refresh();await el('[value="k14"]').waitFor();
+ assert.deepEqual(await checked(),['o10']);
+ await el('.preview').click();await el('.details .error').filter({hasText:'Đơn đã thay đổi'}).waitFor();
+ assert.deepEqual(previews.at(-1),['o10']);assert.equal(await el('dialog[open]').count(),0);
+ mode='ok';
+ await el('.preview').click();await el('#close').click();
+ assert.deepEqual(previews.at(-1),['o10']);
+ await el('[value^="s"]').check();await el('.preview').click();await el('#close').click();
+ assert.deepEqual(previews.at(-1),['o10','s'+'c'.repeat(32)]);
+ await el('[value^="s"]').uncheck();
+ await el('[value="k11a"]').check();
+ assert.deepEqual(await checked(),['k11a','k11b','o10']);
+ assert.match(await el('.preview').textContent(),/2 đơn · 3 món/);
+ await el('[value="k11b"]').uncheck();assert.deepEqual(await checked(),['o10']);
+ await el('[value="k11a"]').check();
+ rows.push(row('k11c',11));await refresh();await el('[value="k11c"]').waitFor();
+ assert.deepEqual(await checked(),['o10']);
+ await el('[value="k11c"]').check();await el('.preview').click();await el('#close').click();
+ assert.deepEqual(previews.at(-1),['o10','h11']);
+ mode='legacy-draft';
+ await el('.preview').click();await el('.reselect').click();
+ await el('main[aria-busy="false"]').waitFor();
+ assert.deepEqual(await checked(),[]);
+ assert.ok(await el('.preview').isDisabled());assert.deepEqual(errors,[])
 });

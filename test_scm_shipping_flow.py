@@ -18,7 +18,7 @@ class PackingDesk(TestCase):
         c.setUp()
         self.addCleanup(c.doCleanups)
         self.act=c.case.act
-        self.draft=dict(binding=c.pack,ids=['o601'])
+        self.draft=dict(binding=c.pack,ids=self.c.ids)
 
     def progress(self):
         return self.act('progress',binding=self.c.pack)
@@ -34,13 +34,13 @@ class PackingDesk(TestCase):
         self.assertFalse(self.progress()['sent'])
         rows=self.history()
         self.assertEqual(len(rows),5)
-        self.assertTrue(all(r['draft'] and r['resumeIds']==['o601'] for r in rows))
+        self.assertTrue(all(r['draft'] and r['resumeIds']==self.c.ids for r in rows))
         self.assertFalse(any('resumeIds' in r for r in self.act(who=OWNER,customer=USER)['rows']))
         alias=rows[0]['binding']
         self.assertNotEqual(alias,self.c.pack)
         with self.assertRaises(Stop):self.act('progress',binding=alias)
-        with self.assertRaises(Stop):self.act('release',confirm='release',binding=alias,ids=['o601'])
-        slip=self.act('preview',binding=alias,ids=['o601'])
+        with self.assertRaises(Stop):self.act('release',confirm='release',binding=alias,ids=self.c.ids)
+        slip=self.act('preview',binding=alias,ids=self.c.ids)
         self.assertEqual(slip['resumeToken'],alias)
         self.assertEqual(slip['binding'],self.c.pack)
         self.assertEqual(slip['lineOrders'],['#601']+['#501']*4)
@@ -80,7 +80,7 @@ class PackingDesk(TestCase):
         self.assertFalse(self.progress()['sent'])
         rows=self.history()
         self.assertEqual(len(rows),5)
-        self.assertTrue(all(r['booked'] and r['resumeIds']==['o601'] and r['state']!='sent' for r in rows))
+        self.assertTrue(all(r['booked'] and r['resumeIds']==self.c.ids and r['state']!='sent' for r in rows))
         self.assertEqual(self.act('preview',**self.draft)['tracking'],CODE)
         self.assertTrue(self.handoff()['saved'])
         self.assertEqual(self.progress()['sync']['synced'],2)
@@ -95,7 +95,7 @@ class PackingDesk(TestCase):
         self.assertEqual(self.c.posts,[])
 
     def test_prior_client_does_not_opt_in_to_external_writes(self):
-        result=self.c.case.send(self.draft,tracking=CODE)
+        result=self.c.case.send(self.draft,ids=self.c.ids,tracking=CODE)
         self.assertTrue(result['saved'])
         self.assertNotIn('sync',result)
         self.assertEqual(self.c.posts,[])

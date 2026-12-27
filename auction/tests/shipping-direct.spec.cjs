@@ -14,7 +14,7 @@ async function workspace(t,options={}){
   ...(kind==='stack'?{canPack:true,stackId:'h'+id.slice(1)}:{}),lines:[{name:title,quantity:1}]});
  const rows=[row('o201','ship','ready','1 Box DAKA Final Whistle'),row('k203','stack','held','Kevin De Bruyne · Mystic Nights SCM 8.5')];
  if(options.stack)rows.shift();
- const ids=[options.stack?'h203':'o201'],location={street:'30 Đường số 1',ward:'Phường Thử',district:'',province:'Hà Nội'};
+ const ids=options.stack?['h203']:['o201','h203'],location={street:'30 Đường số 1',ward:'Phường Thử',district:'',province:'Hà Nội'};
  const recipient={name:'Người nhận thử',phone:'0900000000',address:'30 Đường số 1, Phường Thử, Hà Nội'};
  const manual=!!options.disabled;
  let state='draft',sync=null,last,bookedCode='';

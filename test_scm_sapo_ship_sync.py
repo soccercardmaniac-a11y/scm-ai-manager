@@ -30,7 +30,8 @@ class Sync(TestCase):
                 l.update(id=int(oid)*10+n,fulfillment_service='manual')
         # Exercise an actual signed preview, with one immediate order and four
         # independent auction Stack lots that share a single receipt.
-        self.pack = self.case.act('preview',ids=['o601'])['binding']
+        self.ids = ['h501','o601']
+        self.pack = self.case.act('preview',ids=self.ids)['binding']
         with self.db.tx() as tx:
             for cmd in sync.SCHEMA.split(';'):
                 if cmd.strip(): tx.do(cmd)
@@ -221,17 +222,17 @@ class Sync(TestCase):
         self.assertCountEqual([oid for oid,_ in self.posts],['501','601'])
 
     def test_external_label_to_sapo_and_scm_handoff_remain_separate(self):
-        data = dict(action='register',confirm='register',binding=self.pack,tracking=CODE,ids=['o601'])
+        data = dict(action='register',confirm='register',binding=self.pack,tracking=CODE,ids=self.ids)
         registered = self.case.act('directSPX',**data)
         self.assertEqual(registered['sync']['synced'],2)
         self.assertEqual(self.case.act('directSPX',**data),registered)
         self.assertEqual(len(self.posts),2)
         self.assertFalse(any(r['state']=='sent' for r in self.case.act()['rows']))
-        pack = self.case.act('preview',ids=['o601'])
+        pack = self.case.act('preview',ids=self.ids)
         self.assertEqual(pack['direct']['sync'],registered['sync'])
         self.assertEqual(pack['direct']['state'],'booked')
         self.assertEqual(pack['tracking'],CODE)
-        self.assertTrue(self.case.send(pack,tracking=CODE)['saved'])
+        self.assertTrue(self.case.send(pack,ids=self.ids,tracking=CODE)['saved'])
         rows = self.case.act()['rows']
         self.assertEqual(len(rows),5)
         self.assertEqual({(r['state'],r['tracking'],r['direct']['sync']['synced']) for r in rows},
@@ -305,7 +306,7 @@ class Sync(TestCase):
         self.assertEqual(self.api.post.call_count,2)
 
     def test_paid_stack_fee_is_excluded_but_every_physical_item_is_synced(self):
-        self.case.act('release',ids=['o601'],confirm='release',binding=self.pack)
+        self.case.act('release',ids=self.ids,confirm='release',binding=self.pack)
         with patch.object(self.api,'post',type(self.api).post.__get__(self.api)):
             shipment=self.f.paid()
         selection=['s'+shipment]

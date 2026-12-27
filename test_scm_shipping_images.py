@@ -77,7 +77,7 @@ class ShippingImages(unittest.TestCase):
         self.assertEqual(get.call_args.args,(feed.ADMIN+'products.json',))
         self.assertFalse(get.call_args.kwargs['follow_redirects'])
         self.assertCountEqual(get.call_args.kwargs['params']['ids'].split(','),['5567','1001','1002'])
-        parcel=self.act('preview',ids=['o601'])
+        parcel=self.act('preview',ids=['o601','h1402','h501'])
         self.assertEqual(parcel['lines'][0]['image'],CDN+'33456.jpg')
         self.assertEqual(parcel['lines'][1]['image'],CDN+'992.jpg')
         self.assertEqual(get.call_count,1)
@@ -87,15 +87,16 @@ class ShippingImages(unittest.TestCase):
         def unavailable(*args,**kwargs):
             raise TimeoutError('private cause')
         get=self.get(unavailable)
-        first=self.act('preview',ids=['o601'])
+        ids=['o601','h501']
+        first=self.act('preview',ids=ids)
         self.assertNotIn('image',first['lines'][0])
         self.assertEqual(get.call_count,1)
         self.now['line_items'][0]['image']=CDN+'cover.png'
-        second=self.act('preview',ids=['o601'])
+        second=self.act('preview',ids=ids)
         self.assertEqual(first['binding'],second['binding'])
         self.assertEqual(second['lines'][0]['image'],CDN+'cover.png')
         self.now['line_items'][0].pop('image')
-        self.assertTrue(self.send(second)['saved'])
+        self.assertTrue(self.send(second,ids)['saved'])
         self.assertEqual(get.call_count,1)
 
     def test_older_stack_requires_correct_order_and_buyer(self):

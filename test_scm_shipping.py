@@ -93,7 +93,8 @@ class Parcels(unittest.TestCase):
         rows=self.act()['rows']
         self.assertEqual({r['customer'] for r in rows},{USER})
         self.assertEqual({r['stackId'] for r in rows if r.get('canPack')},{'h501','h902','h903'})
-        parcel=self.act('preview',ids=['o601'])
+        ids=['o601','h501','h902','h903']
+        parcel=self.act('preview',ids=ids)
         self.assertEqual((parcel['goodsValue'],parcel['shippingPaid'],parcel['cod']),(1060000,20000,0))
         self.assertEqual(parcel['weightGrams'],1025)
         self.assertEqual(parcel['anchorId'],'601')
@@ -103,20 +104,20 @@ class Parcels(unittest.TestCase):
         self.assertEqual(parcel['extraCount'],6)
         self.assertEqual(len(parcel['lines']),7)
         def exchange(action,**params):
-            return self.redeem(self.spx(parcel,action,**params)['ticket'],action)
+            return self.redeem(self.spx(parcel,action,ids=ids,**params)['ticket'],action)
         quote=exchange('quote')
         self.assertEqual((quote['order'],quote['grams'],quote['goods']),('601',1150,1060000))
         self.assertNotIn('0905111345',str(quote))
         book=exchange('book',quoteId=quote['quoteId'],total=15000)
         self.assertTrue(self.redeem(book['arm'],'arm')['armed'])
-        self.assertTrue(self.act('preview',ids=['o601'])['spxPending'])
+        self.assertTrue(self.act('preview',ids=ids)['spxPending'])
         self.assertEqual(self.f.api.orders,before)
         # Only Sapo fulfills the anchor. Simulate that response without a carrier call.
         self.now.update(fulfillment_status='fulfilled',
                         fulfillments=[dict(status='success',tracking_number='SPX010001',tracking_company='SPX')])
         before=deepcopy(self.f.api.orders)
         self.assertEqual(exchange('print')['tracking'],'SPX010001')
-        self.assertTrue(self.send(parcel)['saved'])
+        self.assertTrue(self.send(parcel,ids)['saved'])
         rows=self.act()['rows']
         self.assertEqual({(r['state'],r['tracking'],r['trackingUrl']) for r in rows},
                          {('sent','SPX010001','https://spx.vn/track?SPX010001')})
@@ -150,9 +151,10 @@ class Parcels(unittest.TestCase):
         with self.assertRaisesRegex(Stop,'expired'):self.redeem(ticket)
 
     def test_spx_arm_rechecks_address_and_payment_then_prevents_double_booking(self):
-        parcel=self.act('preview',ids=['o601'])
-        quote=self.redeem(self.spx(parcel)['ticket'])
-        booking=self.spx(parcel,'book',quoteId=quote['quoteId'],total=12000)['ticket']
+        ids=['o601','h501']
+        parcel=self.act('preview',ids=ids)
+        quote=self.redeem(self.spx(parcel,ids=ids)['ticket'])
+        booking=self.spx(parcel,'book',ids=ids,quoteId=quote['quoteId'],total=12000)['ticket']
         token=self.redeem(booking,'book')['arm']
         with self.assertRaisesRegex(Stop,'expired'):self.redeem(booking,'book')
         with patch.dict(self.now['shipping_address'],name='Người khác'):
@@ -162,9 +164,9 @@ class Parcels(unittest.TestCase):
         with self.db.tx() as tx:self.assertFalse(tx.rows('SELECT * FROM scma_spx_lock'))
         self.assertTrue(self.redeem(token,'arm')['armed'])
         with self.assertRaisesRegex(Stop,'expired'):self.redeem(token,'arm')
-        with self.assertRaisesRegex(Stop,'spx_pending'):self.spx(parcel)
+        with self.assertRaisesRegex(Stop,'spx_pending'):self.spx(parcel,ids=ids)
         with self.assertRaisesRegex(Stop,'spx_pending'):
-            self.spx(parcel,'book',quoteId=quote['quoteId'],total=12000)
+            self.spx(parcel,'book',ids=ids,quoteId=quote['quoteId'],total=12000)
 
     def test_spx_reset_requires_owner_wait_current_customer_and_no_fulfillment(self):
         parcel=self.act('preview',ids=['o601'])
@@ -190,9 +192,10 @@ class Parcels(unittest.TestCase):
         with self.assertRaisesRegex(Stop,'ship_address'):self.spx(parcel,ids=['h501'])
         self.act('release',ids=['h501'],binding=parcel['binding'],confirm='release')
         self.f.action(USER,'requestPickup',id=self.f.kept[0])
-        partial=self.act('preview',ids=['o601'])
+        ids=['o601','h501']
+        partial=self.act('preview',ids=ids)
         self.assertIsNone(partial['goodsValue'])
-        with self.assertRaisesRegex(Stop,'review'):self.spx(partial)
+        with self.assertRaisesRegex(Stop,'review'):self.spx(partial,ids=ids)
 
     def test_stack_only_preparation_missing_address_no_dispatch(self):
         ids=['h501']
@@ -211,12 +214,21 @@ class Parcels(unittest.TestCase):
         self.act('release',ids=ids,confirm='release',binding=parcel['binding'])
         self.assertTrue(all(r['state']=='kept' and not r.get('ship') for r in self.f.mine()))
 
-    def test_stack_only_single_trigger_discovers_and_reopens_then_send(self):
+    def test_stack_only_selects_one_whole_receipt_not_every_held_receipt(self):
+        self.f.source['shipping_address']=deepcopy(self.now['shipping_address'])
+        other=self.f.add_retail()
+        parcel=self.act('preview',ids=['h501'])
+        self.assertEqual((parcel['orders'],parcel['extraCount'],parcel['goodsValue']),(['#501'],4,700000))
+        row=next(r for r in self.act(who=OWNER)['rows'] if r['id']=='k'+other)
+        self.assertEqual((row['state'],row['canPack'],row['stackId']),('held',True,'h1402'))
+        self.assertNotIn('binding',row)
+
+    def test_stack_only_explicit_selection_discovers_and_reopens_then_send(self):
         self.f.source['shipping_address']=deepcopy(self.now['shipping_address'])
         remote=self.add('917')
         remote.update(shipping_lines=[dict(title='Keep Stack',price=0)],total_price=120000)
         remote['shipping_address']['phone']='+84905111345'
-        ids=['h917']
+        ids=['h501','h917']
         parcel=self.act('preview',ids=ids)
         self.assertEqual({r['stackId'] for r in self.act()['rows'] if r.get('canPack')},set(ids))
         self.assertTrue(parcel['stackOnly'])
@@ -226,7 +238,9 @@ class Parcels(unittest.TestCase):
         self.assertEqual(self.act('preview',ids=ids)['binding'],parcel['binding'])
         self.assertEqual(self.f.api.calls,4)
         newer=self.f.add_retail()
-        self.assertFalse(next(r for r in self.act()['rows'] if r['id']=='k'+newer).get('canPack'))
+        extra=next(r for r in self.act()['rows'] if r['id']=='k'+newer)
+        self.assertTrue(extra['canPack'])
+        self.assertNotIn('resumeIds',extra)
         with self.assertRaisesRegex(Stop,'ship_busy'):self.act('preview',OWNER,ids=['h501'])
         with self.assertRaisesRegex(Stop,'confirm_stack'):self.send(parcel,ids)
         def send():
@@ -247,6 +261,17 @@ class Parcels(unittest.TestCase):
             self.assertEqual(tx.rows('SELECT * FROM scma_shipment'),[])
             self.assertEqual(tx.rows('SELECT * FROM scma_outbound'),[])
             self.assertNotIn('0905111345',str(tx.rows('SELECT * FROM scma_pack')))
+
+    def test_old_quick_button_cannot_automatically_add_a_paid_stack_request(self):
+        f = self.f
+        self.now['shipping_address'] = dict(name=sample.RECIPIENT['name'],
+            phone=sample.RECIPIENT['phone'], address1=sample.RECIPIENT['address'])
+        ticket = f.paid(f.kept)
+        mixed = ['o601','s'+ticket]
+        with self.assertRaisesRegex(Stop, 'manual_stack_required'):
+            self.act('preview', ids=mixed)
+        preview = self.act('preview', ids=mixed, manualStack=True)
+        self.assertEqual(preview['orders'], ['#601','#501'])
 
     def test_stack_ticket_and_unreserved_stack_exclude_pickup(self):
         ticket=self.f.paid(self.f.kept[:1])
@@ -273,9 +298,10 @@ class Parcels(unittest.TestCase):
         self.f.add_retail()
         self.f.source['shipping_address']=deepcopy(self.now['shipping_address'])
         self.f.retail['shipping_address']=dict(self.now['shipping_address'],address1='Khác rồi')
-        parcel=self.act('preview',ids=['h501'])
+        ids=['h501','h1402']
+        parcel=self.act('preview',ids=ids)
         self.assertEqual((parcel['recipient'],parcel['addressIssue'],parcel['sapoUrl']),(None,'different_address',''))
-        self.act('release',ids=['h501'],confirm='release',binding=parcel['binding'])
+        self.act('release',ids=ids,confirm='release',binding=parcel['binding'])
         for field,value in [('financial_status','pending'),('refunds',[{}]),('fulfillment_status','partial')]:
             with patch.dict(self.f.source,{field:value}):
                 self.assertFalse(any(r.get('canPack') for r in self.act()['rows'] if r['number']=='#501'))
@@ -317,12 +343,12 @@ class Parcels(unittest.TestCase):
 
     def test_partner_waits_for_verified_intake_and_paid_status(self):
         self.f.add_partner()
-        with self.assertRaises(Stop):self.act('preview',ids=['h1401'])
+        with self.assertRaises(Stop):self.act('preview',ids=['h1401','h501'])
         self.f.receive()
-        parcel=self.act('preview',ids=['h1401'])
+        parcel=self.act('preview',ids=['h1401','h501'])
         self.assertEqual(parcel['extraCount'],6)
         with self.db.tx() as tx:tx.do("UPDATE scma_revenue SET payment='review' WHERE oid='1401'")
-        with self.assertRaises(Stop):self.act('preview',ids=['h1401'])
+        with self.assertRaises(Stop):self.act('preview',ids=['h1401','h501'])
         self.assertFalse(any(r.get('canPack') for r in self.act()['rows'] if r['number']=='#1401'))
 
     def test_locked_attempt_preserves_parcel_until_confirmed_code(self):
@@ -364,39 +390,41 @@ class Parcels(unittest.TestCase):
         self.now.update(fulfillment_status='fulfilled',fulfillments=[dict(status='success',tracking_number='SPX010001')])
         self.assertFalse(any(r.get('spxRecovery') for r in self.act(who=OWNER)['rows']))
 
-    def test_auto_bundle_pickup_other_buyer_and_partner_in_transit(self):
+    def test_explicit_bundle_excludes_pickup_other_buyer_and_partner_in_transit(self):
         f=self.f
         f.add_partner()
         f.add_retail('333')
         f.action(USER,'requestPickup',id=f.kept[1])
         prior=f.api.calls
-        parcel=self.act('preview',ids=['o601'])
+        ids=['o601','h501']
+        parcel=self.act('preview',ids=ids)
         self.assertEqual(parcel['orders'],['#601','#501'])
         self.assertEqual(parcel['extraCount'],3)
         self.assertEqual(len(parcel['lines']),4)
         self.assertEqual(parcel['recipient']['phone'],'0905111345')
         self.assertIn('/admin/orders/601#scm-ship-spx',parcel['sapoUrl'])
-        self.assertEqual(self.act('preview',ids=['o601'])['binding'],parcel['binding'])
+        self.assertEqual(self.act('preview',ids=ids)['binding'],parcel['binding'])
         with self.assertRaisesRegex(Stop,'ship_busy'):self.act('preview',OWNER,ids=['o601'])
         with self.assertRaisesRegex(Stop,'ship_busy'):f.start([f.kept[0]])
         with self.assertRaisesRegex(Stop,'ship_busy'):f.action(USER,'requestPickup',id=f.kept[0])
-        saved=self.send(parcel)
-        self.assertEqual(saved,self.send(parcel))
+        saved=self.send(parcel,ids)
+        self.assertEqual(saved,self.send(parcel,ids))
         self.assertEqual(f.api.calls,prior)
         self.assertEqual(sum(bool((r.get('ship') or {}).get('bundled')) for r in f.mine()),3)
         self.assertEqual(len([r for r in self.act()['rows'] if r['state']=='sent']),4)
         self.assertEqual([r['state'] for r in f.mine('333')],['kept'])
         self.assertEqual([r['state'] for r in f.mine() if r['number']=='#1401'],['kept'])
-        with self.assertRaises(Stop):self.act('preview',ids=['o601'])
-        with self.assertRaises(Stop):self.send(parcel,tracking='SPX010002')
+        with self.assertRaises(Stop):self.act('preview',ids=ids)
+        with self.assertRaises(Stop):self.send(parcel,ids,tracking='SPX010002')
 
     def test_discover_unmirrored_retail(self):
         o=self.add('905')
         o.update(shipping_lines=[dict(title='Keep Stack',price=0)],total_price=120000)
-        parcel=self.act('preview',ids=['o601'])
+        ids=['o601','h501','h905']
+        parcel=self.act('preview',ids=ids)
         self.assertEqual(parcel['extraCount'],5)
         self.assertIn('#905',parcel['includedStack'])
-        self.send(parcel)
+        self.send(parcel,ids)
         self.assertEqual(len([r for r in self.f.mine() if (r.get('ship') or {}).get('bundled')]),5)
 
     def test_cancel_and_timeout(self):
@@ -410,20 +438,21 @@ class Parcels(unittest.TestCase):
         self.assertTrue(self.act('preview',OWNER,ids=['o601'])['binding'])
 
     def test_delayed_booking_holds_original_stack(self):
-        parcel=self.act('preview',ids=['o601'])
+        ids=['o601','h501']
+        parcel=self.act('preview',ids=ids)
         self.now.update(fulfillment_status='fulfilled',fulfillments=[dict(status='success',tracking_number='SPX010001')])
         self.f.t+=901
         self.add('602')
         with patch.object(pack,'_read',side_effect=Stop('offline')):
             pack.reconcile(self.f.engine)
             with self.assertRaisesRegex(Stop,'ship_busy'):self.f.start([self.f.kept[0]])
-        with self.assertRaisesRegex(Stop,'ship_busy'):self.act('preview',OWNER,ids=['o602'])
+        with self.assertRaisesRegex(Stop,'ship_busy'):self.act('preview',OWNER,ids=['o602','h501'])
         self.f.add_retail()
-        again=self.act('preview',ids=['o601'])
+        again=self.act('preview',ids=ids)
         self.assertEqual(again['binding'],parcel['binding'])
         self.assertEqual(again['tracking'],'SPX010001')
         self.assertEqual(again['orders'],parcel['orders'])
-        self.assertTrue(self.send(again)['saved'])
+        self.assertTrue(self.send(again,ids)['saved'])
         self.assertEqual([r['state'] for r in self.f.mine() if r['number']=='#1402'],['kept'])
 
     def test_paid_stack_combined_and_fee_checked(self):
@@ -447,7 +476,7 @@ class Parcels(unittest.TestCase):
     def test_group_by_identity_recheck_and_atomicity(self):
         self.add('603','333')
         second=self.add('602')
-        ids=['o601','o602']
+        ids=['o601','o602','h501']
         with self.assertRaisesRegex(Stop,'different_customer'):self.act('preview',ids=['o601','o603'])
         second['shipping_address']['phone']='0905111222'
         with self.assertRaisesRegex(Stop,'different_address'):self.act('preview',ids=ids)

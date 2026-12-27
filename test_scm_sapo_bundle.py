@@ -25,7 +25,7 @@ class Integrated(TestCase):
         self.case=self.c.case
         self.f=self.case.f
         self.db=self.f.db
-        self.ids=['o601']
+        self.ids=self.c.ids.copy()
 
     def plan(self):
         return self.case.act('preview',ids=self.ids)
@@ -43,6 +43,67 @@ class Integrated(TestCase):
         data.update(changes)
         return self.case.act('syncSapo',**data)
 
+    def test_immediate_order_alone_never_scans_or_ships_the_buyers_stack(self):
+        self.case.act('release',ids=self.ids,binding=self.c.pack,confirm='release')
+        self.ids=['o601']
+        read=self.c.api.read
+        def only_selected(client,path,**params):
+            if path.startswith('orders'):
+                self.assertEqual(path,'orders/601.json')
+            return read(client,path,**params)
+        with patch.object(self.c.api,'read',side_effect=only_selected):
+            p=self.plan()
+            self.assertEqual((p['orders'],p['includedStack'],p['extraCount']),(['#601'],[],0))
+            self.assertEqual((p['goodsValue'],p['shippingPaid']),(120000,20000))
+            sent=self.case.act('send',ids=self.ids,binding=p['binding'],tracking=CODE,
+                               carrier='SPX Express',syncSapo=True,confirm='send')
+        self.assertEqual(sent['sync']['synced'],1)
+        self.assertEqual([oid for oid,_ in self.c.posts],['601'])
+        self.assertEqual(self.f.source['fulfillments'],[])
+        self.assertTrue(all(r['state']=='kept' and not r.get('ship') for r in self.f.mine()))
+
+    def test_only_checked_stack_is_reserved_booked_and_synced_with_immediate(self):
+        self.case.act('release',ids=self.ids,binding=self.c.pack,confirm='release')
+        def add_stack(oid):
+            order=self.c.orders[oid]=self.case.add(oid)
+            order.update(shipping_lines=[dict(title='Keep Stack',price=0)],total_price=120000)
+            order['line_items'][0].update(id=int(oid)*10,grams=50)
+        self.case.now['line_items'][0]['grams']=125
+        add_stack('902')
+        add_stack('903')
+        # Select one retail receipt. Leave the four auction lots on #501 and
+        # retail receipt #903 untouched, even when #904 arrives during packing.
+        self.ids=['o601','h902']
+        with patch.object(self.c.api,'read',wraps=self.c.api.read) as reads:
+            p=self.plan()
+        self.assertEqual({call.args[1] for call in reads.call_args_list if call.args[1].startswith('orders')},
+                         {'orders/601.json','orders/902.json'})
+        self.c.pack=p['binding']
+        self.assertEqual((p['orders'],p['includedStack'],p['extraCount']),(['#601','#902'],['#902'],1))
+        self.assertEqual((p['goodsValue'],p['shippingPaid'],p['weightGrams']),(240000,20000,175))
+        add_stack('904')
+        untouched={'#501','#903','#904'}
+        rows=self.case.act()['rows']
+        self.assertEqual({r['number'] for r in rows if r.get('draft')},{'#601','#902'})
+        self.assertEqual({r['number'] for r in rows if r.get('canPack') and not r.get('binding')},untouched)
+        other=self.case.act('preview',OWNER,ids=['h501'])
+        self.assertEqual(other['orders'],['#501'])
+        self.case.act('release',OWNER,ids=['h501'],binding=other['binding'],confirm='release')
+        for changed in [['o601'],self.ids+['h501']]:
+            with self.assertRaises(Stop):self.case.send(p,ids=changed,tracking=CODE)
+        self.arm()
+        self.c.record('601',service='spx_express')
+        booked=self.plan()
+        self.assertEqual(booked['orders'],p['orders'])
+        self.assertEqual(booked['sync']['synced'],2)
+        self.assertTrue(self.case.send(booked,ids=self.ids,tracking=CODE)['saved'])
+        self.assertEqual([oid for oid,_ in self.c.posts],['902'])
+        rows=self.case.act()['rows']
+        self.assertEqual({r['number'] for r in rows if r['state']=='sent'},{'#601','#902'})
+        self.assertEqual({r['number'] for r in rows if r.get('canPack') and not r.get('tracking')},untouched)
+        self.assertEqual(self.f.signed(USER,'myStack')['parcels'],[
+            dict(orders=['#601','#902'],sent=True,tracking=CODE)])
+
     def test_approved_one_integrated_label_shared_across_four_sapo_receipts(self):
         self.case.act('release',ids=self.ids,binding=self.c.pack,confirm='release')
         for oid in ('902','903'):
@@ -50,6 +111,7 @@ class Integrated(TestCase):
             order.update(shipping_lines=[dict(title='Keep Stack',price=0)],total_price=120000)
             order['line_items'][0]['id']=int(oid)*10
             order['shipping_address']['address1']='Địa chỉ cũ'
+            self.ids.append('h'+oid)
         p=self.plan()
         self.c.pack=p['binding']
         self.assertTrue(p['sapoEligible'])
@@ -71,13 +133,13 @@ class Integrated(TestCase):
         self.assertEqual(self.retry()['sync'],result['sync'])
         self.assertEqual(self.plan()['sync'],result['sync'])
         self.assertFalse(any(r['state']=='sent' for r in self.case.act()['rows']))
-        self.assertEqual(self.case.redeem(self.case.spx(result,'print')['ticket'],'print')['tracking'],CODE)
-        with self.assertRaises(Stop):self.case.spx(result)
+        self.assertEqual(self.case.redeem(self.case.spx(result,'print',ids=self.ids)['ticket'],'print')['tracking'],CODE)
+        with self.assertRaises(Stop):self.case.spx(result,ids=self.ids)
         with self.assertRaises(Stop):self.case.act('release',confirm='release',ids=self.ids,binding=self.c.pack)
         self.assertTrue(all(r['state']=='kept' for r in self.f.mine()))
-        sent=self.case.send(result,tracking=CODE)
+        sent=self.case.send(result,ids=self.ids,tracking=CODE)
         self.assertEqual(sent['sync']['synced'],4)
-        self.assertEqual(self.case.send(result,tracking=CODE),sent)
+        self.assertEqual(self.case.send(result,ids=self.ids,tracking=CODE),sent)
         self.assertEqual(self.retry(),sent)
         rows=self.case.act()['rows']
         self.assertEqual(len(rows),7)
@@ -98,27 +160,27 @@ class Integrated(TestCase):
         self.assertFalse(self.f.signed('223','myStack').get('parcels'))
         with self.db.tx() as tx,self.assertRaisesRegex(Stop,'duplicate'):
             shipping.direct_spx._unique(tx,CODE)
-        self.case.send(p,tracking=CODE)
+        self.case.send(p,ids=self.ids,tracking=CODE)
         self.assertEqual(self.f.signed(USER,'myStack')['parcels'],[dict(expected,sent=True)])
 
     def test_require_fresh_quote_for_the_same_physical_parcel(self):
         p=self.plan()
         for dims in ([1,2],[-1,2,3],[10,15,61],[10,True,10],[2,3,4,5],None):
             with self.assertRaisesRegex(Stop,'invalid'):
-                self.case.spx(p,dimensions=dims)
+                self.case.spx(p,ids=self.ids,dimensions=dims)
         dims=[25,20,10]
-        t=self.case.spx(p,dimensions=dims)
+        t=self.case.spx(p,ids=self.ids,dimensions=dims)
         q=self.case.redeem(t['ticket'])
         self.assertEqual(q['dimensions'],dims)
         book=dict(quoteId=q['quoteId'],total=16000,dimensions=dims,syncSapo=True)
         with self.assertRaisesRegex(Stop,'invalid'):
-            self.case.spx(p,'book',**dict(book,syncSapo=1))
+            self.case.spx(p,'book',ids=self.ids,**dict(book,syncSapo=1))
         for change in [dict(grams=1151),dict(dimensions=[25,20,11]),dict(quoteId='0'*32)]:
             with self.assertRaisesRegex(Stop,'spx_quote_expired'):
-                self.case.spx(p,'book',**dict(book,**change))
+                self.case.spx(p,'book',ids=self.ids,**dict(book,**change))
         self.f.t+=241
         with self.assertRaisesRegex(Stop,'spx_quote_expired'):
-            self.case.spx(p,'book',**book)
+            self.case.spx(p,'book',ids=self.ids,**book)
         self.assertFalse(self.c.posts)
 
     def test_preexisting_or_old_client_booking_needs_consent_and_exact_label(self):
@@ -139,7 +201,7 @@ class Integrated(TestCase):
         self.c.record('601')
         p=self.plan()
         self.assertTrue(p['canSyncSapo'])
-        self.assertTrue(self.case.send(p,tracking=CODE)['saved'])
+        self.assertTrue(self.case.send(p,ids=self.ids,tracking=CODE)['saved'])
         with self.assertRaises(Stop):self.retry()
         self.assertFalse(self.c.posts)
 
@@ -194,7 +256,7 @@ class Integrated(TestCase):
             sync.reconcile(self.f.engine)
         self.assertEqual([x[0] for x in self.c.posts],['501'])
         self.assertEqual(self.plan()['sync']['synced'],2)
-        self.assertTrue(self.case.send(self.plan(),tracking=CODE)['saved'])
+        self.assertTrue(self.case.send(self.plan(),ids=self.ids,tracking=CODE)['saved'])
 
     def test_post_timeout_on_stack_checks_again_without_rebooking(self):
         self.arm()
@@ -207,7 +269,7 @@ class Integrated(TestCase):
         self.assertEqual((state['synced'],state['pending']),(1,1))
         self.f.t+=20
         self.assertEqual(self.retry()['sync']['synced'],2)
-        self.assertEqual(self.case.send(self.plan(),tracking=CODE)['sync']['synced'],2)
+        self.assertEqual(self.case.send(self.plan(),ids=self.ids,tracking=CODE)['sync']['synced'],2)
         self.assertEqual(len(self.c.posts),1)
 
     def test_stack_only_matching_anchor_can_use_helper_without_receipt_fee(self):
