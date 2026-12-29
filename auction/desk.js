@@ -125,6 +125,7 @@ export async function mount(host,ticket){
   photo_format:'Định dạng ảnh chưa được hỗ trợ. Hãy chọn JPG, PNG hoặc WebP.',
   photo_read:'Không đọc được dữ liệu ảnh. Hãy tải ảnh gốc về thiết bị rồi chọn lại.',
   sheet_box:'Danh sách box gần nhất đã thay đổi. Chưa đăng phiên.',
+  time_conflict:'Đã có phiên khác chốt vào giờ này. Chưa đăng phiên mới.',
   sheet_slab:'Danh sách slab quá hạn đã thay đổi. Hãy xem lại danh sách.',
   photo_size:'Ảnh vượt quá 20 MB. Hãy chọn bản nhỏ hơn.',
   photo_heic:'Trình duyệt chưa đọc được ảnh HEIC này. Hãy xuất ảnh sang JPEG rồi chọn lại.',
@@ -221,7 +222,8 @@ export async function mount(host,ticket){
   current=null;photos=[];dirty=false;
   if(tab==='phones'&&data.phoneMode==='contact')tab='lots';
   const notice=data.live&&data.saleMode?'':`<div class="info">${icon('lock')}<div><b>Tạm ngừng mở phiên mới.</b> Bạn vẫn có thể lưu nháp và đăng giới thiệu.</div></div>`;
-  const partners=data.saleMode?btn('assignPartner','Gán đối tác')+btn('slabs','Chuyển slab sang Mua ngay'):'';
+  const boxes=data.live&&data.repeatBoxes?btn('boxSet','Xem lịch 6 box ngày 30/12'):'';
+  const partners=data.saleMode?btn('assignPartner','Gán đối tác')+btn('slabs','Chuyển slab sang Mua ngay')+boxes:'';
   page(head('Quản lý đấu giá','<a class="button" href="/dau-gia?quan-tri=1&muc=mcp">Trợ lý SCM</a><a class="button" href="/dau-gia?doi-tac=1">Quản lý đối tác</a>'+partners+btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+(data.live&&data.dec25?'<div class="bar">'+btn('dec25','Xem lịch 34 phiên ngày 25/12')+'</div>':'')+storageInfo()+'<div id="pane"></div>');
   if(tab==='phones'&&data.phones)return phoneList();
   if(tab==='older')return previousPayments();
@@ -924,6 +926,19 @@ export async function mount(host,ticket){
    })
   }
  }
+ async function boxSet(){
+  const sheet=await api('previewBoxSet',{},true);
+  if(!sheet.token||sheet.rows?.length!==6||!sheet.rows.every((r,n)=>r.opening===0&&r.stop===1798606800+n*60&&r.photos>0))throw Error('changed');
+  const lines='<ol class="decision-lines">'+sheet.rows.map(r=>{
+   const s=r.specs;
+   const details=[r.photos+' ảnh',s?.packs&&s.packs+' pack/box',s?.cards&&s.cards+' thẻ/pack'].filter(Boolean);
+   return '<li><b>'+vn(r.stop).slice(-5)+'</b> · '+esc(r.title)+'<small>'+esc(details.join(' · '))+'</small></li>'
+  }).join('')+'</ol>';
+  if(!await ask('Mở 6 phiên box mới?', 'Mỗi phiên 1 box, khởi điểm 0₫. Chốt ngày 30/12/2026 theo giờ Việt Nam. SCM giữ nguyên đơn cũ và không tự trừ tồn kho Mua ngay.', 'Mở 6 phiên','primary',lines))return;
+  const result=await change('publishBoxSet',{token:sheet.token});
+  if(!result.saved)throw Error('service');
+  tab='lots';filter='open';search='';await refresh();tell('Đã mở 6 phiên box chốt trưa 30/12.')
+ }
  async function dec25(){
   const sheet=await api('previewDec25',{},true);
   if(!sheet.token||sheet.rows?.length!==34||!sheet.rows.every((r,n)=>r.stop===1798214400+n*60&&r.kind===(n<9?'box':'single')))throw Error('changed');
@@ -936,6 +951,7 @@ export async function mount(host,ticket){
   if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;
   switch(action){
    case 'slabs':return convertSlabs();
+   case 'boxSet':return boxSet();
    case 'dec25':return dec25();
    case 'approveWinner':case 'cancelWinner':case 'banWinner':case 'relist':return paymentDecision(action,id);
    case 'phoneIssue':return issuePhone(id);

@@ -524,7 +524,9 @@ def overview(engine):
             review=tx.rows("SELECT lot,cid,oid,amount,code,kind,created FROM scma_intent WHERE status='review' ORDER BY created DESC"))
         if sale_mode:
             import scm_dec25
+            import scm_box_repeat
             if scm_dec25.available(tx,t):out['dec25']=True
+            if scm_box_repeat.available(tx,t):out['repeatBoxes']=True
             out.update(assignablePartners=_assignable(tx),housekeeping=engine.info.get('housekeeping'),maximum=scm_auctions.LIMIT,paymentHours=scm_auctions.PAYMENT_HOURS,phoneMode=scm_phone.mode(),
                        phones=[] if scm_phone.mode()=='contact' else scm_phone.queue(tx,t),
                        smsActive=scm_sms.ready(),smsLimit=scm_sms.daily_limit(),signupState=engine.info.get("store_signup"),
@@ -760,6 +762,9 @@ def mutate(engine,cid,data):
     if op=='publishDec25':
         import scm_dec25
         return scm_dec25.publish(engine,cid,data,previous,digest)
+    if op=='publishBoxSet':
+        import scm_box_repeat
+        return scm_box_repeat.publish(engine,cid,data,previous,digest)
     if op=='publishSlabs':
         import scm_slab_relist
         return scm_slab_relist.publish(engine,cid,data,previous,digest)
@@ -814,6 +819,9 @@ def handle(secret,engine,info,data):
     if op=='previewDec25':
         import scm_dec25
         return scm_dec25.preview(engine,cid)
+    if op=='previewBoxSet':
+        import scm_box_repeat
+        return scm_box_repeat.preview(engine,cid)
     if op=='previewSlabs':
         import scm_slab_relist
         return scm_slab_relist.preview(engine,cid,data)
