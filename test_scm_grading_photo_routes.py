@@ -63,6 +63,44 @@ class PhotoRoutes(TestCase):
         self.manage('photo_approve',code=CODE,revision=review['revision'])
         return self.lookup()['photos']
 
+    def test_recent_route_limited_and_photos_follow_owner_approval(self):
+        path=BASE+'recent'
+        self.assertEqual(self.client.get(path,headers={'origin':'https://other.example'}).status_code,403)
+        self.assertEqual(self.client.options(path).status_code,204)
+        self.assertEqual(self.client.get(path+'?page=2').status_code,400)
+        self.assertEqual(self.client.post(path,json={}).status_code,405)
+        res=self.client.get(path)
+        self.assertEqual(res.status_code,200)
+        self.assertEqual(res.headers['access-control-allow-origin'],auth.HOST)
+        self.assertIn('no-store',res.headers['cache-control'])
+        card=self.lookup()['card']
+        self.assertEqual(set(card),set(grading.KEYS))
+        before={'items':[{'card':card}]}
+        self.assertEqual(res.json(),before)
+        review=self.upload()
+        self.assertEqual(self.client.get(path).json(),before)
+        self.manage('photo_approve',code=CODE,revision=review['revision'])
+        version=self.lookup()['photos']
+        with patch.object(self.reg.photos,'_read_one',side_effect=AssertionError('N+1')):
+            self.assertEqual(self.client.get(path).json(),dict(items=[dict(card=card,photos=version)]))
+        self.manage('photo_remove',code=CODE,revision=self.manage('photo_card',code=CODE)['revision'])
+        self.assertEqual(self.client.get(path).json(),before)
+        self.assertEqual(self.client.get(url(version)).status_code,404)
+
+    def test_gallery_suppresses_incomplete_or_stale_images(self):
+        version=self.publish()
+        path=next(self.reg.photos.root.glob(version+'-back.jpg'))
+        back=path.read_bytes()
+        path.unlink()
+        self.assertNotIn('photos',self.reg.recent()['items'][0])
+        path.write_bytes(back)
+        self.assertIn('photos',self.reg.recent()['items'][0])
+        row=sample()
+        row[3]='10'
+        params=dict(rows=[row],version=self.manage('status')['version'])
+        self.manage('publish',**params,digest=self.manage('preview',**params)['digest'],confirm='publish')
+        self.assertEqual(self.reg.recent()['items'],[dict(card=self.lookup()['card'])])
+
     def test_access_requires_store_origin_and_signed_account(self):
         self.assertEqual(self.client.options(MANAGE).status_code,204)
         self.assertEqual(self.client.post(MANAGE,headers={'origin':'https://bad.example'},

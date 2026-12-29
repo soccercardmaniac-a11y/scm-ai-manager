@@ -51,6 +51,29 @@ class SheetSync(unittest.TestCase):
         digest=self.owner('preview',**payload)['digest']
         self.owner('publish',confirm='publish',digest=digest,**payload)
 
+    def test_recent_is_numeric_bounded_and_refreshes_after_sync_and_reload(self):
+        def codes():
+            return [row['card']['code'] for row in self.gr.recent()['items']]
+        rows=[sample(i,'SCGR'+str(i)) for i in range(975,1021)]
+        rows.extend([sample(1021,'SGCR1021'),sample(1022,'SCGR1022'),sample(1023,'SCGR1022')])
+        rows[0][7]='private'
+        rows[45][7]='private'
+        rows[44][3]='0'
+        self.post(list(reversed(rows)))
+        self.assertEqual(codes(),['SGCR1021','SCGR1020']+['SCGR'+str(i) for i in range(1018,980,-1)])
+        self.assertNotIn('private',str(self.gr.recent()))
+        self.post([sample(1025,'SCGR1025'),changed('SCGR1020',1020)],self.ts+1)
+        self.assertNotIn('SCGR1020',codes())
+        self.assertEqual(codes()[0],'SCGR1025')
+        self.assertEqual(len(codes()),40)
+        self.restart()
+        self.assertNotIn('SCGR1020',codes())
+        self.owner('sync_approve',revision=self.gr.revision,code='SCGR1020')
+        self.assertEqual(self.gr.recent()['items'][2]['card']['grade'],'9')
+        self.replace([sample()])
+        self.post([sample(),sample(1025,'SCGR1025')],self.ts+2)
+        self.assertEqual(codes(),['SCGR17'])
+
     def test_route_exact_bytes_auth_and_public_boundaries(self):
         server=FastMCP('test',host='0.0.0.0',stateless_http=True,json_response=True)
         info={}

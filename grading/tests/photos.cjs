@@ -35,6 +35,7 @@ async function setup(t,who='owner',width=360){
    if(pages.includes(n))return r.fulfill({contentType:'text/html',body:who==='guest'?'':'<template id="sl-proof">77.'+n+'.'+'a'.repeat(64)+'</template>'})
   }
   if(url.pathname==='/scm/auction/v1'&&q.postDataJSON().op==='challenge')return json({pages,challenge});
+  if(who==='public'&&q.url()===source+'recent'&&q.method()==='GET')return json({items:[]});
   if(q.url()===source+'lookup')return json({status:'found',card,photos:token});
   if(q.url().startsWith(source+'images/'+card.code+'/'+token+'/')){
    gallery.push(url.pathname.split('/').pop());

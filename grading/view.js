@@ -1,6 +1,8 @@
-// The public page renders a single cert. Never interpolate lookup fields into HTML.
+// Public results and certificate lookup. Never interpolate record fields into HTML.
 const css=__GRADING_CSS__;
-const api='https://scm-ai-manager.onrender.com/scm/grading/lookup';
+const base='https://scm-ai-manager.onrender.com/scm/grading/';
+const api=base+'lookup';
+const photoVersion=value=>typeof value==='string'&&/^[a-f0-9]{32}$/.test(value);
 const contact='https://m.me/scmhobbystore';
 const glyph={
  search:'M19 10.5a8.5 8.5 0 1 1-17 0 8.5 8.5 0 0 1 17 0ZM17 17l5 5',
@@ -108,7 +110,7 @@ export function mount(host){
  </section>
  <div class="wrap body">
   <div id="live" role="status" aria-atomic="true"></div>
-  <section id="result" hidden aria-labelledby="record">
+  <section id="result" hidden tabindex="-1" aria-labelledby="record">
    <header><div class="status">${icon('done',16)}<span id="record">${tr('Kết quả chấm thẻ','Grading record')}</span><b id="id"></b></div><button id="share">${icon('copy',16)}${tr('Sao chép liên kết','Copy link')}</button></header>
    <div id="manual" hidden><label for="permalink">${tr('Chọn và sao chép liên kết này','Select and copy this link')}</label><input id="permalink" readonly></div>
    <div class="summary">
@@ -122,6 +124,16 @@ export function mount(host){
     <img alt=""><button id="turn-photo" type="button"></button>
    </dialog>
    <footer><span>${tr('Hãy đối chiếu kết quả với tem trên thẻ.','Compare these details with the slab label.')}</span>${link(tr('Cần kiểm tra lại','Ask for a review'))}</footer>
+  </section>
+  <section id="recent" aria-labelledby="recent-title">
+   <header>
+    <h2 id="recent-title">${tr('Kết quả grading mới nhất','Latest grading results')}</h2>
+    <span id="recent-count" hidden></span>
+   </header>
+   <p id="recent-note" role="status"></p>
+   <button id="recent-retry" type="button" hidden>${tr('Thử lại','Try again')}</button>
+   <div id="recent-grid"></div>
+   <button id="recent-more" type="button" aria-expanded="false" aria-controls="recent-grid" hidden></button>
   </section>
   <div class="below">
    <section class="guide"><h2>${tr('Hướng dẫn tra cứu','Lookup guide')}</h2>
@@ -146,7 +158,7 @@ export function mount(host){
   $('#language').href=alt.href;
   if(location.href!==url.href)history.replaceState(history.state,'',url.href)
  }
- function reset(){
+ function reset(clearUrl=true){
   request?.abort();request=null;
   result.hidden=true;current=null;
   if($('#enlarged').open)$('#enlarged').close();
@@ -157,7 +169,7 @@ export function mount(host){
   $('#manual').hidden=true;
   $('.go').disabled=false;
   clear.hidden=!input.value;
-  if(url.searchParams.has('cert'))setUrl('')
+  if(clearUrl&&url.searchParams.has('cert'))setUrl('')
  }
  function notice(title,body){
   live.className='notice';
@@ -169,10 +181,9 @@ export function mount(host){
  $('#close-photo').onclick=()=>lightbox.close();
  lightbox.onclick=e=>{if(e.target===lightbox)lightbox.close()};
  function photos(code,version){
-  if(typeof version!=='string'||!/^[a-f0-9]{32}$/.test(version)||!/^(SCGR|SGCR)[0-9]{1,10}$/.test(code))return;
+  if(!photoVersion(version)||!/^(SCGR|SGCR)[0-9]{1,10}$/.test(code))return;
   const gallery=$('#photos'),labels=[tr('Mặt trước','Front'),tr('Mặt sau','Back')];
-  const base=api.slice(0,api.lastIndexOf('/'))+'/images/'+code+'/'+version+'/';
-  const src=i=>base+(i?'back':'front')+'.jpg';
+  const src=i=>base+'images/'+code+'/'+version+'/'+(i?'back':'front')+'.jpg';
   function zoom(i){
    if(!lightbox.showModal){window.open(src(i),'_blank','noopener,noreferrer');return}
    $('#side-title').textContent=code+' · '+labels[i];
@@ -209,15 +220,16 @@ export function mount(host){
   live.textContent=tr('Đã tìm thấy kết quả.','Grading record found.')+' '+result.querySelector('.summary').textContent;
   if(result.getBoundingClientRect().bottom>innerHeight)result.scrollIntoView({block:'start'})
  }
- async function lookup(){
-  reset();
+ async function lookup(fromGrid=false){
   const code=normal(input.value);
+  reset(!code);
   if(!code){
    $('#error').textContent=tr('Nhập mã SCGR hoặc SGCR kèm dãy số trên tem, ví dụ SCGR1131.','Enter SCGR or SGCR followed by the digits on your label, for example SCGR1131.');
    input.setAttribute('aria-invalid','true');input.focus();return
   }
   input.value=code;setUrl(code);$('.go').disabled=true;
   live.className='loading';live.textContent=tr('Đang tra cứu…','Looking up your card…');
+  if(fromGrid)live.scrollIntoView({block:'start'});
   const ctl=request=new AbortController();
   const timer=setTimeout(()=>ctl.abort(),16000);
   try{
@@ -229,6 +241,10 @@ export function mount(host){
    const card=data.card;
    if(data.status!=='found'||card?.code!==code||typeof card.grade!=='string'||!card.grade.trim())throw Error();
    show(card,data.photos)
+   if(fromGrid){
+    result.focus({preventScroll:true});
+    result.scrollIntoView({block:'start'})
+   }
   }catch{
    if(request===ctl)notice(tr('Chưa tải được kết quả','Unable to load your result'),tr('Vui lòng thử lại sau hoặc nhắn SCM kèm mã trên tem.','Try again later or message SCM with your slab ID.'))
   }finally{
@@ -236,7 +252,7 @@ export function mount(host){
    if(request===ctl){request=null;$('.go').disabled=false}
   }
  }
- input.addEventListener('input',reset);
+ input.addEventListener('input',()=>reset());
  $('form').onsubmit=e=>{e.preventDefault();lookup()};
  clear.onclick=()=>{input.value='';reset();input.focus()};
  $('#share').onclick=async()=>{
@@ -254,4 +270,115 @@ export function mount(host){
  const initial=url.searchParams.get('cert');
  $('#language').href=alt.href;
  if(initial!==null){input.value=initial.slice(0,26);lookup()}
+
+ // One bounded list request. Fetch a fresh public record on selection so a
+ // withdrawn photo or amended grade is never promoted from an old preview.
+ const recent=$('#recent'),grid=$('#recent-grid'),more=$('#recent-more');
+ const note=$('#recent-note'),retry=$('#recent-retry'),counter=$('#recent-count');
+ const grades=[['surface',tr('Mặt & tâm','Surface & centering')],['edges',tr('Cạnh','Edges')],['corners',tr('Góc','Corners')]];
+ const score=v=>typeof v==='string'&&/^(?:[1-9](?:\.[05])?|10(?:\.0)?|0\.5)$/.test(v);
+ function part(parent,cls,text=''){
+  const el=document.createElement('span');
+  el.className=cls;el.textContent=text;parent.append(el);return el
+ }
+ function tile({card,photos}){
+  const a=document.createElement('a'),dest=new URL(location.pathname,location.origin);
+  if(en)dest.searchParams.set('lang','en');
+  dest.searchParams.set('cert',card.code);
+  a.href=dest.href;a.className='recent-card';a.dataset.cert=card.code;
+  const id=part(a,'recent-id','#'+card.code);
+  id.insertAdjacentHTML('beforeend',icon('arrow',16));
+  const panel=part(a,'recent-panel'),mark=part(panel,'recent-mark');
+  part(mark,'visuallyHidden',tr('Điểm tổng','Overall grade'));
+  part(mark,'recent-grade',card.grade);
+  if(typeof card.rating==='string')part(mark,'recent-rating',card.rating);
+  const state=part(mark,'recent-photo-note',tr('Chưa có ảnh','No photo yet'));
+  if(photoVersion(photos)){
+   state.hidden=true;
+   const img=document.createElement('img');
+   img.alt=tr('Mặt trước','Front');img.loading='lazy';img.decoding='async';img.referrerPolicy='no-referrer';
+   img.onerror=()=>{img.remove();state.hidden=false;state.textContent=tr('Chưa tải được ảnh','Photo unavailable')};
+   img.src=base+'images/'+card.code+'/'+photos+'/front.jpg';
+   panel.prepend(img)
+  }
+  part(a,'recent-player',card.player);
+  part(a,'recent-series',card.series);
+  const subs=part(a,'recent-subs');
+  for(const [key,label] of grades){
+   const row=part(subs,'recent-sub',label);
+   part(row,'recent-number',score(card[key])?card[key]:'—')
+  }
+  return a
+ }
+ function render(rows){
+  const seen=new Set(),items=[];
+  for(const row of rows){
+   const c=row?.card;
+   if(typeof c?.code!=='string'||!/^(SCGR|SGCR)(?!0+$)[0-9]{1,10}$/.test(c.code)||seen.has(c.code)
+     ||!score(c.grade)||![c.player,c.series].every(v=>typeof v==='string'&&v.trim()))continue;
+   seen.add(c.code);items.push(row);
+   if(items.length===40)break
+  }
+  if(!items.length){recent.hidden=true;return}
+  const limit=10,n=items.length;
+  const expandLabel=tr('Xem tất cả '+n+' kết quả','Show all '+n+' results');
+  function update(expand){
+   if(expand){
+    grid.append(...items.slice(limit).map(tile));
+    grid.children[limit].focus({preventScroll:true});
+    grid.children[limit].scrollIntoView({block:'nearest'})
+   }else{
+    while(grid.children.length>limit)grid.lastElementChild.remove();
+    recent.scrollIntoView({block:'start'})
+   }
+   more.setAttribute('aria-expanded',String(expand));
+   more.textContent=expand?tr('Thu gọn','Show fewer'):expandLabel
+  }
+  counter.textContent=n+' slab'+(en&&n>1?'s':'');counter.hidden=false;
+  note.textContent=tr('Chọn thẻ để xem điểm chi tiết và ảnh hai mặt nếu có.','Select a card to see its subgrades and both sides when available.');
+  grid.replaceChildren(...items.slice(0,limit).map(tile));
+  if(n>limit){
+   more.hidden=false;
+   more.textContent=expandLabel;
+   more.onclick=()=>update(more.getAttribute('aria-expanded')!=='true')
+  }
+ }
+ async function loadRecent(){
+  retry.hidden=true;
+  note.textContent=tr('Đang tải kết quả…','Loading results…');
+  const controller=new AbortController(),timer=setTimeout(()=>controller.abort(),14000);
+  try{
+   const res=await fetch(base+'recent',{credentials:'omit',mode:'cors',cache:'no-store',referrerPolicy:'no-referrer',redirect:'error',signal:controller.signal});
+   if(!res.ok)throw Error();
+   const data=await res.json();
+   if(!Array.isArray(data?.items))throw Error();
+   render(data.items)
+  }catch{
+   note.textContent=tr('Chưa tải được danh sách mới nhất. Bạn vẫn có thể tra cứu theo mã.','Latest results are unavailable. You can still look up a slab ID.');
+   retry.hidden=false
+  }finally{clearTimeout(timer)}
+ }
+ retry.onclick=loadRecent;
+ function syncLocation(){
+  url.href=location.href;
+  alt.href=url.href;alt.searchParams.set('lang',en?'vi':'en');
+  $('#language').href=alt.href
+ }
+ grid.onclick=e=>{
+  const a=e.target.closest('a.recent-card');
+  if(!a||e.button!==0||e.metaKey||e.ctrlKey||e.altKey||e.shiftKey)return;
+  e.preventDefault();
+  if(location.href!==a.href)history.pushState(history.state,'',a.href);
+  syncLocation();
+  input.value=a.dataset.cert;
+  lookup(true)
+ };
+ window.addEventListener('popstate',()=>{
+  if(!host.isConnected||location.pathname!==url.pathname||location.search===url.search)return;
+  syncLocation();
+  input.value=(url.searchParams.get('cert')||'').slice(0,26);
+  if(input.value)lookup();
+  else reset()
+ });
+ loadRecent()
 }

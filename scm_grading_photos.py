@@ -150,7 +150,10 @@ class Photos:
         row = self._read_one('SELECT approved FROM scmg_photo_pairs WHERE code=?',code)
         if not row or not row['approved']:
             return None
-        pair = json.loads(row['approved'])
+        return self._approved(card,row['approved'])
+
+    def _approved(self, card, approved):
+        pair = json.loads(approved)
         if pair['identity'] != _identity(card):
             return None
         for side in SIDES:
@@ -158,6 +161,28 @@ class Photos:
             if path.is_symlink() or not path.is_file():
                 return None
         return pair
+
+    def public_versions(self, codes):
+        """One read-only query for the gallery, with the same visibility checks as lookup."""
+        if not self.ready or not codes:
+            return {}
+        with self.registry.lock:
+            try:
+                params = ','.join('?' for _ in codes)
+                with closing(sqlite3.connect(self.uri,uri=True,timeout=1)) as db:
+                    rows = db.execute('SELECT code,approved FROM scmg_photo_pairs '
+                                      f'WHERE approved IS NOT NULL AND code IN ({params})',codes).fetchall()
+            except sqlite3.Error:
+                return {}
+            result = {}
+            for code, approved in rows:
+                try:
+                    pair = self._approved(self.registry.cards[code],approved)
+                    if pair:
+                        result[code] = _version(pair)
+                except (Stop, OSError, ValueError, KeyError, TypeError, AttributeError):
+                    continue
+            return result
 
     def public(self, code):
         try:

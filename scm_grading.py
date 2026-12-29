@@ -1,4 +1,4 @@
-"""SCM public certificate register. Exact lookup; no Drive credentials or sheet publication."""
+"""Public certificate lookup and bounded recent results. The source sheet stays private."""
 import base64
 import collections
 import hashlib
@@ -25,6 +25,7 @@ KEYS=('code','rating','grade','surface','edges','corners','insert','player','ser
 RATINGS={'Gem MT','MT','NM-MT','NM','EX-MT','EX','VG-EX','VG','G','FR','PR','Poor','Good','Fair'}
 MAX_BODY=3_000_000
 MAX_ROWS=12000
+RECENT_LIMIT=40
 CORS={'Vary':'Origin','X-Content-Type-Options':'nosniff','Referrer-Policy':'no-referrer',
       'Access-Control-Allow-Origin':HOST,'Access-Control-Allow-Methods':'POST, OPTIONS',
       'Access-Control-Allow-Headers':'content-type','Cache-Control':'no-store'}
@@ -166,6 +167,10 @@ class Registry:
 
     def _set(self,cards,version,updated):
         self.cards=cards
+        # IDs are issued in ascending numeric order. Sorting on the source's
+        # sync time would reorder every old slab at every 5-minute refresh.
+        self.recent_ids=tuple(sorted((k for k in cards if k not in self.hidden and k not in self.pending),
+                              key=lambda k:(int(k[4:]),k),reverse=True)[:RECENT_LIMIT])
         self.version=version
         self.updated=updated
         self.info.update(state='ready',records=len(cards),updated=updated,
@@ -290,6 +295,19 @@ class Registry:
             if version:result['photos']=version
             return result
 
+    def recent(self):
+        with self.lock:
+            require(self.cards is not None,'service',503)
+            # No source rows, uploader IDs, notes or moderation objects leave the registry.
+            versions=self.photos.public_versions(self.recent_ids) if self.photos else {}
+            items=[]
+            for cert in self.recent_ids:
+                item={'card':{key:self.cards[cert][key] for key in KEYS}}
+                if cert in versions:
+                    item['photos']=versions[cert]
+                items.append(item)
+            return {'items':items}
+
     def manage(self,data):
         require(type(data) is dict and type(data.get('proof')) is dict,'session',401)
         actor=auth.verify(data['proof'],self.secret,time.time())
@@ -391,9 +409,11 @@ def install(mcp,secret,engine,theme):
                 pass
         return Response(status_code=404,headers=headers)
 
-    async def dispatch(request,manager=False,*,sheet=False,pairing=False):
+    async def dispatch(request,manager=False,*,sheet=False,pairing=False,recent=False):
         private=sheet or pairing
         headers={'Cache-Control':'no-store','X-Content-Type-Options':'nosniff'} if private else CORS
+        if recent:
+            headers={**CORS,'Access-Control-Allow-Methods':'GET, OPTIONS'}
         if not private:
             if request.headers.get('origin')!=HOST:return Response(status_code=403,headers=headers)
             if request.method=='OPTIONS':return Response(status_code=204,headers=headers)
@@ -403,6 +423,10 @@ def install(mcp,secret,engine,theme):
                  request.client.host if request.client else '')
             try:peer=str(ipaddress.ip_address(peer))
             except ValueError:peer='other'
+            if recent:
+                auth.throttle('scmg:recent:'+peer,60)
+                require(not request.url.query,'invalid',400)
+                return JSONResponse(await run_in_threadpool(registry.recent),headers=headers)
             if pairing:
                 auth.throttle('scmg:pair:'+peer,8)
                 require('origin' not in request.headers,'forbidden',403)
@@ -436,6 +460,10 @@ def install(mcp,secret,engine,theme):
             return JSONResponse({'error':e.reason},status_code=e.status,headers=headers)
         except Exception:
             return JSONResponse({'error':'service'},status_code=503,headers=headers)
+
+    @mcp.custom_route('/scm/grading/recent',methods=['GET','OPTIONS'])
+    async def recent(request):
+        return await dispatch(request,recent=True)
 
     @mcp.custom_route('/scm/grading/lookup',methods=['POST','OPTIONS'])
     async def lookup(request):
