@@ -9,6 +9,7 @@ import json
 import time
 from math import ceil
 
+import scm_offer_receipts
 import scm_desk
 import scm_retail_mail as mail
 from scm_bank import GATEWAY, METHOD, norm
@@ -217,6 +218,11 @@ def sweep(engine):
         for _ in range(5):
             batch=api.read(c,'orders.json',limit=100,page=page)['orders']
             if not isinstance(batch,list) or len(batch)>100:raise ValueError('order feed')
+            try:
+                scm_offer_receipts.observe(db,batch,api,c)
+            except Exception:
+                # An offer requiring inspection must not pause normal QR expiration.
+                engine.info['offer_receipts']='review'
             for o in batch:
                 if type(o) is not dict or not _candidate(o,start,now):continue
                 created=instant(o['created_on'])

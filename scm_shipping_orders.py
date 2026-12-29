@@ -6,6 +6,7 @@ from contextlib import contextmanager
 from urllib.parse import quote
 
 import httpx
+import scm_offer_receipts as offers
 import scm_direct
 import scm_intake
 import scm_partner_orders as orders
@@ -326,6 +327,7 @@ def _project(order):
     # Ignore all incidental fields returned by Sapo even on the full-page fallback.
     # Do not keep nested customer records, addresses, notes or receipt data.
     row={k:order[k] for k in orders.FIELDS.split(',') if k in order}
+    if (label:=offers.marker(order)):row['_offer_tag']=label
     row.update(_stage=shipment_stage(order),gateway=order.get('gateway'),customer_id=stack.buyer(order),_label=_label(order),_tracking=_tracking(order),_carrier=_carrier(order))
     for k in ('refunds','discount_codes','fulfillments'):
         row[k]=bool(order.get(k))
@@ -440,7 +442,7 @@ def _check(tx,order,now,row,oid,full):
     if full or order.get('paid_on') or order.get('_receipt_at'):
         require(instant(order['created_on'])<=instant(order.get('paid_on') or
                 order.get('_receipt_at'))<now+1,'review')
-    require(scm_winpay.paid_group_ok(tx,oid,order),'review')
+    require(scm_winpay.paid_group_ok(tx,oid,order) and offers.release_ok(tx,order),'review')
     if full or not hasattr(tx,'_shipping_partners'):tx._shipping_partners=_partners(tx)
     seen,sellers=set(),set()
     lines=[]

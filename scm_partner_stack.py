@@ -273,6 +273,8 @@ def _read(api,oid):
 
 
 def _retail(tx,order,now):
+    from scm_offer_receipts import release_ok
+    if not release_ok(tx,order):return
     # Never claim warehouse lines for SCM even when a partner is revoked,
     # or if a SKU or variant was edited after purchase.
     pids=set()
@@ -417,7 +419,7 @@ def _authorize(tx,cid,owner,token,op,now):
 def _verify(tx,r,order,now,op):
     oid=scm_winpay.provider_id(r['oid'])
     if (buyer(order)!=r['customer'] or canonical_id(order.get('id'))!=oid
-            or not scm_winpay.paid_group_ok(tx,oid,order)):return False
+            or not scm_winpay.paid_group_ok(tx,oid,order) or not orders.offers.release_ok(tx,order)):return False
     wins=_wins(tx,r['oid'],r['seller']) if r['origin']!='retail' else []
     if ((wins[0]['lot'] if wins else None)!=r['lot'] or not _paid_wins(wins,r['customer'],order,'stack')
             or any(w['collected_at'] is not None for w in wins)):return False

@@ -5,6 +5,7 @@ import re
 import time
 
 import httpx
+import scm_offer_receipts as offers
 import scm_intake
 import scm_direct
 
@@ -192,16 +193,19 @@ def _single(api,c,oid,*,verify_payment=True,buyer_id=False):
     fields=FIELDS
     path='orders/'+oid+'.json'
     try:
-        obj=api.read(c,path,fields=fields+(',customer_id,customer' if buyer_id else ''))['order']
+        obj=api.read(c,path,fields=fields+(',customer_id,customer,discount_codes' if buyer_id else ''))['order']
     except httpx.HTTPStatusError as exc:
         if exc.response.status_code not in (400,422):raise
         obj=None
     if (obj is None or not REQUIRED.issubset(obj) or (verify_payment and _needs_time(obj))
+            or (vnd(obj.get('total_discounts',0))>0 and
+                ('discount_codes' not in obj or not obj.get('customer') and not obj.get('customer_id')))
             or (buyer_id and not obj.get('customer') and not obj.get('customer_id'))):
         obj=api.read(c,path)['order']
     require(type(obj) is dict and canonical_id(obj.get('id'))==oid,'orders_unavailable',503)
-    result={k:obj[k] for k in fields.split(',') if k in obj}
-    if buyer_id:
+    result={k:obj[k] for k in fields.split(',') if k in obj and k!='discount_codes'}
+    if (label:=offers.marker(obj)):result['_offer_tag']=label
+    if buyer_id or result.get('_offer_tag'):
         from scm_partner_stack import buyer
         result['customer_id']=buyer(obj)
     if verify_payment and _needs_time(obj):result['_receipt_at']=_qr_time(api,c,oid,obj)
@@ -212,7 +216,7 @@ def _scan(api,c,page,earliest):
     orders={}
     more=False
     for k in range((page-1)*PAGES+1,page*PAGES+1):
-        rows=api._find_orders(c,BATCH,k,FIELDS+',customer_id')
+        rows=api._find_orders(c,BATCH,k,FIELDS+',customer_id,discount_codes')
         if rows and any(not REQUIRED.issubset(r) for r in rows):
             # Some Sapo Web versions accept projections but omit nested fields.
             try:
@@ -220,13 +224,18 @@ def _scan(api,c,page,earliest):
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code not in (400,422):raise
                 rows=api.read(c,'orders.json',limit=BATCH,page=k)['orders']
-            rows=[{f:r[f] for f in (FIELDS+',customer_id').split(',') if f in r} for r in rows]
+            rows=[{f:r[f] for f in (FIELDS+',customer_id,discount_codes').split(',') if f in r} for r in rows]
         require(type(rows) is list and len(rows)<=BATCH and all(type(r) is dict for r in rows),
                 'orders_unavailable',503)
         for order in rows:
             oid=canonical_id(order.get('id'))
             if oid and instant(order.get('created_on'))>=earliest:
-                orders.setdefault(oid,{k:order[k] for k in (FIELDS+',customer_id').split(',') if k in order})
+                clean={k:order[k] for k in (FIELDS+',customer_id').split(',') if k in order}
+                if (label:=offers.marker(order)):
+                    clean['_offer_tag']=label
+                    if not clean.get('customer_id'):
+                        clean=_single(api,c,oid,verify_payment=False,buyer_id=True)
+                orders.setdefault(oid,clean)
         more=len(rows)==BATCH and not all(0<instant(r.get('created_on'))<earliest for r in rows)
         if not more:break
     return orders,more
@@ -246,6 +255,8 @@ def _record(tx,cid,result,now,order=None):
     """Task state and the original line fingerprint are independent for each seller."""
     oid=result[0]['id']
     old=_previous(tx,cid,oid)
+    if order is not None and result[0]['payment']=='paid' and not offers.release_ok(tx,order):
+        result[0]['payment']='review'
     row=_task(result,old)
     waiting=result[2] and row['payment']!='cancelled' and row['state'] not in ('sent','kept')
     tx.do("""INSERT INTO scma_partner_dispatch(cid,oid,fingerprint,state,waiting,checked,changed,number,mixed,delivery)

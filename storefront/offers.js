@@ -1,0 +1,531 @@
+// Buy Now offers. The server rechecks identity, inventory, listing and revision on every decision.
+(()=>{
+'use strict';
+const host=document.getElementById('scm-offers');
+if(!host||host.shadowRoot||window.self!==window.top)return;
+const {product,member,customer,title,image}=host.dataset;
+const account=host.dataset.account==='1',logged=member==='1',en=new URLSearchParams(location.search).get('lang')==='en';
+const t=(vi,eng)=>en?eng:vi;
+const idText=s=>/^[1-9]\d{0,18}$/.test(s||'');
+const signIn=t('Đăng nhập để trả giá','Sign in to make an offer'),mine=t('Trả giá của tôi','My offers'),incoming=t('Quản lý trả giá','Incoming offers');
+const variantData=host.querySelector('template')?.content;
+const variants=new Map(Array.from(variantData?.querySelectorAll('[data-variant]')||[],el=>{
+ const v=el.dataset;
+ return [v.variant,{id:v.variant,option:v.name,listed:Number(v.price),ok:idText(v.variant)&&v.available==='1'&&Number(v.stock)>0&&Number.isSafeInteger(Number(v.price))&&Number(v.price)>1}]
+}));
+if(!account&&(!idText(product)||product==='100742234'||
+ /đấu giá|thanh toán phiên|phí (?:giao hàng|ship) keep stack|nạp ví|đặt cọc|scm[-_](?:win|auction|hold|deposit|topup|pay|offer|stack)[-_]/i.test(title+' '+location.pathname)||
+ ![...variants.values()].some(v=>v.ok)))return;
+const vnd=n=>n.toLocaleString('vi-VN')+'₫';
+const vnDate=n=>new Date(n*1000).toLocaleString(en?'en-GB':'vi-VN',{timeZone:'Asia/Ho_Chi_Minh',day:'2-digit',month:'2-digit',hour:'2-digit',minute:'2-digit',hourCycle:'h23'});
+const uri='https://scm-ai-manager.onrender.com/scm/';
+const fail=message=>{throw Error(message)};
+const error={
+ session:t('Tài khoản đã thay đổi. Hãy tải lại trang và đăng nhập lại.','Your session changed. Reload and sign in again.'),
+ forbidden:t('Tài khoản này không có quyền thực hiện thao tác này.','You cannot perform this action.'),
+ slow:t('Bạn thao tác quá nhanh. Vui lòng đợi một phút.','Please wait a minute and try again.'),
+ invalid:t('Hãy kiểm tra lại mức giá.','Check the offer amount.'),
+ duplicate:t('Bạn đã có một đề nghị cho sản phẩm này. Hãy xem lại trong tài khoản.','You already have an offer for this item. Check your offers.'),
+ owner:t('Shop không thể tự trả giá sản phẩm của mình.','You cannot make an offer on your own item.'),
+ unavailable:t('Sản phẩm này hiện chưa nhận trả giá.','This item is not open to offers.'),
+ stock:t('Phân loại này vừa hết hàng.','This option is out of stock.'),
+ changed:t('Giá hoặc trạng thái vừa thay đổi. Hãy cập nhật để kiểm tra.','The price or status changed. Refresh to check.'),
+ expired:t('Thời gian phản hồi đã hết. Hãy cập nhật.','This offer has expired. Refresh to check.'),
+ service:t('Chưa xác nhận được kết quả. Kiểm tra danh sách trước khi thử lại.','Could not confirm the result. Check the list before trying again.'),
+ review:t('SCM đang kiểm tra. Nếu đã chuyển khoản, bạn đừng chuyển lại.','SCM is checking this. Please do not pay again.')
+};
+const labels={ordered:t('Chờ thanh toán','Awaiting payment'),cancelled:t('Đã hủy','Cancelled'),
+ pending:t('Chờ SCM phản hồi','Waiting for SCM'),counter:t('SCM đề xuất giá khác','Countered by SCM'),
+ accepted:t('Đã chốt giá','Accepted'),declined:t('Đã từ chối','Declined'),withdrawn:t('Đã rút','Withdrawn'),
+ expired:t('Đã hết hạn','Expired'),paid:t('Đã thanh toán','Paid'),review:t('Đang kiểm tra','Under review')
+};
+const actions={accept:t('Chấp nhận','Accept'),decline:t('Từ chối','Decline'),withdraw:t('Rút đề nghị','Withdraw offer'),
+ counter:t('Đề xuất giá khác','Counteroffer'),create:t('Trả giá','Make an offer'),pay:t('Thanh toán','Checkout')};
+function node(tag,txt,css){
+ const n=document.createElement(tag);
+ if(txt!=null)n.textContent=txt;
+ if(css)n.className=css;
+ return n
+}
+function btn(label,on,css=''){
+ const b=node('button',label,css);b.type='button';b.onclick=on;return b
+}
+function icon(tag){
+ const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(svg.namespaceURI,'path');
+ const d={tag:'M3 4h9l9 9-8 8-10-10Z M8.8 8a.8.8 0 1 1-1.6 0 .8.8 0 1 1 1.6 0',next:'m9 6 6 6-6 6',close:'M5 5l14 14M19 5 5 19',refresh:'M20 12a8 8 0 1 1-2.3-5.6L20 9m0-6v6h-6'};
+ for(const [k,v] of Object.entries({width:20,height:20,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':true}))svg.setAttribute(k,v);
+ path.setAttribute('d',d[tag]);svg.append(path);return svg
+}
+function photo(src){
+ try{
+  const url=new URL(src,location.href);
+  if(url.protocol!=='https:'||url.username||url.password||!(url.origin===location.origin||/^(?:[a-z0-9-]+\.)*(?:dktcdn\.net|bizweb\.vn|mysapo\.net)$/.test(url.hostname)))return;
+  const img=node('img');img.alt='';img.loading='lazy';img.referrerPolicy='no-referrer';img.src=url.href;img.onerror=()=>img.remove();return img
+ }catch{}
+}
+const root=host.attachShadow({mode:'open'});
+root.append(node('style',`
+ :host{display:block;color:#0c2340;clear:both;width:100%;min-width:0;text-transform:none;letter-spacing:0;font:400 14px/1.48 var(--font,Arial,sans-serif);--primary:#095ecc;--sub:#52667e;--line:#dae4ef}
+ *,*::before,*::after{box-sizing:border-box} [hidden]{display:none!important} div,article,section,form{min-width:0}
+ a,button,input,select{font:inherit;color:inherit} a,button{touch-action:manipulation;text-decoration:none;cursor:pointer}
+ button,.action{display:inline-flex;align-items:center;justify-content:center;gap:7px;background:white;color:var(--primary);border:1px solid #bdcee1;border-radius:10px;padding:10px 15px;min-height:43px;font-weight:650;text-align:center;line-height:1.3}
+ button:hover,.action:hover{background:#eff7ff;border-color:var(--primary)}button:disabled{opacity:.54;cursor:default}
+ .main,.main:hover{color:white;background:var(--primary);border-color:var(--primary)}.main:hover{background:#084dba}
+ .link{padding:5px;border:0;font-size:13px;min-height:36px;background:transparent}.link:hover{text-decoration:underline}
+ .cta{width:100%;border:1.5px solid var(--primary);font-size:16px;min-height:48px}
+ .launch{display:grid;justify-items:center;gap:2px;margin:12px 0}.inline{margin:auto}
+ .danger{color:#a32535}.danger.main{color:white;background:#a32535;border-color:#a32535}
+ :focus-visible{outline:3px solid #07a1cb;outline-offset:2px}
+ dialog{border:0;padding:0;width:min(488px,calc(100% - 24px));max-width:none;max-height:90vh;max-height:90dvh;color:inherit;background:#fff;border-radius:20px;box-shadow:0 12px 68px #04152e4a;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;margin:auto}
+ dialog::backdrop{background:#09182d99}dialog.wide{width:min(638px,calc(100% - 24px))}
+ header,footer,.row,.summary,.actions,.tabs,nav{display:flex;align-items:center;gap:10px;flex-wrap:wrap}
+ header,footer,.row,.tabs{justify-content:space-between}header{position:sticky;top:0;z-index:2;background:white;flex-wrap:nowrap;gap:4px;border-bottom:1px solid var(--line);padding:12px 16px 12px 21px}
+ header .link{padding:10px;flex:none}header .link:last-child{color:#1d2d45;background:#eff4fa;border-radius:50%}
+ h2,h3,p{margin:0}h2{font-size:21px;line-height:1.2;letter-spacing:-.025em}h3{font-size:15px;line-height:1.35}
+ .brand{display:block;font-size:10px;font-weight:800;letter-spacing:.11em;color:#087681;margin-bottom:4px}
+ section{padding:19px 21px calc(20px + env(safe-area-inset-bottom));display:grid;gap:15px}
+ .summary{flex-wrap:nowrap;align-items:center;gap:13px}.summary>div{flex:1}
+ .summary img{width:59px;height:67px;object-fit:contain;background:#f4f7fa;border:1px solid #e7edf4;border-radius:9px;flex:none}
+ small,.note{font-size:13px;line-height:1.45;color:var(--sub)}
+ small{display:block;margin-top:4px}.note{padding:11px 13px;border-radius:10px;background:#f0f6fc;color:#39516b}
+ .number{font-size:23px;line-height:1.25;letter-spacing:-.03em;font-variant-numeric:tabular-nums}
+ .sheet{display:grid;gap:13px}.money{display:flex;align-items:center;gap:8px;border:1.5px solid #9eb3c9;border-radius:12px;padding:0 14px}
+ .money b{font-size:14px;color:var(--sub)}.money:focus-within{border-color:var(--primary);box-shadow:0 0 0 3px #ddecff}
+ input{width:100%;border:none;background:transparent;font-size:23px;font-weight:700;min-width:0;padding:11px 0;outline:none!important}
+ label{display:block;font-size:14px;font-weight:650;margin-bottom:6px}
+ .money:has(input[aria-invalid=true]){border-color:#b02036} .warn{color:#a52335}
+ .actions{gap:8px}.actions>button,.actions>.action{flex:1;padding:10px 11px}.actions .main{flex-grow:2}
+ .basket{padding:15px;display:grid;gap:13px;border-radius:14px;background:#fff;border:1px solid var(--line);box-shadow:0 2px 8px #08224506}
+ .wide section{background:#f6f9fd}.grid{display:grid;gap:12px}.pill{font-size:12px;line-height:1.3;border-radius:9px;background:#edf2f7;color:#485c74;font-weight:650;padding:6px 9px}
+ .pending,.counter{background:#fff3df;color:#815007}.accepted,.paid{background:#ddf8ee;color:#046044}
+ .stamp{color:#506782;font-size:12px;line-height:1.45}.timer{color:#935000;font-weight:700;font-size:13px;font-variant-numeric:tabular-nums}
+ nav{gap:6px}nav button{min-height:39px;font-size:13px;border-radius:24px;padding:8px 13px}
+ nav button[aria-pressed=true]{background:#0f3361;color:white;border-color:#0f3361}
+ footer{padding:0 20px}footer:not(:empty){position:sticky;bottom:0;padding:14px 20px;font-size:14px;background:#fff6e7;border-top:1px solid #f7deba;color:#743c0c}
+ [aria-busy=true] section{opacity:.66}.empty{padding:25px 0;text-align:center;color:#52667e}
+ .empty svg{display:block;color:var(--primary);margin:0 auto 10px}
+ @media(max-width:470px){section{padding:15px 13px 20px;gap:12px}header{padding:12px 12px 12px 15px}h2{font-size:19px}.basket{padding:12px;gap:11px}.summary img{width:50px;height:60px}.actions button{font-size:13px}.number{font-size:21px}}
+`));
+const dialog=node('dialog'),topbar=node('header'),head=node('h2'),brand=node('span','SCM HOBBY STORE','brand'),heading=node('div'),content=node('section'),notice=node('footer'),reload=btn('',()=>load(inbox),'link'),close=btn('',()=>dialog.close(),'link');
+head.id='offers-heading';dialog.setAttribute('aria-labelledby',head.id);
+close.setAttribute('aria-label',t('Đóng','Close'));close.append(icon('close'));
+reload.setAttribute('aria-label',t('Cập nhật','Refresh'));reload.append(icon('refresh'));
+heading.append(brand,head);heading.style.marginRight='auto';topbar.append(heading,reload,close);
+notice.setAttribute('role','status');dialog.append(topbar,content,notice);root.append(dialog);
+let more=false,cursor=0,busy=false,controller,owner=false,inbox=false,timer,epoch,at,items=[],filter='open',revision=0;
+const now=()=>Math.floor(epoch+(performance.now()-at)/1000);
+const active=i=>['pending','counter','accepted'].includes(i.state);
+const expired=i=>active(i)&&i.expires<=now();
+const myTurn=i=>i.state===(inbox?'pending':'counter');
+const canAct=i=>!expired(i)&&active(i)&&(myTurn(i)||!inbox&&i.state==='accepted');
+function show(title,wide=false){
+ clearInterval(timer);
+ head.textContent=title;notice.replaceChildren();content.replaceChildren();reload.hidden=!wide;dialog.classList.toggle('wide',wide);
+ if(!dialog.open)dialog.showModal();
+ dialog.scrollTop=0
+}
+function clear(){
+ revision++;controller?.abort();clearInterval(timer);items=[];owner=inbox=more=false;cursor=0;busy=false;content.replaceChildren();notice.replaceChildren();
+ content.inert=reload.disabled=close.disabled=false;dialog.removeAttribute('aria-busy')
+}
+dialog.onclose=clear;
+dialog.oncancel=e=>{if(busy)e.preventDefault()};
+window.addEventListener('pagehide',()=>{if(dialog.open)dialog.close();clear()});
+async function post(url,body,signal){
+ const r=await fetch(uri+url,{method:'POST',credentials:'omit',redirect:'error',referrerPolicy:'no-referrer',cache:'no-store',headers:{'content-type':'application/json'},body:JSON.stringify(body),signal});
+ const result=await r.json();
+ if(!r.ok||result.error)fail(result.error||'service');
+ return result
+}
+async function proofForAccount(signal){
+ if(!idText(customer)||!logged)fail('session');
+ const {challenge,pages}=await post('auction/v1',{op:'challenge'},signal);
+ if(!/^[0-9a-f]{48}$/.test(challenge)||!Array.isArray(pages)||pages.length!==2||pages[0]===pages[1]||
+   !pages.every(n=>Number.isInteger(n)&&n>=100000000&&n<900000000))fail('session');
+ const responses=await Promise.all(pages.map(async n=>{
+  const r=await fetch('/dau-gia?page='+n,{cache:'no-store',credentials:'same-origin',redirect:'error',referrerPolicy:'no-referrer',signal});
+  if(!r.ok)fail('session');
+  const signed=(await r.text()).match(/<template id="sl-proof">([0-9]+\.[0-9]+\.[a-f0-9]{64})<\/template>/i)?.[1];
+  if(!signed||signed.split('.')[0]!==customer||signed.split('.')[1]!==String(n))fail('session');
+  return signed
+ }));
+ return {challenge,responses}
+}
+async function run(op,data,done){
+ if(busy)return;
+ busy=content.inert=reload.disabled=close.disabled=true;
+ dialog.setAttribute('aria-busy','true');notice.textContent=t('Đang kiểm tra…','Checking…');
+ const token=++revision;
+ controller=new AbortController();
+ const {signal}=controller,timeout=setTimeout(()=>controller.abort(),40000);
+ try{
+  const proof=await proofForAccount(signal);
+  const result=await post('offers',{op,...data,proof},signal);
+  if(token!==revision||!dialog.open)return;
+  if(!Number.isSafeInteger(result.now))fail('service');
+  epoch=result.now;at=performance.now();notice.textContent='';
+  await done(result,signal)
+ }catch(e){
+  if(token!==revision||!dialog.open)return;
+  notice.replaceChildren(node('span',Object.hasOwn(error,e.message)?error[e.message]:error.service));
+  if(op==='create'&&['forbidden','owner'].includes(e.message))notice.textContent=error.owner;
+  if(!['forbidden','session','owner'].includes(e.message)){
+   const refresh=btn(inbox?incoming:mine,()=>load(inbox),'link');notice.append(refresh)
+  }
+ }finally{
+  clearTimeout(timeout);
+  if(token===revision){
+   busy=content.inert=reload.disabled=close.disabled=false;
+   dialog.removeAttribute('aria-busy')
+  }
+ }
+}
+const stockNote=t('Trả giá cho 1 sản phẩm. Hàng chưa được giữ chỗ. SCM kiểm tra lại tồn kho khi bạn thanh toán.','Offer for one item. Stock is not reserved and is checked again at checkout.');
+Object.assign(error,{price:t('Mức giá không còn hợp lệ. Hãy tải lại trang để xem giá mới.','This price is no longer valid. Reload to see the latest price.'),offline:t('Tạm ngừng nhận trả giá. Vui lòng thử lại sau.','Offers are temporarily unavailable.'),pending:error.duplicate,owner_bid:error.owner});
+function summary(i,amount=true){
+ const el=node('div',null,'summary'),details=node('div'),img=i.image&&photo(i.image);
+ if(img)el.append(img);
+ const name=node('h3',i.title);
+ details.append(name);
+ const option=i.option&&!/^(default title|default|mặc định)$/i.test(i.option)?i.option+' · ':'';
+ details.append(node('small',option+t('Giá niêm yết ','Listed at ')+vnd(i.listed)));
+ if(amount)details.append(node('b',vnd(i.price),'number'));
+ el.append(details);
+ return el
+}
+function buttons(...children){
+ const row=node('div',null,'actions');row.append(...children);return row
+}
+function count(i,region,onExpire){
+ if(!active(i))return;
+ const line=node('div',null,'row'),time=node('time',null,'timer');
+ time.dateTime=new Date(i.expires*1000).toISOString();time.setAttribute('aria-live','off');
+ const prefix=i.state==='accepted'?t('Thanh toán trước ','Pay by '):t('Phản hồi trước ','Reply by ');
+ const label=node('span',prefix+vnDate(i.expires)+t(' (giờ VN)',' (VN time)'),'stamp');
+ line.append(label,time);region.append(line);
+ const update=()=>{
+  const diff=Math.max(0,i.expires-now());
+  time.textContent=diff?t('Còn ','Left ')+[Math.floor(diff/3600),Math.floor(diff/60)%60,diff%60].map(n=>String(n).padStart(2,'0')).join(':'):labels.expired;
+  if(!diff){onExpire();return false}
+  return true
+ };
+ update();return update
+}
+function form(i,op,back){
+ const create=op==='create';
+ if(!create&&expired(i))return load(inbox);
+ show(actions[op]);
+ const min=!create&&inbox?i.price+1:1;
+ const max=!create&&!inbox?i.price-1:i.listed-1;
+ const box=node('form',null,'sheet'),field=node('div'),label=node('label',create?t('Giá bạn đề nghị','Your offer'):t('Mức giá mới','Your counteroffer'));
+ const money=node('div',null,'money'),amount=node('input'),hint=node('small'),go=node('button',create?t('Gửi trả giá','Send offer'):t('Gửi đề nghị','Send counteroffer'),'main');
+ label.htmlFor=amount.id='scm-offer-price';amount.inputMode='numeric';amount.type='text';amount.autocomplete='off';amount.maxLength=16;amount.placeholder=t('Nhập số tiền','Enter amount');
+ hint.id='scm-offer-range';amount.setAttribute('aria-describedby',hint.id);
+ const range=vnd(min)+' – '+vnd(max);
+ let price;
+ function validate(){
+  const raw=amount.value.trim();
+  const valid=/^(?:\d+|\d{1,3}(?:[., ]\d{3})+)$/.test(raw);
+  price=valid?Number(raw.replace(/[., ]/g,'')):0;
+  const ok=price>=min&&price<=max&&Number.isSafeInteger(price);
+  if(ok&&amount.selectionStart===amount.value.length)amount.value=price.toLocaleString('vi-VN');
+  const invalid=!!raw&&!ok;
+  amount.setAttribute('aria-invalid',String(invalid));hint.classList.toggle('warn',invalid);
+  hint.textContent=invalid?t('Vui lòng nhập số tiền trong khoảng ','Enter a whole amount within ')+range:range;
+  go.disabled=!ok||!create&&expired(i);
+  return !go.disabled
+ }
+ amount.addEventListener('input',e=>{
+  // Reformat single key edits of a previously grouped number. Pasted strings
+  // still have to pass the whole-amount parser, including their separators.
+  if(price>=1000&&(e.inputType==='deleteContentBackward'||e.inputType==='insertText'&&/^\d$/.test(e.data))&&
+     /^[\d.]+$/.test(amount.value)&&amount.selectionStart===amount.value.length)amount.value=amount.value.replace(/\./g,'');
+  validate()
+ });
+ validate();money.append(amount,node('b','VND'));field.append(label,money,hint);
+ go.type='submit';
+ const cancel=btn(t('Quay lại','Back'),back);
+ box.append(summary(i,!create),field);
+ const terms=t('Mỗi đề nghị có hiệu lực 24 giờ. Giá đã chốt có hiệu lực 12 giờ. Khi đặt đơn, thanh toán QR trong 15 phút và trước khi giá hết hạn.','Each offer lasts 24 hours. The agreed price lasts 12 hours. Pay by QR within 15 minutes of ordering and before the price expires.');
+ box.append(node('p',inbox?t('Khách có 24 giờ để phản hồi.','The buyer has 24 hours to respond.'):terms,'note'));
+ if(!inbox)box.append(node('small',stockNote));
+ if(!create){
+  const update=count(i,box,()=>{go.disabled=true});
+  timer=setInterval(update,1000)
+ }
+ box.append(buttons(cancel,go));content.append(box);
+ box.onsubmit=e=>{
+  e.preventDefault();
+  if(!validate()||busy)return;
+  const args=create?{product,variant:i.id,price}:{id:i.id,rev:i.rev,price};
+  run(op,args,applied)
+ };
+ amount.focus({preventScroll:true})
+}
+function confirm(i,op){
+ if(expired(i))return load(inbox);
+ show(actions[op]);
+ content.append(summary(i));
+ const note=op==='accept'?(inbox?t('Khách có 12 giờ để thanh toán sau khi bạn chốt giá.','The buyer will have 12 hours to pay.'):t('Bạn có 12 giờ để thanh toán sau khi chốt giá.','You will have 12 hours to pay.')):op==='withdraw'?t('Sau khi rút, SCM sẽ không thể chấp nhận đề nghị này.','SCM cannot accept this offer once withdrawn.'):t('Đề nghị này sẽ kết thúc ngay khi bạn xác nhận.','Declining ends this negotiation.');
+ content.append(node('p',note,'note'));if(op==='accept')content.append(node('small',stockNote));
+ const ok=btn(t('Xác nhận','Confirm'),()=>run(op,{id:i.id,rev:i.rev},applied),op==='accept'?'main':'main danger');
+ const update=count(i,content,()=>{ok.disabled=true});timer=setInterval(update,1000);
+ content.append(buttons(btn(t('Quay lại','Back'),()=>list()),ok))
+}
+function card(i,ticks){
+ const el=node('article',null,'basket'),meta=node('div',null,'row');
+ const pill=node('span',inbox&&i.state==='pending'?t('Cần phản hồi','Needs reply'):inbox&&i.state==='counter'?t('Chờ khách','Waiting for buyer'):labels[i.state]||labels.review,'pill '+i.state);
+ const who=inbox&&i.customer?t('Khách #','Buyer #')+i.customer+' · ':'';
+ meta.append(pill,node('span',who+vnDate(i.updated),'stamp'));el.append(meta,summary(i));
+ if(i.state==='ordered')el.append(node('p',t('Đã tạo đơn. Hãy thanh toán theo QR của đơn hàng. Nếu đã chuyển khoản, đừng chuyển lại.','Order created. Use the QR on your order. Do not pay twice.'),'note'));
+ if(i.state==='review')el.append(node('p',error.review,'note'));
+ if(i.state==='accepted'&&!inbox){
+  el.append(node('small',t('Giá có hiệu lực 12 giờ. Sau khi đặt hàng, thanh toán QR trong 15 phút và trước khi hết hạn. ','Your price lasts 12 hours. Pay by QR within 15 minutes of ordering and before this offer expires. ')+stockNote))
+ }
+ const controls=buttons();
+ if(myTurn(i)){
+  controls.append(btn(actions.accept,()=>confirm(i,'accept'),'main'));
+  if(inbox?i.price+1<i.listed:i.price>1)controls.append(btn(actions.counter,()=>form(i,'counter',()=>list())));
+  controls.append(btn(actions.decline,()=>confirm(i,'decline'),'danger'))
+ }else if(!inbox&&i.state==='pending')controls.append(btn(actions.withdraw,()=>confirm(i,'withdraw'),'link danger'));
+ else if(i.state==='accepted'&&inbox&&i.manual&&validCode(i.suggested))controls.append(btn(t('Nhập mã ưu đãi Sapo','Enter Sapo coupon'),()=>attach(i),'main'));
+ else if(i.state==='accepted'&&!inbox)controls.append(btn(actions.pay,()=>pay(i),'main'));
+ const update=count(i,el,()=>{pill.textContent=labels.expired;pill.className='pill';controls.remove()});
+ if(update)ticks.push(update);
+ if(controls.children.length&&!expired(i))el.append(controls);
+ return el
+}
+function list(message=''){
+ show(inbox?incoming:mine,true);
+ if(message)content.append(node('p',message,'note'));
+ if(owner){
+  const tabs=node('nav');tabs.setAttribute('aria-label',t('Xem trả giá','Offer inbox'));
+  for(const [asShop,label] of [[false,mine],[true,incoming]]){
+   const b=btn(label,()=>{if(asShop!==inbox)load(asShop)});
+   b.setAttribute('aria-pressed',String(inbox===asShop));tabs.append(b)
+  }
+  content.append(tabs)
+ }
+ const open=items.filter(i=>active(i)&&!expired(i)||['review','ordered'].includes(i.state));
+ const tabs=node('div',null,'tabs'),nav=node('nav'),grid=node('div',null,'grid');
+ nav.setAttribute('aria-label',t('Lọc trả giá','Filter offers'));
+ for(const [key,label] of [['open',t('Đang xử lý','Active')+' ('+open.length+(more?'+':'')+')'],['all',t('Tất cả','All')+' ('+items.length+(more?'+':'')+')']]){
+  const b=btn(label,()=>{filter=key;list()});
+  b.setAttribute('aria-pressed',String(filter===key));nav.append(b)
+ }
+ tabs.append(nav);content.append(tabs,grid);
+ const shown=(filter==='open'?open:items).slice().sort((a,b)=>Number(canAct(b))-Number(canAct(a))||b.updated-a.updated);
+ if(!shown.length){
+  const empty=node('div',t('Chưa có đề nghị nào ở mục này.','No offers here yet.'),'empty');
+  empty.prepend(icon('tag'));grid.append(empty)
+ }
+ const ticks=[];
+ for(const i of shown)grid.append(card(i,ticks));
+ if(more)content.append(btn(t('Xem thêm','Show more'),()=>load(inbox,true)));
+ if(ticks.length)timer=setInterval(()=>{for(const tick of ticks)tick()},1000)
+}
+function applied({offer}){
+ if(!offer)fail('service');
+ items=[offer,...items.filter(i=>i.id!==offer.id)];
+ filter=active(offer)?'open':'all';
+ const message=offer.state==='pending'||offer.state==='counter'?t('Đã gửi đề nghị. Theo dõi phản hồi tại đây.','Offer sent. Check back here for a response.'):labels[offer.state];
+ if(!account){
+  show(message);
+  const ticks=[];content.append(card(offer,ticks));
+  if(ticks.length)timer=setInterval(()=>ticks.forEach(tick=>tick()),1000);
+  const a=node('a',mine,'action');a.href='/account'+(en?'?lang=en':'')+'#scm-offers';content.append(a)
+ }else list(message)
+}
+function load(asShop=false,append=false){
+ if(busy)return;
+ const prevScroll=dialog.scrollTop;
+ if(!append){
+  inbox=asShop;filter='open';more=false;cursor=0;
+  show(inbox?incoming:mine,true)
+ }
+ run(inbox?'inbox':'mine',append?{offset:cursor}:{},data=>{
+  if(!Array.isArray(data.items))fail('service');
+  owner=data.owner===true;
+  items=append?[...new Map([...items,...data.items].map(i=>[i.id,i])).values()]:data.items;
+  cursor+=data.items.length;more=!!data.more&&data.items.length>0;
+  if(!items.some(i=>active(i)&&!expired(i)||['review','ordered'].includes(i.state)))filter='all';
+  list();if(append)dialog.scrollTop=prevScroll
+ })
+}
+const cartError=t('Hãy để giỏ trống hoặc chỉ giữ 1 món đúng phân loại. Gỡ ưu đãi khác rồi quay lại Trả giá của tôi.','Use an empty cart or keep one of this exact item. Remove other discounts, then return to My offers.');
+const verifyCart=t('Chưa xác nhận được giỏ hàng. Kiểm tra giỏ trước khi tiếp tục.','Could not verify the cart. Check your cart before continuing.');
+const validCode=code=>typeof code==='string'&&/^SCMO[A-Z0-9]{12,28}$/.test(code);
+function codeRow(value){
+ const coupon=node('div',null,'row'),code=node('b',value),copy=btn(t('Sao chép mã','Copy code'),async()=>{
+  try{await navigator.clipboard.writeText(value);copy.textContent=t('Đã sao chép','Copied')}
+  catch{copy.textContent=t('Nhấn giữ mã để sao chép','Press and hold the code to copy')}
+ });
+ code.style.userSelect='all';code.style.webkitUserSelect='all';coupon.append(code,copy);
+ return {coupon,copy,code}
+}
+function attach(i){
+ show(t('Nhập mã ưu đãi Sapo','Enter Sapo coupon'));
+ const box=node('form',null,'sheet'),label=node('label',t('Mã dùng một lần','Single-use code')),field=node('div',null,'money'),input=node('input');
+ label.htmlFor=input.id='scm-attach';input.autocomplete='off';input.spellcheck=false;input.maxLength=64;input.required=true;
+ field.append(input);
+ const send=node('button',t('Xác nhận mã','Confirm code'),'main');send.type='submit';send.disabled=true;
+ const {coupon,copy,code}=codeRow(i.suggested);
+ input.oninput=()=>{send.disabled=input.value.trim()!==i.suggested||expired(i)};
+ box.append(summary(i),node('p',t('Tạo mã Sapo dùng 1 lần cho đúng khách và phân loại. Không cho cộng dồn.','Create a single-use Sapo code for this customer and option. Do not combine discounts.'),'note'),
+   node('b',t('Giảm ','Discount ')+vnd(i.listed-i.price)),node('span',t('Mã phân loại ','Variant ID ')+i.variant),coupon,node('small',t('Sau khi tạo mã trên Sapo, nhập lại đúng mã để giao cho khách.','After creating the code in Sapo, enter it below to release it to the buyer.')),label,field,buttons(btn(t('Quay lại','Back'),()=>list()),send));
+ const update=count(i,box,()=>{send.disabled=copy.disabled=true;code.textContent='—'});timer=setInterval(update,1000);
+ box.onsubmit=e=>{
+  e.preventDefault();
+  const coupon=input.value.trim();
+  if(coupon!==i.suggested||expired(i))return;
+  run('attach',{id:i.id,rev:i.rev,coupon},applied)
+ };
+ content.append(box)
+}
+async function cart(i,signal){
+ const config={credentials:'same-origin',signal,cache:'no-store',referrerPolicy:'no-referrer',redirect:'error'};
+ const check=async()=>{
+  const res=await fetch('/cart.js',config);
+  if(!res.ok)fail('verify');
+  const c=await res.json();
+  const discounted=x=>Number(x.total_discount||x.total_discounts||0)!==0||['discounts','discount_codes','discount_allocations','cart_level_discount_applications'].some(k=>x[k]?.length);
+  if(!c||!Array.isArray(c.items)||discounted(c)||c.currency&&c.currency!=='VND')fail('cart');
+  if(!c.items.length&&Number(c.item_count)===0&&Number(c.total_price)===0)return false;
+  if(c.items.length!==1||Number(c.item_count)!==1)fail('cart');
+  const l=c.items[0];
+  if(String(l.variant_id)!==String(i.variant)||l.product_id!=null&&String(l.product_id)!==String(i.product)||Number(l.quantity)!==1||l.requires_shipping===false||
+     discounted(l)||Object.keys(l.properties||{}).length||Number(c.total_price)!==i.listed||
+     [l.line_price,l.price,l.final_price,l.final_line_price].some(x=>x!=null&&Number(x)!==i.listed))fail('cart');
+  return true
+ };
+ if(expired(i))fail('expired');
+ await proofForAccount(signal);
+ if(!await check()){
+  if(expired(i))fail('expired');
+  const res=await fetch('/cart/add.js',{...config,method:'POST',body:new URLSearchParams({quantity:'1',variantId:i.variant})});
+  if(!res.ok||!await check())fail('verify')
+ }
+ if(expired(i)||signal.aborted)fail('expired');
+ location.assign('/checkout')
+}
+async function proceed(i){
+ if(busy)return;
+ const token=++revision;
+ busy=content.inert=close.disabled=true;dialog.setAttribute('aria-busy','true');
+ notice.textContent=t('Đang kiểm tra giỏ hàng…','Checking cart…');
+ controller=new AbortController();
+ const {signal}=controller,timeout=setTimeout(()=>controller.abort(),30000);
+ try{
+  if(navigator.locks)await navigator.locks.request('scm-win-checkout',{ifAvailable:true},lock=>lock?cart(i,signal):fail('cart'));
+  else await cart(i,signal)
+ }catch(e){
+  if(token!==revision)return;
+  const a=node('a',t('Xem giỏ hàng','View cart'),'action');a.href='/cart';
+  notice.replaceChildren(node('span',e.message==='cart'?cartError:e.message==='session'?error.session:e.message==='expired'?error.expired:verifyCart),a)
+ }finally{
+  clearTimeout(timeout);
+  if(token===revision){busy=content.inert=close.disabled=false;dialog.removeAttribute('aria-busy')}
+ }
+}
+function pay(i){
+ run('pay',{id:i.id,rev:i.rev},d=>{
+  const row=d.offer;
+  if(!row||row.id!==i.id||row.variant!==i.variant||row.price!==i.price||row.state!=='accepted'||expired(row))fail('changed');
+  show(t('Thanh toán giá đã chốt','Checkout at agreed price'));
+  const back=btn(t('Quay lại','Back'),()=>load(false));
+  content.append(summary(row));
+  if(d.manual){
+   const a=node('a',t('Nhắn SCM','Message SCM'),'action main');
+   a.href='https://m.me/scmhobbystore';a.target='_blank';a.rel='noopener noreferrer';
+   content.append(node('p',t('SCM sẽ chuẩn bị mã ưu đãi. Bạn có thể nhắn shop hoặc trở lại đây để kiểm tra. Chưa đặt hàng theo giá niêm yết.','SCM will prepare your code. Message us or check back here. Do not order at the listed price.'),'note'),buttons(back,a));
+   const update=count(row,content,()=>{});timer=setInterval(update,1000);return
+  }
+  if(!validCode(d.coupon))fail('service');
+  const {coupon,copy,code}=codeRow(d.coupon);
+  const go=btn(t('Tiếp tục thanh toán','Continue to checkout'),()=>proceed(row),'main');
+  content.append(node('b',t('1. Sao chép mã riêng của bạn','1. Copy your personal code')),coupon,
+   node('small',t('Mã dùng một lần. Không chia sẻ hoặc cộng dồn với ưu đãi khác.','One use only. Do not share or combine with other discounts.')),
+   node('b',t('2. Dán mã vào ô Mã giảm giá rồi bấm Áp dụng','2. Paste the discount code at checkout and tap Apply')),
+   node('p',t('Kiểm tra tiền hàng sau giảm đúng ','Check that the item subtotal after discount is ')+vnd(row.price)+t(' trước khi đặt hàng. Phí giao hàng tính riêng. Chuyển khoản QR trong 15 phút từ khi đặt đơn và trước khi giá hết hạn.',' before ordering. Shipping is extra. Pay via QR within 15 minutes of placing your order and before the price expires.'),'note'));
+  const update=count(row,content,()=>{go.disabled=copy.disabled=true;code.textContent='—'});timer=setInterval(update,1000);
+  content.append(buttons(back,go))
+ })
+}
+function launch(){
+ if(!logged)return;
+ if(location.hash==='#scm-offers-inbox')load(true);
+ else if(location.hash==='#scm-offers')load(false)
+}
+function accountButton(){
+ const list=document.querySelector('#sc89 .ca-nav .ca-list,.col-left-ac .block-account ul');
+ const a=node('a');a.href='#scm-offers';a.onclick=e=>{e.preventDefault();load(false)};
+ a.append(icon('tag'),node('span',mine),icon('next'));
+ if(list){
+  const row=node('li');row.append(a);list.prepend(row)
+ }else{
+  a.className='action cta';root.prepend(a)
+ }
+ const staff=document.querySelector('#sc89 .ca-staff ul');
+ if(staff){
+  // Only add this shortcut alongside the server-authorized owner link.
+  const ownerItem=node('li'),link=node('a');
+  link.href='#scm-offers-inbox';link.onclick=e=>{e.preventDefault();load(true)};
+  link.append(icon('tag'),node('span',incoming),icon('next'));ownerItem.append(link);
+  const refresh=()=>{
+   if(staff.querySelector('a[href="/grading?manage=1"]')){if(!ownerItem.isConnected)staff.prepend(ownerItem)}
+   else ownerItem.remove()
+  };
+  new MutationObserver(refresh).observe(staff,{childList:true});refresh()
+ }
+ window.addEventListener('hashchange',()=>{if(!busy)launch()});launch()
+}
+function productButton(){
+ const forms=[...document.querySelectorAll("form[action*='/cart/add'],#add-to-cart-form,form.s-order")];
+ const formEl=forms.find(f=>[...f.querySelectorAll('[name="variantId"]')].some(el=>variants.has(el.value)))||forms[0];
+ const picker=()=>formEl?.querySelector('select[name="variantId"],input[name="variantId"]:checked,input[type="hidden"][name="variantId"],[name="variantId"]:not(input)');
+ if(formEl&&!formEl.contains(host)&&!host.contains(formEl))formEl.after(host);
+ const wrapper=node('div',null,'launch');
+ const currentVariant=()=>{
+  if(variants.size===1)return [...variants.values()][0];
+  const v=picker();
+  if(v)return variants.get(v.value);
+  const params=new URLSearchParams(location.search);
+  return variants.get(params.get('variantId')||params.get('variant'))
+ };
+ const cta=logged?btn(actions.create,open,'cta'):node('a',actions.create,'action cta');
+ cta.prepend(icon('tag'));
+ if(!logged){
+  cta.title=signIn;
+  cta.href='/account/login?returnUrl='+encodeURIComponent(location.pathname+location.search+'#scm-make-offer')
+ }
+ wrapper.append(cta,node('small',t('Tồn kho được kiểm tra khi thanh toán.','Stock is checked at checkout.')));
+ if(logged)wrapper.append(btn(mine,()=>load(false),'link'));
+ root.prepend(wrapper);
+ function adjust(){
+  const v=currentVariant();
+  wrapper.hidden=!!v&&!v.ok;
+  if(!logged&&v){
+   const p=new URL(location.href);if(variants.size>1)p.searchParams.set('variantId',v.id);
+   cta.href='/account/login?returnUrl='+encodeURIComponent(p.pathname+p.search+'#scm-make-offer')
+  }
+ }
+ function open(){
+  if(!logged||busy)return;
+  const v=currentVariant();
+  if(!v?.ok){
+   show(actions.create);
+   content.append(node('p',v?error.stock:t('Chọn phân loại trước khi trả giá.','Choose an option before making an offer.'),'note'));
+   for(const option of variants.values())if(option.ok)content.append(btn((option.option||option.id)+' · '+vnd(option.listed),()=>make(option)));
+   return
+  }
+  make(v)
+ }
+ function make(v){form({...v,title,image},'create',()=>dialog.close())}
+ for(const event of ['change','click','input'])formEl?.addEventListener(event,()=>requestAnimationFrame(adjust));
+ if(formEl)new MutationObserver(adjust).observe(formEl,{subtree:true,attributes:true,attributeFilter:['selected','checked','value','disabled']});
+ adjust();
+ if(logged&&location.hash==='#scm-make-offer')open()
+}
+if(account&&logged)accountButton();
+else if(!account)productButton()
+})();

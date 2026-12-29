@@ -1,0 +1,152 @@
+const fs=require('node:fs'),assert=require('node:assert/strict'),test=require('node:test'),{chromium}=require('playwright');
+const asset='https://scm-ai-manager.onrender.com/scm/offers.js?v=1',site='https://scmhobbystore.com';
+const src=fs.readFileSync(__dirname+'/../offers.js','utf8'),now=1800000000;
+const entry={id:'B123',rev:1,product:'100656459',variant:'222',title:'SCM Box',image:'javascript:alert(1)',option:'Xanh',listed:35000,price:28000,side:'buyer',state:'pending',expires:now+7200,updated:now};
+const code='SCMO'+'ABCD1234'.repeat(3);
+async function start(t,{account=false,guest=false,admin=false,as='seller',title='Toploader &amp; sleeves',en=false,stock=true,items=[],mismatch=false,cart='empty',manual=false,width=358,price=35000,sellerRole=false}={}){
+ const browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined});
+ t.after(()=>browser.close());
+ const page=await browser.newPage({viewport:{width,height:820}});
+ page.setDefaultTimeout(4200);
+ const errors=[],calls=[],adds=[],urls=[];
+ page.on('pageerror',e=>errors.push(String(e)));
+ const customer='1234';
+ let current=cart;
+ const hook='<div id="scm-offers" data-member="'+(guest?'0':'1')+'" data-customer="'+(guest?'':customer)+'" ';
+ const template=account?
+  '<div id="sc89"><div class="ca-nav"><ul class="ca-list"></ul></div><div class="ca-staff"><ul>'+(admin?'<li><a href="/grading?manage=1">Manage</a></li>':sellerRole?'<li><a href="/grading?manage=1&photos=1">Photos</a></li>':'')+'</ul></div></div>'+hook+' data-account="1"></div>':
+  hook+'data-product="100656459" data-title="'+title+'" data-image="https://images.example.com/wrong.png"><template>'+
+  '<span data-variant="111" data-price="46000" data-name="Trắng" data-stock="0" data-available="0" data-tracked="1"></span>'+
+  '<span data-variant="222" data-price="'+price+'" data-name="Xanh" data-stock="'+(stock?3:0)+'" data-available="1" data-tracked="1"></span></template></div>'+
+  '<form method="post" action="/cart/add"><select name="variantId"><option value="111">Trắng</option><option selected value="222">Xanh</option></select><button>Mua ngay</button></form>';
+ await page.route('**/*',async r=>{
+  const req=r.request(),url=new URL(req.url());
+  urls.push(url.href);
+  const headers={'Access-Control-Allow-Origin':site,'Access-Control-Allow-Headers':'content-type','Access-Control-Allow-Methods':'POST,OPTIONS'};
+  const ok=json=>r.fulfill({headers,json});
+  if(req.method()==='OPTIONS')return r.fulfill({headers,status:204});
+  if(url.href===asset)return r.fulfill({headers,contentType:'text/javascript',body:src});
+  if(['/product','/account'].includes(url.pathname))return r.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8">'+template+'<script type="module" src="'+asset+'"></script>'});
+  if(url.pathname==='/scm/auction/v1')return ok({pages:[122222222,622222222],challenge:'c'.repeat(48)});
+  if(url.pathname==='/dau-gia')return r.fulfill({contentType:'text/html',body:'<template id="sl-proof">'+(mismatch?'4321':customer)+'.'+url.searchParams.get('page')+'.'+'a'.repeat(64)+'</template>'});
+  if(url.pathname==='/scm/offers'){
+   const d=req.postDataJSON();assert.equal(d.proof.responses.length,2);
+   calls.push(d);
+   if(['mine','inbox'].includes(d.op))return ok({now,owner:admin,items});
+   if(d.op==='create')return ok({now,offer:{...entry,price:d.price,title:'<img src=x> Safe as text'}});
+   const first=items[0]||entry;
+   if(d.op==='pay')return ok({now,offer:{...first,state:'accepted',rev:d.rev},...(manual?{manual:true}:{coupon:code})});
+   const state={counter:admin?'counter':'pending',accept:'accepted',decline:'declined',withdraw:'withdrawn',attach:'accepted'}[d.op];
+   return ok({now,offer:{...first,state,rev:first.rev+1,price:d.price||first.price,manual:false,suggested:null}})
+  }
+  if(url.pathname==='/cart.js')return ok(current==='empty'?{item_count:0,total_price:0,items:[]}:{item_count:1,total_price:35000,items:[{product_id:100656459,variant_id:current==='other'?999:222,quantity:1,line_price:35000}]});
+  if(url.pathname==='/cart/add.js'){current='same';adds.push(req.postData());return ok({})}
+  if(url.pathname==='/checkout')return r.fulfill({body:'fixture'});
+  return r.abort()
+ });
+ await page.goto(site+(account?'/account':'/product')+(en?'?lang=en':'')+(account?'#scm-offers'+(admin&&as==='seller'?'-inbox':''):''));
+ t.after(()=>assert.deepEqual(errors,[]));
+ const button=name=>page.getByRole('button',{name,exact:true});
+ const text=name=>page.getByText(name,{exact:true});
+ const fits=()=>page.locator('dialog').evaluate(d=>d.scrollWidth<=d.clientWidth+1&&d.getBoundingClientRect().right<=innerWidth);
+ return {page,button,text,fits,calls,adds,urls}
+}
+test('Buy now stays separate. Validate amount, signed variant, confirmation, XSS and small screen',async t=>{
+ const {page,button,text,fits,calls,adds}=await start(t);
+ const pick=page.locator('select');
+ await pick.selectOption('111');
+ await button('Trả giá').waitFor({state:'hidden'});
+ await pick.selectOption('222');
+ await button('Trả giá').click();
+ const price=page.getByLabel('Giá bạn đề nghị');
+ assert.equal(await price.inputValue(),'');
+ assert.equal(await button('Gửi trả giá').isEnabled(),false);
+ await price.fill('35000');
+ assert.equal(await button('Gửi trả giá').isEnabled(),false);
+ await price.fill('29e3');assert.equal(await button('Gửi trả giá').isEnabled(),false);
+ await price.fill('');await price.pressSequentially('28500');
+ assert.equal(await price.inputValue(),'28.500');assert.equal(await fits(),true);
+ await button('Gửi trả giá').click();
+ await text('<img src=x> Safe as text').waitFor();
+ assert.equal(await page.locator('dialog img').count(),0);
+ assert.deepEqual(calls.map(({op,product,variant,price})=>[op,product,variant,price]),[['create','100656459','222',28500]]);
+ await button('Rút đề nghị').click();
+ assert.equal(calls.length,1);await button('Xác nhận').click();
+ await page.getByRole('heading',{name:'Đã rút'}).waitFor();
+ assert.deepEqual(calls.map(c=>c.op),['create','withdraw']);assert.deepEqual(adds,[])
+});
+test('Guest sign-in returns to the selected variant. Unavailable items have no CTA',async t=>{
+ const {page,calls}=await start(t,{guest:true,en:true});
+ const link=await page.getByRole('link',{name:'Make an offer'}).getAttribute('href');
+ assert.equal(new URL(link,site).searchParams.get('returnUrl'),'/product?lang=en&variantId=222#scm-make-offer');
+ assert.equal(calls.length,0);
+ const off=await start(t,{stock:false});
+ assert.equal(await off.button('Trả giá').count(),0)
+});
+test('Owner replies at a valid price with exact revision. No buyer payment exposed',async t=>{
+ const {page,calls,button,text,fits}=await start(t,{account:true,admin:true,items:[{...entry,customer:'555'}]});
+ await button('Đề xuất giá khác').click();
+ const amount=page.getByLabel('Mức giá mới');
+ await amount.fill('28000');assert.equal(await button('Gửi đề nghị').isEnabled(),false);
+ await amount.fill('31000');await button('Gửi đề nghị').click();
+ await text('Chờ khách').waitFor();
+ assert.equal(await fits(),true);
+ assert.equal(await button('Thanh toán').count(),0);
+ assert.deepEqual(calls.map(c=>c.op),['inbox','counter']);
+ assert.equal(calls[1].rev,1);assert.equal(calls[1].price,31000);
+ assert.equal(calls[1].id,entry.id)
+});
+test('Buyer views counter in English, accepts explicitly. Never add on acceptance or code reveal',async t=>{
+ const {page,calls,adds,button,text,urls}=await start(t,{account:true,en:true,items:[{...entry,state:'counter',side:'shop'}]});
+ await button('Accept').click();assert.equal(calls.length,1);
+ await button('Confirm').click();
+ await button('Checkout').click();
+ await text(code).waitFor();assert.equal(adds.length,0);
+ await button('Continue to checkout').click();
+ await page.waitForURL(site+'/checkout');
+ assert.deepEqual(calls.map(c=>c.op),['mine','accept','pay']);
+ assert.deepEqual(adds,['quantity=1&variantId=222']);assert.ok(!urls.some(url=>url.includes(code)))
+});
+test('Foreign cart stays intact and code fits narrow display',async t=>{
+ const {page,button,text,adds,fits}=await start(t,{cart:'other',account:true,width:320,items:[{...entry,state:'accepted'}]});
+ await button('Thanh toán').click();await text(code).waitFor();
+ assert.equal(await fits(),true);
+ await button('Tiếp tục thanh toán').click();
+ await text('Xem giỏ hàng').waitFor();
+ assert.equal(adds.length,0);assert.ok(page.url().includes('/account'))
+});
+test('Existing identical line is reused and mismatch in signed buyer prevents all account API calls',async t=>{
+ const {page,button,adds}=await start(t,{account:true,cart:'same',items:[{...entry,state:'accepted'}]});
+ await button('Thanh toán').click();await button('Tiếp tục thanh toán').click();
+ await page.waitForURL(site+'/checkout');assert.equal(adds.length,0);
+ const other=await start(t,{account:true,mismatch:true});
+ await other.page.getByText(/Tài khoản đã thay đổi/).waitFor();
+ assert.equal(other.calls.length,0)
+});
+test('Private manual code is owner-only, immutable and confirmed by exact re-entry',async t=>{
+ const {button,calls,page}=await start(t,{account:true,admin:true,items:[{...entry,state:'accepted',manual:true,suggested:code}]});
+ await button('Nhập mã ưu đãi Sapo').click();
+ const insert=page.getByLabel('Mã dùng một lần');await insert.fill('WRONG');
+ assert.equal(await button('Xác nhận mã').isEnabled(),false);
+ await insert.fill(code);await button('Xác nhận mã').click();
+ await insert.waitFor({state:'detached'});
+ assert.equal(calls[1].op,'attach');assert.equal(calls[1].coupon,code);
+ const buyer=await start(t,{account:true,manual:true,items:[{...entry,state:'accepted',manual:true}]});
+ await buyer.button('Thanh toán').click();
+ await buyer.text('Nhắn SCM').waitFor();
+ assert.equal(await buyer.text(code).count(),0);assert.equal(buyer.adds.length,0)
+});
+test('In-stock low value preorders can receive 1 VND. No privileged shortcut for camera staff',async t=>{
+ const low=await start(t,{price:1000,title:'Pre-order thẻ'});
+ await low.button('Trả giá').click();
+ const amount=low.page.getByLabel('Giá bạn đề nghị');
+ await amount.fill('0');assert.equal(await low.button('Gửi trả giá').isEnabled(),false);
+ await amount.fill('1');assert.equal(await low.button('Gửi trả giá').isEnabled(),true);
+ await amount.fill('1000');assert.equal(await low.button('Gửi trả giá').isEnabled(),false);
+ const staff=await start(t,{account:true,sellerRole:true});
+ await staff.page.getByText('Chưa có đề nghị nào ở mục này.').waitFor();
+ assert.equal(await staff.page.locator('a[href="#scm-offers-inbox"]').count(),0);
+ assert.equal(await staff.button('Quản lý trả giá').count(),0);
+ const concealed=await start(t,{title:'SCM · Thanh toán phiên SCM-DDDDDDDDDDDD'});
+ assert.equal(await concealed.button('Trả giá').count(),0)
+});

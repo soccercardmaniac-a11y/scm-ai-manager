@@ -198,6 +198,12 @@ def updated(key,text):
     return base.replace('</ul>',TOPUP+LOGOUT+'</ul>')+ACCOUNT_STYLE+TOPUP_STYLE
 
 def sale_updated(key,text):
+    # Preserve the exact separately released offers module on the account page.
+    if key==ACCOUNT and 'id="scm-offers"' in text:
+        from scm_offer_theme import ACCOUNT_BLOCK
+        trimmed=text.replace('\r\n','\n').rstrip('\n')
+        require(trimmed.endswith(ACCOUNT_BLOCK) and trimmed.count('id="scm-offers"')==1,'conflict')
+        return sale_updated(key,trimmed.removesuffix(ACCOUNT_BLOCK))+ACCOUNT_BLOCK
     base=original(key,text.replace('\r\n','\n'))
     require(digest(base)==BASELINES[key],'conflict')
     if key==CART:

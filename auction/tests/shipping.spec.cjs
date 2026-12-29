@@ -744,6 +744,9 @@ require('node:test').test('Live buyer history, sealed parcel resume, pending lab
   assert.equal(await el('#query').inputValue(),tracking);
   await el('.toggle').click();
   await el('[data-bucket=stackSent]').waitFor();
+  // The latest parcel is part of the queue, but the older delivery is
+  // loaded by the separate buyer history request after expanding.
+  await el('.history-status').filter({hasText:'Đã tải lịch sử'}).waitFor();
   assert.equal(await el('.item a.track[href="https://spx.vn/track?SPXVNTEST001"]').count(),4);
   assert.equal(await el('.item .transit').count(),4);
   assert.equal(await el('.item .delivered').count(),1);

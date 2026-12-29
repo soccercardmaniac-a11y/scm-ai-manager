@@ -206,6 +206,9 @@ def _variant_plan(db,obj,vid,p):
         options = _retail(tx,obj)
         require(options and vid in options,'protected_product')
         v=options[vid]
+        if 'price' in p:
+            require(not tx.one("""SELECT 1 FROM scma_buy_offer WHERE variant=? AND expires>?
+                      AND state IN ('accepted','ordered','review') LIMIT 1""",vid,db.now()),'active_offer')
     require(v.get('sku') and vnd(v['price'])>0,'review')
     price,n = vnd(v['price']),_stock(v)
     if 'price' in p:

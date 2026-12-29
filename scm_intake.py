@@ -138,7 +138,7 @@ def _validate(tx,seller,oid,order,now):
     require(projection and old and projection[0]['id']==oid and
             old['fingerprint']==projection[1] and projection[0]['payment']=='paid' and
             projection[0]['delivery'] in ('ship','stack'),'review')
-    require(scm_winpay.paid_group_ok(tx,oid,order),'review')
+    require(scm_winpay.paid_group_ok(tx,oid,order) and orders.offers.release_ok(tx,order),'review')
     # A recheck that started before a refund must not reopen a blocked task.
     current=tx.one('SELECT payment FROM scma_revenue WHERE cid=? AND oid=?',seller,oid)
     require(current and current['payment']=='paid','review')

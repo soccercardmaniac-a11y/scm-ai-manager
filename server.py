@@ -194,7 +194,7 @@ def inspect_store(client):
         if key=='templates/cart.bwt':
             from scm_store_actions import original
             value=original(key,value.replace('\r\n','\n'))
-        if digest(value)==expected or (key=='layouts/theme.bwt' and title_adjustment_verified(value,expected)) or stock_verified(key,value,expected,digest) or verified_nav(key,value,expected,digest) or known(key,value) or scm_grading_theme.known(key,value):
+        if digest(value)==expected or (key=='layouts/theme.bwt' and title_adjustment_verified(value,expected)) or stock_verified(key,value,expected,digest) or verified_nav(key,value,expected,digest) or known(key,value) or scm_grading_theme.known(key,value) or scm_offer_theme.known(key,value,expected):
             report['verified']+=1
         else:
             report['different'].append(key)
@@ -269,6 +269,8 @@ def startup():
         scm_storefront.run(client,api,get_asset,read_daka,theme_info)
         if theme_info.get('grading',{}).get('state')=='ready':
             scm_grading_theme.run(client,api,get_asset,theme_info)
+        scm_offers.preflight(auction_engine)
+        scm_offer_theme.run(client,api,get_asset,theme_info)
         job['state']='running'
         try:
             audit(client)
@@ -336,6 +338,8 @@ import scm_grading,scm_grading_theme
 scm_grading.install(mcp,SECRET,auction_engine,theme_info)
 import scm_featured
 scm_featured.install(mcp,auction_engine)
+import scm_offers,scm_offer_theme
+scm_offers.install(mcp,SECRET,auction_engine)
 import scm_mcp
 scm_mcp.install(mcp,auction_engine,SECRET)
 def check_auction_support():

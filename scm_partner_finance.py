@@ -108,6 +108,16 @@ def _amount(tx,cid,order,row,fingerprint,own):
             if own is None:own=orders._owned(tx,cid,owner=True)
             if variant in own and row['created']>=own[variant]['created']:own_discount+=cut
         binding.append((variant or '',price,qty,cut))
+    if allocated==0 and discount>0 and len(binding)==1:
+        # Only a fully reconciled single-variant offer can prove allocation
+        # when Sapo omits total_discount on a line.
+        import scm_offer_receipts as bids
+        if bids.marker(order) and bids.release_ok(tx,order):
+            variant,price,qty,_=binding[0]
+            if own is None:own=orders._owned(tx,cid,owner=True)
+            if variant in own and row['created']>=own[variant]['created']:
+                allocated=own_discount=discount
+                binding[0]=(variant,price,qty,discount)
     if allocated!=discount or subtotal-allocated+ship!=total:return
     gross=sum(line['price']*line['quantity'] for line in row['lines'])-own_discount
     if not 0<=gross<=total-ship:return
@@ -273,6 +283,8 @@ def handle(engine,cid,owner,data):
         items=orders._owned(tx,target,owner=owner)
         now=db.now()
         projection=orders._project(order,items,now)
+        if projection and projection[0]['payment']=='paid' and not orders.offers.release_ok(tx,order):
+            projection[0]['payment']='review'
         scm_partner_stack.record(tx,target,order,projection,now)
         if projection:
             record(tx,target,order,projection,now,items=items)
@@ -280,7 +292,7 @@ def handle(engine,cid,owner,data):
             tx.do("UPDATE scma_revenue SET payment='review',checked=? WHERE cid=? AND oid=?",now,target,oid)
         if op=='recordPayout':
             import scm_winpay
-            require(scm_winpay.paid_group_ok(tx,oid,order),'changed')
+            require(scm_winpay.paid_group_ok(tx,oid,order) and orders.offers.release_ok(tx,order),'changed')
             row=tx.one(_STATEMENT+' AND r.oid=?',target,oid)
             if row['state'] not in ('due','paid'):
                 changed=True
