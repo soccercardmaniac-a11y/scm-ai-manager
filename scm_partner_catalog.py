@@ -305,8 +305,152 @@ def _write(db,row,c,method,path,body):
     return response
 
 
+def _slab_images(db,row,images):
+    """Only an attested imported lot can supply public media URLs to Sapo."""
+    from scm_desk import photo_bytes,photo_url
+    with db.tx() as tx:
+        d=tx.one('SELECT source,photos FROM scma_stock_draft WHERE cid=? AND opkey=?',
+                 row['cid'],row['opkey'])
+    if not d:return []
+    keys=json.loads(d['photos'])
+    require(_kind(row['token'])=='single' and 1<=len(images)<=4
+            and keys==[hashlib.sha256(raw).hexdigest() for raw in images]
+            and len(set(keys))==len(keys),'catalog_image')
+    sources=[]
+    for raw,key in zip(images,keys):
+        require(raw.startswith(b'\xff\xd8') and photo_bytes(db,d['source'],key,True)==raw,'catalog_image')
+        sources.append((key,photo_url(d['source'],key)))
+    return sources
+
+
+def _image_io(operation,request):
+    """Never leak URLs, credentials or provider response bodies to the logs."""
+    try:return request()
+    except Stop:raise
+    except Exception as exc:
+        status=getattr(getattr(exc,'response',None),'status_code',None)
+        status=status if type(status) is int and 100<=status<=599 else 0
+        print('SCM CATALOG IMAGE',operation,status,flush=True)
+        if operation!='read' and 400<=status<500 and status!=408:
+            return status
+        raise Stop('image_pending') from None
+
+
+def _publish_images(db,provider,c,row,product,images,sources):
+    pid=row['pid']
+    path='products/'+pid+'/images.json'
+    receipts=json.loads(row['receipts'])
+
+    def save_receipts(updates):
+        if updates!=receipts:
+            _advance(db,row,receipts=json.dumps(updates))
+            receipts.update(updates)
+
+    def image_count():
+        response=_image_io('read',lambda:provider.read(c,path,limit=100))
+        rows=response.get('images') if type(response) is dict else None
+        require(type(rows) is list and len(rows)<=len(images)
+                and all(type(img) is dict and str(img.get('position')) in ('1','2','3','4')
+                        for img in rows),'catalog_image')
+        seen=set()
+        checked=dict(receipts)
+        for n,img in enumerate(sorted(rows,key=lambda o:int(o['position'])),1):
+            src=img.get('src')
+            require(isinstance(src,str) and src,'catalog_image')
+            name=urlsplit(src).path.rsplit('/',1)[-1].lower()
+            image_id=canonical_id(img.get('id'))
+            receipt=receipts.get(str(n))
+            # A response lost after the POST may still be recovered by a
+            # product-specific GET with the exact filename or source hash.
+            known=name.startswith(product['alias']+'-'+str(n)+'.') or (
+                sources and name.startswith(sources[n-1][0]))
+            require(name and image_id and image_id not in seen and str(img['position'])==str(n)
+                    and canonical_id(img.get('product_id',pid))==pid and
+                    (receipt==image_id if receipt else known),'catalog_image')
+            seen.add(image_id)
+            checked[str(n)]=image_id
+        save_receipts(checked)
+        return len(rows)
+
+    count=image_count()
+    for n,photo in enumerate(images,1):
+        suffix='image-'+str(n)
+        src_marker='src-'+suffix
+        attachment_marker='attachment-'+suffix
+        rejected='rejected-'+suffix
+        legacy=bool(sources and row['pending']==suffix)
+        if count<n and legacy:
+            # The legacy uploader only used attachments. Require two GETs
+            # showing an empty slot before a single switch to URL import.
+            require(row['stage']=='uploading' and count==n-1 and not receipts.get(str(n)),'image_pending')
+            count=image_count()
+        if count<n:
+            require(row['pending']!=rejected,'catalog_image')
+            require(row['stage']=='uploading' and count==n-1 and not receipts.get(str(n))
+                    and (not row['pending'] or legacy),'image_pending')
+            methods=[]
+            if sources:methods.append((src_marker,dict(src=sources[n-1][1])))
+            if not legacy:
+                methods.append((attachment_marker,dict(attachment=base64.b64encode(photo).decode('ascii'),
+                                filename=product['alias']+'-'+str(n)+'.jpg',position=n)))
+            for marker,payload in methods:
+                _advance(db,row,pending=marker)
+                operation='src' if marker==src_marker else 'attachment'
+                response=_image_io(operation,lambda:_write(db,row,c,'POST',path,dict(image=payload)))
+                if type(response) is int:
+                    if response==429:
+                        # The request was explicitly rate-limited. Keep the legacy
+                        # guard intact, and require fresh readback on a later call.
+                        _advance(db,row,pending=suffix if legacy else None)
+                        raise Stop('image_pending')
+                    count=image_count()
+                    if count==n:break
+                    require(count==n-1 and not receipts.get(str(n)),'image_pending')
+                    # Never try a second transport after an ambiguous write.
+                    if response==422 and marker==src_marker and not legacy:continue
+                    _advance(db,row,pending=rejected)
+                    raise Stop('catalog_image')
+                try:uploaded=response.json().get('image') or {}
+                except (ValueError,AttributeError):uploaded={}
+                require(type(uploaded) is dict and canonical_id(uploaded.get('product_id',pid))==pid
+                        and str(uploaded.get('position',n))==str(n),'catalog_image')
+                image_id=canonical_id(uploaded.get('id'))
+                if image_id:
+                    require(image_id not in receipts.values(),'catalog_image')
+                    save_receipts({**receipts,str(n):image_id})
+                count=image_count()
+                require(count==n,'image_pending')
+                break
+        if row['pending'] in (suffix,src_marker,attachment_marker,rejected):
+            require(count>=n and receipts.get(str(n)),'image_pending')
+            _advance(db,row,pending=None)
+    return image_count
+
+
+def _create_product(db,row,c,product):
+    try:
+        response=_write(db,row,c,'POST','products.json',{'product':product})
+        return canonical_id(response.json()['product']['id'])
+    except Stop:raise
+    except Exception as exc:
+        res=getattr(exc,'response',None)
+        status=getattr(res,'status_code',None)
+        status=status if type(status) is int and 100<=status<=599 else 0
+        allowed={'base','product','name','alias','content','variants','tags','product_type','sku',
+                 'weight','weight_unit','grams','price','inventory_quantity','inventory_management'}
+        try:
+            errors=res.json().get('errors')
+            fields=sorted(allowed.intersection(errors)) if type(errors) is dict else []
+        except Exception:fields=[]
+        print('SCM CATALOG',json.dumps(dict(operation='create',status=status,fields=fields)),flush=True)
+        # An explicit quota rejection is the only safe reason to allow a new POST.
+        if status==429:_advance(db,row,stage='reserved')
+        raise Stop('service',503) from None
+
+
 def _publish(db,provider,c,row,values,images,*,actor=None):
     product=_payload(values,row['token'])
+    sources=_slab_images(db,row,images)
     single=_kind(row['token'])=='single'
     aliases={'single-cards' if single else 'accessories',values['category']}
     available=_collections(provider,c)
@@ -320,9 +464,8 @@ def _publish(db,provider,c,row,values,images,*,actor=None):
             require(existing.get('alias')!=product['alias'] and
                     (single or str(existing.get('name','')).casefold()!=product['name'].casefold()),'duplicate')
         _advance(db,row,stage='creating')
-        response=_write(db,row,c,'POST','products.json',{'product':product})
-        pid=canonical_id(response.json()['product']['id'])
-    elif row['stage']=='creating':
+        pid=_create_product(db,row,c,product)
+    elif row['stage']=='creating' and not row['pid']:
         # Ambiguous POST: only reconcile the recorded unpredictable marker, never repeat creation.
         candidates=[p for p in _pages(provider,c,'products') if p.get('alias')==product['alias']]
         require(len(candidates)==1,'review')
@@ -330,6 +473,8 @@ def _publish(db,provider,c,row,values,images,*,actor=None):
     else:
         pid=canonical_id(row['pid'])
     require(pid,'review')
+    if creating_now:
+        _advance(db,row,pid=pid)
     path='products/'+pid
 
     def inspect():
@@ -348,41 +493,7 @@ def _publish(db,provider,c,row,values,images,*,actor=None):
         return visible
 
     visible=inspect()
-    receipts=json.loads(row['receipts'])
-    def image_count():
-        rows=provider.read(c,path+'/images.json',limit=100).get('images')
-        require(type(rows) is list and len(rows)<=len(images),'review')
-        seen=set()
-        for n,img in enumerate(sorted(rows,key=lambda o:o['position']),1):
-            name=urlsplit(img.get('src','')).path.rsplit('/',1)[-1].lower()
-            image_id=canonical_id(img.get('id'))
-            receipt=receipts.get(str(n))
-            require(name and image_id and image_id not in seen and str(img['position'])==str(n)
-                    and canonical_id(img.get('product_id',pid))==pid
-                    and (receipt==image_id if receipt else name.startswith(product['alias']+'-'+str(n)+'.')),'review')
-            seen.add(image_id)
-        return len(rows)
-
-    count=image_count()
-    for n,photo in enumerate(images,1):
-        pending='image-'+str(n)
-        if count<n:
-            require(row['stage']=='uploading' and not row['pending'] and count==n-1,'review')
-            _advance(db,row,pending=pending)
-            payload=dict(attachment=base64.b64encode(photo).decode('ascii'),
-                         filename=product['alias']+'-'+str(n)+'.jpg',position=n)
-            response=_write(db,row,c,'POST',path+'/images.json',{'image':payload})
-            # Some Sapo stores rename attachment filenames. An exact response ID plus
-            # the product-specific GET is more reliable than guessing the CDN path.
-            uploaded=response.json().get('image') or {}
-            image_id=canonical_id(uploaded.get('id'))
-            require(canonical_id(uploaded.get('product_id',pid))==pid,'review')
-            if image_id:
-                receipts[str(n)]=image_id
-                _advance(db,row,receipts=json.dumps(receipts))
-            count=image_count()
-            require(count==n,'review')
-        if row['pending']==pending:_advance(db,row,pending=None)
+    image_count=_publish_images(db,provider,c,row,product,images,sources)
 
     def linked(collection):
         return any(canonical_id(e.get('product_id'))==pid and canonical_id(e.get('collection_id'))==collection

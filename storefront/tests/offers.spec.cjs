@@ -40,7 +40,9 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
   if(url.pathname==='/scm/offers'){
    const d=req.postDataJSON();assert.equal(d.proof.responses.length,2);
    calls.push(d);
-   if(['mine','inbox'].includes(d.op))return ok({now,owner:admin,items});
+   if(['mine','inbox'].includes(d.op))return ok({now,owner:admin,partnerReviews:!!policy.reviewer,
+    items:d.op==='inbox'&&policy.incoming?policy.incoming:items});
+   if(['accept','decline','counter'].includes(d.op)&&policy.reject)return ok({error:policy.reject});
    if(d.op==='settings'){
     assert.equal(admin,true);
     const hidden=policy.skip&&d.page===1&&!d.q;
@@ -58,9 +60,10 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
    }
    if(d.op==='create'&&policy.stale)return ok({error:'disabled'});
    if(d.op==='create')return ok({now,offer:{...entry,price:d.price,title:'<img src=x> Safe as text'}});
-   const first=items[0]||entry;
+   const first=policy.incoming?.find(o=>o.id===d.id)||items[0]||entry;
    if(d.op==='pay')return ok({now,offer:{...first,state:'accepted',rev:d.rev},...(manual?{manual:true}:{coupon:code})});
-   const state={counter:admin?'counter':'pending',accept:'accepted',decline:'declined',withdraw:'withdrawn',attach:'accepted'}[d.op];
+   const asShop=admin||policy.reviewer&&policy.incoming?.some(o=>o.id===d.id);
+   const state={counter:asShop?'counter':'pending',accept:'accepted',decline:'declined',withdraw:'withdrawn',attach:'accepted'}[d.op];
    return ok({now,offer:{...first,state,rev:first.rev+1,price:d.price||first.price,manual:false,suggested:null}})
   }
   if(url.pathname==='/cart.js')return ok(current==='empty'||current==='null'?{item_count:0,total_price:0,items:current==='null'?null:[]}:{item_count:1,total_price:35000,items:[{product_id:100656459,variant_id:current==='other'?999:222,quantity:1,line_price:35000}]});
@@ -260,4 +263,88 @@ test('Stale buyer cannot resubmit once product is disabled. Stale owner gets a f
  assert.equal(admin.calls.filter(c=>c.op==='configure').length,1);
  assert.equal(admin.calls.at(-1).op,'settings');
  assert.equal(await admin.page.getByRole('switch',{name:'Toploader'}).getAttribute('aria-checked'),'true')
+});
+
+test('Authorized partner switches from personal offers to warehouse replies without seeing customer or store controls',async t=>{
+ const incoming=[{...entry,customer:'55555'},{...entry,id:'B124',state:'accepted',manual:true,suggested:code}];
+ const {page,button,calls,fits,text}=await start(t,{account:true,width:320,items:[{...entry,id:'M1',title:'My purchase'}],
+   policy:{reviewer:true,incoming}});
+ await button('Rút đề nghị').waitFor();
+ assert.equal(await page.locator('a[href="#scm-offers-inbox"]').count(),0);
+ assert.equal(await page.getByText(/phản hồi đầu tiên/).count(),0);
+ await button('Quản lý trả giá').click();
+ await page.getByText(/phản hồi đầu tiên/).waitFor();
+ assert.equal(await text('My purchase').count(),0);
+ assert.equal(await button('Cài đặt trả giá').count(),0);
+ assert.equal(await button('Nhập mã ưu đãi Sapo').count(),0);
+ assert.equal(await button('Thanh toán').count(),0);
+ assert.equal(await button('Rút đề nghị').count(),0);
+ assert.doesNotMatch(await page.locator('dialog').innerText(),/55555|SCMO|My purchase/);
+ assert.equal(await fits(),true);
+ await button('Đề xuất giá khác').click();
+ const price=page.getByLabel('Mức giá mới');
+ await price.fill('28000');assert.equal(await button('Gửi đề nghị').isEnabled(),false);
+ await price.fill('31500');await button('Gửi đề nghị').click();
+ await text('Chờ khách').waitFor();
+ assert.deepEqual(calls.map(c=>c.op),['mine','inbox','counter']);
+ const {proof,...action}=calls.at(-1);
+ assert.deepEqual(action,{op:'counter',id:'B123',rev:1,price:31500});
+ await button('Trả giá của tôi').click();
+ await text('My purchase').waitFor();
+ assert.equal(await button('Rút đề nghị').count(),1);
+ assert.equal(await page.getByText(/phản hồi đầu tiên/).count(),0)
+});
+
+test('Partner direct inbox link accepts or declines without staff actions or checkout',async t=>{
+ for(const [op,buttonName,result] of [['accept','Accept','Accepted'],['decline','Decline','Declined']]){
+  const {page,button,calls,adds}=await start(t,{account:true,en:true,hash:'#scm-offers-inbox',
+    policy:{reviewer:true,incoming:[entry]}});
+  await page.getByText(/Only the first response counts/).waitFor();
+  await button(buttonName).click();
+  assert.equal(calls.length,1);
+  await button('Confirm').click();
+  await page.locator('article').getByText(result,{exact:true}).waitFor();
+  assert.deepEqual(calls.map(c=>c.op),['inbox',op]);
+  const {proof,...action}=calls.at(-1);
+  assert.deepEqual(action,{op,id:'B123',rev:1});
+  assert.equal(await button('Checkout').count(),0);
+  assert.equal(await button('Offer settings').count(),0);
+  assert.equal(await button('Confirm').count(),0);
+  assert.deepEqual(adds,[])
+ }
+});
+
+test('Shared replies discard stale decisions, refresh without a write, and clear the inbox on revocation',async t=>{
+ const policy={reviewer:true,incoming:[entry],reject:'changed'};
+ const {page,button,calls,text}=await start(t,{account:true,hash:'#scm-offers-inbox',policy});
+ await button('Chấp nhận').click();await button('Xác nhận').click();
+ await page.getByText(/Đề nghị vừa thay đổi/).waitFor();
+ assert.equal(await button('Xác nhận').count(),0);
+ policy.incoming=[{...entry,rev:2,state:'counter'}];
+ await button('Cập nhật').click();
+ await text('Chờ khách').waitFor();
+ assert.deepEqual(calls.map(c=>c.op),['inbox','accept','inbox']);
+ policy.incoming=[{...entry,rev:3}];policy.reject='forbidden';
+ await button('Cập nhật').click();
+ await button('Từ chối').click();
+ policy.reviewer=false;
+ await button('Xác nhận').click();
+ await page.getByText(/không có quyền/).waitFor();
+ assert.equal(await text('SCM Box').count(),0);
+ assert.equal(await button('Xác nhận').count(),0);
+ await button('Trả giá của tôi').click();
+ await text('Chưa có đề nghị nào ở mục này.').waitFor();
+ assert.equal(await button('Quản lý trả giá').count(),0);
+ assert.deepEqual(calls.map(c=>c.op),['inbox','accept','inbox','inbox','decline','mine'])
+});
+
+test('Inbox hash never implies a role or grants a partner shop settings',async t=>{
+ const denied=await start(t,{account:true,hash:'#scm-offers-inbox',items:[entry]});
+ await denied.page.getByText(/không có quyền/).waitFor();
+ assert.equal(await denied.button('Chấp nhận').count(),0);
+ assert.equal(await denied.text('SCM Box').count(),0);
+ const reviewer=await start(t,{account:true,hash:'#scm-offers-settings',policy:{reviewer:true,incoming:[entry]}});
+ await reviewer.button('Chấp nhận').waitFor();
+ assert.equal(await reviewer.button('Cài đặt trả giá').count(),0);
+ assert.deepEqual(reviewer.calls.map(c=>c.op),['inbox'])
 });

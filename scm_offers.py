@@ -39,6 +39,7 @@ CREATE UNIQUE INDEX IF NOT EXISTS scma_buy_active ON scma_buy_offer(cid,variant)
 CREATE INDEX IF NOT EXISTS scma_buy_customer ON scma_buy_offer(cid,updated);
 CREATE INDEX IF NOT EXISTS scma_buy_expiry ON scma_buy_offer(state,expires);
 CREATE INDEX IF NOT EXISTS scma_buy_variant ON scma_buy_offer(variant,state);
+CREATE INDEX IF NOT EXISTS scma_buy_product ON scma_buy_offer(product,updated);
 CREATE TABLE IF NOT EXISTS scma_buy_event(
  offer TEXT NOT NULL, rev INTEGER NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL,
  action TEXT NOT NULL, price INTEGER NOT NULL, PRIMARY KEY(offer,rev),
@@ -176,13 +177,13 @@ def _configure(engine,actor,data):
         return dict(now=now,enabled=value,rev=policy.revision(tx))
 
 
-def _public(r,shop=False):
+def _public(r,shop=False,*,reviewer=False):
     row={k:r[k] for k in ('id','product','variant','title','option','image','url','listed',
                           'price','state','side','rev','updated','expires')}
     if shop:
         row['customer']=r['cid']
         if r['oid']:row['order']=r['oid']
-    if r['state']=='accepted' and r['issue']=='manual':
+    if not reviewer and r['state']=='accepted' and r['issue']=='manual':
         row['manual']=True
         if shop:row['suggested']=r['code']
     return row
@@ -203,18 +204,33 @@ def _event(tx,actor,action,oid):
     return row
 
 
+# Use the exact same scope for inbox pagination and each reply. The warehouse
+# binding and variant mapping are server-side records, never client claims.
+_REVIEW_SCOPE="""o.cid<>? AND EXISTS (
+    SELECT 1 FROM scma_partner_product p
+     WHERE p.pid=o.product AND p.cid=? AND p.stage='published'
+       AND NOT EXISTS (SELECT 1 FROM scma_retail_hidden WHERE pid=p.pid)
+       AND EXISTS (SELECT 1 FROM json_each(CASE WHEN json_valid(p.variants) THEN p.variants ELSE '{}' END) v
+                   WHERE v.key=o.variant AND v.type='text' AND length(v.value)>0)
+)"""
+
+
 def _list(db,actor,owner,inbox,offset):
-    require(not inbox or owner,'forbidden',403)
     require(type(offset) is int and 0<=offset<=100000)
     with db.tx() as tx:
+        partner=not owner and policy.may_review(tx,actor)
+        require(not inbox or owner or partner,'forbidden',403)
         now=db.now()
         _expire(tx,now)
-        rows=tx.rows("""SELECT * FROM scma_buy_offer WHERE (?=1 OR cid=?)
+        scope,args=('o.cid=?',(actor,)) if not inbox else (
+            ('1',()) if owner else (_REVIEW_SCOPE,(actor,actor)))
+        rows=tx.rows("""SELECT o.* FROM scma_buy_offer o WHERE """+scope+"""
            ORDER BY CASE WHEN state=? OR (state='accepted' AND issue='manual') OR state='review'
            THEN 0 WHEN state IN ('accepted','pending','counter','ordered') THEN 1 ELSE 2 END,
-           updated DESC,id LIMIT ? OFFSET ?""",int(inbox),actor,
+           updated DESC,id LIMIT ? OFFSET ?""",*args,
            'pending' if inbox else 'counter',PAGE+1,offset)
-    return dict(owner=owner,now=now,items=[_public(row,inbox) for row in rows[:PAGE]],more=len(rows)>PAGE)
+    return dict(owner=owner,partnerReviews=partner,now=now,more=len(rows)>PAGE,
+                items=[_public(row,inbox and owner,reviewer=inbox and partner) for row in rows[:PAGE]])
 
 
 def _price(amount,ceiling):
@@ -253,7 +269,14 @@ def _check(tx,actor,owner,data,now):
     oid,rev,op=data['id'],data['rev'],data['op']
     require(type(oid) is str and ORDER_ID.fullmatch(oid) and type(rev) is int and rev>=1)
     row=tx.one('SELECT * FROM scma_buy_offer WHERE id=?',oid)
-    require(row and (owner or row['cid']==actor),'forbidden',403)
+    require(row,'forbidden',403)
+    reviewer=not owner and row['cid']!=actor
+    if reviewer:
+        require(op in ('accept','decline','counter') and policy.may_review(tx,actor)
+                and tx.one('SELECT 1 FROM scma_buy_offer o WHERE o.id=? AND '+_REVIEW_SCOPE,
+                           oid,actor,actor),'forbidden',403)
+    shop=owner or reviewer
+    if shop:require(row['cid']!=actor,'forbidden',403)
     require(row['expires']>now and row['state']!='expired','expired')
     require(row['rev']==rev,'changed')
     state=row['state']
@@ -263,8 +286,8 @@ def _check(tx,actor,owner,data,now):
     elif op=='withdraw':
         require(not owner and state in ('pending','counter'),'forbidden',403)
     else:
-        require(state==('pending' if owner else 'counter'),'forbidden',403)
-    return row
+        require(state==('pending' if shop else 'counter'),'forbidden',403)
+    return row,shop
 
 
 def _act(engine,actor,owner,data):
@@ -272,7 +295,7 @@ def _act(engine,actor,owner,data):
     op=data['op']
     # Signed account and exact version are checked before and after external reads.
     with db.tx() as tx:
-        row=_check(tx,actor,owner,data,db.now())
+        row,shop=_check(tx,actor,owner,data,db.now())
     info=None
     if op not in ('withdraw','decline'):
         info=_listing(engine,row['product'],row['variant'],row['cid'])
@@ -280,7 +303,7 @@ def _act(engine,actor,owner,data):
     with db.tx() as tx:
         now=db.now()
         _expire(tx,now)
-        row=_check(tx,actor,owner,data,now)
+        row,shop=_check(tx,actor,owner,data,now)
         oid=row['id']
         if op=='pay':
             if row['issue']=='manual':
@@ -291,10 +314,10 @@ def _act(engine,actor,owner,data):
             tx.do("UPDATE scma_buy_offer SET issue='creating',issued=? WHERE id=?",now,oid)
         else:
             if op=='counter':
-                price=_price(data['price'],row['listed'] if owner else row['price'])
-                require(not owner or price>row['price'],'price')
+                price=_price(data['price'],row['listed'] if shop else row['price'])
+                require(not shop or price>row['price'],'price')
                 tx.do("""UPDATE scma_buy_offer SET state=?,price=?,side=?,expires=? WHERE id=?""",
-                      'counter' if owner else 'pending',price,'shop' if owner else 'buyer',now+DAY,oid)
+                      'counter' if shop else 'pending',price,'shop' if shop else 'buyer',now+DAY,oid)
             elif op=='accept':
                 # Do not commit more live offers than the current physical stock.
                 # This is not an inventory adjustment; the native order deducts it once.
@@ -313,7 +336,7 @@ def _act(engine,actor,owner,data):
                 tx.do('UPDATE scma_buy_offer SET state=? WHERE id=?',
                       'declined' if op=='decline' else 'withdrawn',oid)
             tx.do('UPDATE scma_buy_offer SET rev=rev+1,updated=? WHERE id=?',now,oid)
-            return dict(now=now,offer=_public(_event(tx,actor,op,oid),owner))
+            return dict(now=now,offer=_public(_event(tx,actor,op,oid),owner,reviewer=shop and not owner))
     return _issue(engine,actor,row,now)
 
 

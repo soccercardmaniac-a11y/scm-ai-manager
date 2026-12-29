@@ -134,9 +134,11 @@ class Photos:
     def _bytes(self, pair, side):
         path = self._path(pair, side)
         require(not path.is_symlink() and path.is_file(), 'disk', 503)
+        from scm_desk import IMAGE_LIMIT
+        limit = IMAGE_LIMIT if pair.get('source')=='stock' else LIMIT
         with path.open('rb') as f:
-            raw = f.read(LIMIT+1)
-        require(len(raw) <= LIMIT and _digest(raw) == pair[side], 'disk', 503)
+            raw = f.read(limit+1)
+        require(len(raw) <= limit and _digest(raw) == pair[side], 'disk', 503)
         return raw
 
     def _published(self, code):

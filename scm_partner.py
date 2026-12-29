@@ -12,6 +12,7 @@ import scm_contact
 import scm_desk
 import scm_nonpayment
 import scm_partner_catalog as catalog
+import scm_offer_policy as offer_policy
 import scm_partner_orders as orders
 import scm_partner_finance as finance
 import scm_partner_stack as stack
@@ -175,6 +176,7 @@ def _permission(tx,cid,op,data,t,*,email_target=None):
             tx.do("INSERT INTO scma_partner_audit VALUES(?,?,'supplies_to_single',?)",cid,who,t)
     else:
         require(tx.do('UPDATE scma_partner SET active=0 WHERE cid=? AND active=1',who).rowcount==1,'changed')
+        offer_policy.reset_review(tx,who,cid,t)
     tx.do('DELETE FROM scma_access_preview WHERE cid=?',who)
     tx.do('DELETE FROM scma_partner_pair WHERE cid=?',who)
     tx.do('INSERT INTO scma_partner_audit VALUES(?,?,?,?)',cid,who,op,t)
@@ -259,6 +261,18 @@ def handle(secret,engine,info,data):
     db=engine.db
     op=data['op']
     import scm_stock_drafts as drafts
+    if op in ('previewGradeStock','syncGradeStock'):
+        require(owner,'forbidden',403)
+        require(scm_desk.ready(engine),'offline',503)
+        throttle('grade-stock:'+cid,20)
+        import scm_grade_stock
+        if op=='previewGradeStock':return scm_grade_stock.preview(engine,cid,data)
+        return scm_grade_stock.sync(engine,cid,data)
+    if op=='showDraftFor':
+        require(owner,'forbidden',403)
+        require(scm_desk.ready(engine) and engine.provider is not None,'offline')
+        throttle('partner-draft:'+cid,80)
+        return drafts.handle(engine,cid,data)
     if op in drafts.OPS:
         require(not owner,'forbidden',403)
         require(scm_desk.ready(engine) and engine.provider is not None,'offline')
@@ -301,14 +315,20 @@ def handle(secret,engine,info,data):
                                   FROM scma_partner p LEFT JOIN scma_partner_single s ON p.cid=s.cid
                                   ORDER BY p.active DESC,p.since DESC,p.cid""")
                 return dict(role='owner',capacity=_capacity(tx,db,t),partners=[dict(p,active=bool(p['active']),wide=False,
-                            finance=finance.summary(tx,p['id']),rating=stack.rating(tx,p['id'])) for p in people],
+                            finance=finance.summary(tx,p['id']),rating=stack.rating(tx,p['id']),
+                            **offer_policy.review_settings(tx,p['id'])) for p in people],
                             assignments=orders.owner_summary(tx,t),**scm_access.directory(tx,engine))
             if not active(tx,cid):return dict(role='member')
             p=require_partner(tx,cid)
             options=_categories(info,p['kind'])
             return dict(role='partner',name=p['name'],kind=p['kind'],rating=stack.rating(tx,cid),wide=False,categories=options,
+                        partnerReviews=offer_policy.may_review(tx,cid),shopOffers=offer_policy.shop_enabled(tx),
                         products=catalog.list_products(tx,cid),drafts=drafts.list_drafts(tx,cid),
                         lots=_lots(tx,cid,t),**catalog.offer_settings(tx,cid))
+        if op=='setOfferReviewer':
+            require(owner,'forbidden',403)
+            throttle('access:'+cid,24)
+            return offer_policy.configure_reviewer(tx,cid,data,t)
         if op in ('setProductOffers','setWarehouseOffers'):
             require(not owner,'forbidden',403)
             require(scm_desk.ready(engine),'offline')
@@ -319,7 +339,8 @@ def handle(secret,engine,info,data):
             who=data.get('id')
             p=_delegate(tx,cid,who)
             return dict(id=who,name=p['name'],kind=p['kind'],categories=_categories(info,p['kind']),
-                        drafts=drafts.list_drafts(tx,who),**catalog.offer_settings(tx,who))
+                        drafts=drafts.list_drafts(tx,who),publishedDrafts=drafts.published_drafts(tx,who),
+                        **catalog.offer_settings(tx,who))
         if op=='pair':
             require(not owner,'forbidden',403)
             throttle('supplies-pair:'+cid,6)

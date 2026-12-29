@@ -127,7 +127,7 @@ close.setAttribute('aria-label',t('Đóng','Close'));close.append(icon('close'))
 reload.setAttribute('aria-label',t('Cập nhật','Refresh'));reload.append(icon('refresh'));
 heading.append(brand,head);heading.style.marginRight='auto';topbar.append(heading,reload,close);
 notice.setAttribute('role','status');dialog.append(topbar,content,notice);root.append(dialog);
-let more=false,cursor=0,busy=false,controller,owner=false,inbox=false,timer,epoch,at,items=[],filter='open',revision=0;
+let more=false,cursor=0,busy=false,controller,owner=false,partnerReviews=false,inbox=false,timer,epoch,at,items=[],filter='open',revision=0;
 let refreshProduct;
 const now=()=>Math.floor(epoch+(performance.now()-at)/1000);
 const active=i=>['pending','counter','accepted'].includes(i.state);
@@ -142,7 +142,7 @@ function show(title,wide=false){
  dialog.scrollTop=0
 }
 function clear(){
- revision++;controller?.abort();clearInterval(timer);items=[];owner=inbox=more=false;cursor=0;busy=false;content.replaceChildren();notice.replaceChildren();
+ revision++;controller?.abort();clearInterval(timer);items=[];owner=partnerReviews=inbox=more=false;cursor=0;busy=false;content.replaceChildren();notice.replaceChildren();
  content.inert=reload.disabled=close.disabled=false;dialog.removeAttribute('aria-busy')
 }
 dialog.onclose=clear;
@@ -189,6 +189,21 @@ async function run(op,data,done){
    refreshProduct?.(false);
    show(actions.create);
    content.append(node('p',error.disabled,'note'),buttons(btn(mine,()=>load(false)),btn(t('Đóng','Close'),()=>dialog.close(),'main')));
+   return
+  }
+  if(inbox&&(e.message==='forbidden'||(e.message==='changed'&&['accept','decline','counter'].includes(op)))){
+   // A second reviewer may have responded, or the owner may have revoked
+   // this warehouse's access. Drop every stale control before a fresh read.
+   items=[];more=false;cursor=0;
+   show(incoming);
+   if(e.message==='forbidden'){
+    owner=partnerReviews=false;
+    content.append(node('p',error.forbidden,'note'),buttons(btn(mine,()=>load(false),'main')))
+   }else{
+    content.append(node('p',t('Đề nghị vừa thay đổi. Hãy cập nhật để xem phản hồi mới nhất.',
+     'This offer has changed. Refresh to see the latest response.'),'note'),
+     buttons(btn(t('Cập nhật','Refresh'),()=>load(true),'main')))
+   }
    return
   }
   notice.replaceChildren(node('span',Object.hasOwn(error,e.message)?error[e.message]:error.service));
@@ -299,10 +314,10 @@ function confirm(i,op){
 function card(i,ticks){
  const el=node('article',null,'basket'),meta=node('div',null,'row');
  const pill=node('span',inbox&&i.state==='pending'?t('Cần phản hồi','Needs reply'):inbox&&i.state==='counter'?t('Chờ khách','Waiting for buyer'):labels[i.state]||labels.review,'pill '+i.state);
- const who=inbox&&i.customer?t('Khách #','Buyer #')+i.customer+' · ':'';
+ const who=owner&&inbox&&i.customer?t('Khách #','Buyer #')+i.customer+' · ':'';
  meta.append(pill,node('span',who+vnDate(i.updated),'stamp'));el.append(meta,summary(i));
- if(i.state==='ordered')el.append(node('p',t('Đã tạo đơn. Hãy thanh toán theo QR của đơn hàng. Nếu đã chuyển khoản, đừng chuyển lại.','Order created. Use the QR on your order. Do not pay twice.'),'note'));
- if(i.state==='review')el.append(node('p',error.review,'note'));
+ if(!inbox&&i.state==='ordered')el.append(node('p',t('Đã tạo đơn. Hãy thanh toán theo QR của đơn hàng. Nếu đã chuyển khoản, đừng chuyển lại.','Order created. Use the QR on your order. Do not pay twice.'),'note'));
+ if(!inbox&&i.state==='review')el.append(node('p',error.review,'note'));
  if(i.state==='accepted'&&!inbox){
   el.append(node('small',t('Giá có hiệu lực 12 giờ. Sau khi đặt hàng, thanh toán QR trong 15 phút và trước khi hết hạn. ','Your price lasts 12 hours. Pay by QR within 15 minutes of ordering and before this offer expires. ')+stockNote))
  }
@@ -312,7 +327,7 @@ function card(i,ticks){
   if(inbox?i.price+1<i.listed:i.price>1)controls.append(btn(actions.counter,()=>form(i,'counter',()=>list())));
   controls.append(btn(actions.decline,()=>confirm(i,'decline'),'danger'))
  }else if(!inbox&&i.state==='pending')controls.append(btn(actions.withdraw,()=>confirm(i,'withdraw'),'link danger'));
- else if(i.state==='accepted'&&inbox&&i.manual&&validCode(i.suggested))controls.append(btn(t('Nhập mã ưu đãi Sapo','Enter Sapo coupon'),()=>attach(i),'main'));
+ else if(i.state==='accepted'&&owner&&inbox&&i.manual&&validCode(i.suggested))controls.append(btn(t('Nhập mã ưu đãi Sapo','Enter Sapo coupon'),()=>attach(i),'main'));
  else if(i.state==='accepted'&&!inbox)controls.append(btn(actions.pay,()=>pay(i),'main'));
  const update=count(i,el,()=>{pill.textContent=labels.expired;pill.className='pill';controls.remove()});
  if(update)ticks.push(update);
@@ -398,14 +413,20 @@ function settings(q='',page=1,previous=[],saved='',scroll=0){
 function list(message=''){
  show(inbox?incoming:mine,true);
  if(message)content.append(node('p',message,'note'));
- if(owner){
+ if(owner||partnerReviews){
   const tabs=node('nav');tabs.setAttribute('aria-label',t('Xem trả giá','Offer inbox'));
   for(const [asShop,label] of [[false,mine],[true,incoming]]){
    const b=btn(label,()=>{if(asShop!==inbox)load(asShop)});
    b.setAttribute('aria-pressed',String(inbox===asShop));tabs.append(b)
   }
-  const prefs=btn(settingsTitle,()=>settings(account?'':product));
-  prefs.prepend(icon('settings'));tabs.append(prefs);content.append(tabs)
+  if(owner){
+   const prefs=btn(settingsTitle,()=>settings(account?'':product));
+   prefs.prepend(icon('settings'));tabs.append(prefs)
+  }
+  content.append(tabs);
+  if(inbox&&partnerReviews)content.append(node('p',
+   t('Bạn và SCM đều có thể duyệt trả giá cho hàng của kho này. Hệ thống chỉ ghi nhận phản hồi đầu tiên.',
+    'You and SCM can both respond to offers on your items. Only the first response counts.'),'note'))
  }
  const open=items.filter(i=>active(i)&&!expired(i)||['review','ordered'].includes(i.state));
  const tabs=node('div',null,'tabs'),nav=node('nav'),grid=node('div',null,'grid');
@@ -447,6 +468,8 @@ async function load(asShop=false,append=false,prefs=false){
  const ok=await run(inbox?'inbox':'mine',append?{offset:cursor}:{},data=>{
   if(!Array.isArray(data.items))fail('service');
   owner=data.owner===true;
+  partnerReviews=!owner&&data.partnerReviews===true;
+  if(inbox&&!owner&&!partnerReviews)fail('forbidden');
   items=append?[...new Map([...items,...data.items].map(i=>[i.id,i])).values()]:data.items;
   cursor+=data.items.length;more=!!data.more&&data.items.length>0;
   if(!items.some(i=>active(i)&&!expired(i)||['review','ordered'].includes(i.state)))filter='all';

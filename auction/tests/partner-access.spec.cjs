@@ -26,6 +26,12 @@ async function portal(t,state=home(),width=1366){
    const {op,role}=body;
    if(op==='view')return json(state);
    if(op==='orders')return json({orders:[],now:1798550700,page:1});
+   if(op==='setOfferReviewer'){
+    const p=state.partners.find(x=>x.id===body.id);
+    if(p.reviewVersion!==body.version)return json({error:'changed'});
+    p.partnerReviews=body.enabled;
+    return json({id:p.id,partnerReviews:body.enabled,reviewVersion:++p.reviewVersion})
+   }
    if(op==='setWarehouseOffers'){
     state.warehouseOffers=body.enabled;
     return json({warehouseOffers:body.enabled,warehouseOfferVersion:++state.warehouseOfferVersion})
@@ -216,7 +222,7 @@ test('Per-item and whole-warehouse offer choices survive refresh, stay away from
    {id:'89',name:'Thẻ B',stage:'publishing',price:40000}]};
  const {page,button,calls,fits}=await portal(t,state,320);
  await button('Sản phẩm').click();
- const warehouse=page.getByLabel('Nhận trả giá cho kho'),item=page.getByLabel('Cho phép trả giá · Thẻ A');
+ const warehouse=page.getByLabel('Cho khách trả giá tại kho này'),item=page.getByLabel('Cho phép trả giá · Thẻ A');
  await item.waitFor();await fits();
  assert.equal(await page.locator('input[data-offer]').count(),2);
  assert.ok(await warehouse.isChecked());assert.ok(await item.isChecked());
@@ -252,4 +258,67 @@ test('SCM can opt out of offers before publishing for a partner even with a paus
  await button('Xem lại trước khi đăng').click();await page.getByText('Chỉ mua ngay',{exact:true}).waitFor();
  await button('Đăng lên website').click();await page.getByText('Đã đăng sản phẩm',{exact:true}).waitFor();
  assert.equal(calls.at(-1).op,'createProduct');assert.equal(calls.at(-1).partnerId,id);assert.equal(calls.at(-1).allowOffers,false)
+});
+
+test('Owner confirms review permission for exactly one active warehouse, independently of intake',async t=>{
+ const state=home();
+ state.partners=[{id,kind:'single',active:true,partnerReviews:false,reviewVersion:1,name:'Kho 1'},
+  {id:'32',kind:'supplies',active:true,partnerReviews:false,reviewVersion:2,name:'Kho 2'},
+  {id:'33',kind:'single',active:false,partnerReviews:false,reviewVersion:4,name:'Kho đã thu hồi'}];
+ const {page,calls,button,fits,snap}=await portal(t,state,320);
+ const box=page.getByLabel('Cho đối tác cùng duyệt trả giá · Kho 1');
+ assert.equal(await page.locator('[data-reviewer]').count(),2);
+ assert.equal(await page.locator('input[data-offer]').count(),0);
+ await fits();await box.click();
+ const dialog=page.getByRole('dialog');
+ assert.ok((await dialog.innerText()).includes('#'+id));assert.match(await dialog.innerText(),/phản hồi đầu tiên/);
+ assert.ok(await dialog.evaluate(el=>el.scrollWidth<=el.clientWidth));
+ await button('Quay lại').click();assert.equal(calls.length,1);
+ assert.equal(await box.isChecked(),false);
+ await box.click();await button('Cho phép cùng duyệt').click();
+ await page.getByText('SCM và đối tác cùng duyệt trả giá cho kho này.').waitFor();
+ assert.deepEqual(calls.at(-1),{op:'setOfferReviewer',confirm:'setOfferReviewer',enabled:true,id,version:1,proof});
+ assert.equal(await box.isChecked(),true);
+ assert.equal(await page.getByLabel('Cho đối tác cùng duyệt trả giá · Kho 2').isChecked(),false);
+ await fits();await snap('review-owner');
+ await box.click();await button('Chỉ SCM duyệt').click();
+ await page.getByText('Chỉ SCM duyệt trả giá cho kho này.').waitFor();
+ assert.deepEqual(calls.at(-1),{op:'setOfferReviewer',confirm:'setOfferReviewer',enabled:false,id,version:2,proof});
+ assert.equal(await box.isChecked(),false);
+ state.partners[0].reviewVersion=8;
+ await box.click();await button('Cho phép cùng duyệt').click();
+ await page.getByText('Trạng thái vừa thay đổi. Hãy cập nhật lại.').waitFor();
+ assert.equal(calls.at(-1).op,'view');
+ assert.equal(await box.isChecked(),false)
+});
+
+test('Warehouse intake and shop pause never grant reviewer rights or remove the authorized inbox',async t=>{
+ const state={role:'partner',name:'Kho A',kind:'single',categories:['single-cards'],partnerReviews:false,shopOffers:true,
+  warehouseOffers:true,warehouseOfferVersion:0,lots:[],products:[]};
+ const {page,button,calls,fits,snap}=await portal(t,state,320);
+ await button('Sản phẩm').click();
+ const intake=page.getByLabel('Cho khách trả giá tại kho này');
+ const inbox=page.locator('a[href="/account#scm-offers-inbox"]');
+ await intake.waitFor();await fits();
+ assert.equal(await page.locator('input[data-reviewer]').count(),0);
+ assert.equal(await inbox.count(),0);
+ assert.match(await page.locator('[data-intake]').innerText(),/Chỉ SCM duyệt/);
+ state.shopOffers=false;state.partnerReviews=true;
+ await button('Làm mới').click();
+ await inbox.waitFor();await fits();
+ assert.match(await page.locator('[data-intake]').innerText(),/SCM đang tạm dừng/);
+ assert.match(await page.locator('[data-intake]').innerText(),/Bạn và SCM đều có thể duyệt/);
+ assert.equal(await intake.isChecked(),true);
+ await intake.click();
+ await page.getByText('Đã lưu. SCM vẫn tạm dừng nhận trả giá toàn shop.').waitFor();
+ assert.equal(await intake.isChecked(),false);
+ assert.equal(await inbox.count(),1);
+ await snap('review-partner');
+ assert.deepEqual(calls.at(-1),{op:'setWarehouseOffers',confirm:'setWarehouseOffers',version:0,enabled:false,proof});
+ state.partnerReviews=false;
+ await button('Làm mới').click();
+ await page.getByText(/Chỉ SCM duyệt/).waitFor();
+ assert.equal(await inbox.count(),0);
+ assert.equal(await intake.isChecked(),false);
+ assert.equal(calls.some(r=>r.op==='setOfferReviewer'),false)
 });

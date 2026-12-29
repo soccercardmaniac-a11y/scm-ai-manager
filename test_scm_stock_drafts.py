@@ -5,7 +5,11 @@ from copy import deepcopy
 from types import SimpleNamespace
 from unittest import TestCase
 from unittest.mock import patch
+import base64
+import httpx
+import json
 
+import scm_desk
 import scm_identity as auth
 import scm_offer_policy as policy
 import scm_partner
@@ -23,13 +27,17 @@ class Catalog:
         self.images=[]
         self.collects=[]
         self.timeout=None
+        self.reject=[]
+        self.reads=0
 
     def client(self):
         return nullcontext(self)
 
     def read(self,c,path,**params):
         if path=='products/70.json':return dict(product=deepcopy(self.products[0]))
-        if path=='products/70/images.json':return dict(images=deepcopy(self.images))
+        if path=='products/70/images.json':
+            self.reads+=1
+            return dict(images=deepcopy(self.images))
         if params['page']>1:return {path.split('.')[0]:[]}
         if path=='custom_collections.json':return dict(custom_collections=[dict(id=22,alias='single-cards')])
         if path=='products.json':return dict(products=deepcopy(self.products))
@@ -49,8 +57,16 @@ class Catalog:
             result=dict(product=p)
         elif (method,path)==('POST','products/70/images.json'):
             img=json['image']
-            assert img['attachment'] and not self.images
-            photo=dict(id=72,position=img['position'],product_id=70,src='https://cdn.test/'+img['filename'])
+            if self.reject:
+                httpx.Response(self.reject.pop(0),request=httpx.Request('POST','https://fake.invalid/')).raise_for_status()
+            position=len(self.images)+1
+            if 'src' in img:
+                assert set(img)=={'src'} and img['src'].startswith(scm_desk.SERVICE+'/media/SCM-')
+                filename=img['src'].rsplit('/',1)[1]
+            else:
+                assert img['attachment'] and img['position']==position
+                filename=img['filename']
+            photo=dict(id=71+position,position=position,product_id=70,src='https://cdn.test/'+filename)
             self.images.append(photo)
             result=dict(image=photo)
         elif (method,path)==('POST','collects.json'):
@@ -204,3 +220,134 @@ class PartnerDrafts(TestCase):
                 with self.assertRaises(auth.Stop):self.call('setVisibility',id='70',visible=True)
         self.assertEqual(len(self.api.writes),1)
         self.assertFalse(self.api.products[0]['published_on'])
+
+    def uploads(self):
+        return [body['image'] for method,path,body in self.api.writes if path.endswith('/images.json')]
+
+    def test_creation_receipt_saved_before_inspection(self):
+        args=self.priced()
+        read=self.api.read
+        def broken(c,path,**kw):
+            if path=='products/70.json':raise TimeoutError()
+            return read(c,path,**kw)
+        with patch.object(self.api,'read',side_effect=broken),self.assertRaisesRegex(auth.Stop,'service'):
+            self.call('showDraft',**args)
+        with self.db.tx() as tx:
+            self.assertEqual(tx.one('SELECT pid,stage FROM scma_partner_product'),dict(pid='70',stage='creating'))
+        self.assertTrue(self.call('showDraft',**args)['published'])
+        self.assertEqual(len(self.api.products),1)
+
+    def test_create_only_explicit_quota_can_restart_and_errors_are_redacted(self):
+        args=self.priced()
+        def reject(*a,**kw):
+            httpx.Response(status,request=httpx.Request('POST','https://private.invalid/'),
+                           json={'errors':{'sku':'private','private':'x'}}).raise_for_status()
+        for status,stage in ((429,'reserved'),(422,'creating')):
+            with patch.object(self.api,'request',side_effect=reject),patch('builtins.print') as log:
+                with self.assertRaisesRegex(auth.Stop,'service'):self.call('showDraft',**args)
+                self.assertEqual(self.publication()['stage'],stage)
+                self.assertNotIn('private',str(log.call_args))
+                self.assertIn('sku',str(log.call_args))
+        with self.assertRaisesRegex(auth.Stop,'review'):self.call('showDraft',**args)
+        self.assertFalse(self.api.products)
+
+    def publication(self):
+        with self.db.tx() as tx:
+            return tx.one('SELECT stage,pending,receipts FROM scma_partner_product')
+
+    def legacy_upload(self):
+        """Reproduce an incomplete pre-upgrade attachment on an existing hidden product."""
+        args=self.priced()
+        with patch('scm_partner_catalog._publish_images',side_effect=auth.Stop('image_pending')):
+            with self.assertRaises(auth.Stop):self.call('showDraft',**args)
+        with self.db.tx() as tx:
+            tx.do("UPDATE scma_partner_product SET pending='image-1' WHERE stage='uploading'")
+        self.assertEqual(self.publication()['pending'],'image-1')
+        return args
+
+    def test_recover_legacy_once_without_new_product_and_confirm_each_image(self):
+        raw=bytearray(base64.b64decode(fixture.fixture.PHOTO))
+        raw[25]=4
+        with self.db.tx() as tx:
+            src=self.lots[0]
+            keys=json.loads(tx.one('SELECT photos FROM scma_item WHERE id=?',src)['photos'])
+            keys.append(scm_desk.store_photo(self.db,bytes(raw)))
+            tx.do('UPDATE scma_item SET photos=? WHERE id=?',json.dumps(keys),src)
+            tx.do('UPDATE scma_stock_draft SET photos=? WHERE source=?',json.dumps(keys),src)
+        args=self.legacy_upload()
+        post=self.api.request
+        def check_reads(*args,**kwargs):
+            if not self.uploads():self.assertGreaterEqual(self.api.reads,2)
+            return post(*args,**kwargs)
+        with patch.object(self.api,'request',side_effect=check_reads):
+            self.assertTrue(self.call('showDraft',**args)['published'])
+        self.assertTrue(self.call('showDraft',**args)['published'])
+        self.assertEqual(self.uploads(),[dict(src=scm_desk.photo_url(src,key)) for key in keys])
+        self.assertEqual(json.loads(self.publication()['receipts']),{'1':'72','2':'73'})
+        self.assertEqual(len(self.api.products),1)
+
+    def test_recover_legacy_one_attempt_only_without_repeating_rejected_attachment(self):
+        args=self.legacy_upload()
+        self.api.reject=[422]
+        for _ in range(2):
+            with self.assertRaisesRegex(auth.Stop,'catalog_image'):self.call('showDraft',**args)
+        self.assertEqual(self.uploads(),[dict(src=self.rows[0]['photo'])])
+        self.assertEqual(self.publication()['pending'],'rejected-image-1')
+        self.assertFalse(self.api.products[0]['published_on'])
+
+    def test_no_replacement_of_legacy_upload_with_receipt_or_foreign_photo(self):
+        args=self.legacy_upload()
+        with self.db.tx() as tx:
+            tx.do('UPDATE scma_partner_product SET receipts=?',json.dumps({'1':'72'}))
+        with self.assertRaisesRegex(auth.Stop,'image_pending'):self.call('showDraft',**args)
+        self.api.images.append(dict(id=73,position=1,product_id=70,src='https://cdn.test/other.jpg'))
+        with self.assertRaisesRegex(auth.Stop,'catalog_image'):self.call('showDraft',**args)
+        self.assertFalse(self.uploads())
+        self.assertFalse(self.api.products[0]['published_on'])
+
+    def test_definitive_src_rejection_allows_one_confirmed_attachment(self):
+        self.api.reject=[422]
+        self.assertTrue(self.call('showDraft',**self.priced())['published'])
+        source,attachment=self.uploads()
+        self.assertEqual(source,dict(src=self.rows[0]['photo']))
+        self.assertTrue(attachment['attachment'])
+        self.assertEqual((len(self.api.images),attachment['position']),(1,1))
+
+    def test_missing_src_response_reconciles_exact_hash_and_persists_receipt(self):
+        self.api.timeout='products/70/images.json'
+        args=self.priced()
+        with self.assertRaisesRegex(auth.Stop,'image_pending'):self.call('showDraft',**args)
+        photo=self.api.images[0]
+        for change in [dict(position=2),dict(product_id=71),dict(src='https://cdn.test/unknown.jpg')]:
+            with patch.dict(photo,change),self.assertRaisesRegex(auth.Stop,'catalog_image'):
+                self.call('showDraft',**args)
+        self.assertTrue(self.call('showDraft',**args)['published'])
+        self.assertEqual(json.loads(self.publication()['receipts']),{'1':'72'})
+        self.assertEqual(len(self.uploads()),1)
+
+    def test_uncertain_write_never_repeats_or_falls_back_on_ambiguous_error(self):
+        self.api.reject=[503]
+        args=self.priced()
+        for _ in range(2):
+            with self.assertRaisesRegex(auth.Stop,'image_pending'):self.call('showDraft',**args)
+        self.assertEqual(len(self.uploads()),1)
+        self.assertEqual(self.publication()['pending'],'src-image-1')
+        self.assertFalse(self.api.products[0]['published_on'])
+
+    def test_explicit_rate_limit_permits_later_retry_after_readback(self):
+        args=self.priced()
+        self.api.reject=[429]
+        with self.assertRaisesRegex(auth.Stop,'image_pending'):self.call('showDraft',**args)
+        self.assertIsNone(self.publication()['pending'])
+        self.assertEqual((len(self.uploads()),len(self.api.images)),(1,0))
+        self.assertTrue(self.call('showDraft',**args)['published'])
+        self.assertEqual((len(self.api.products),len(self.api.images)),(1,1))
+
+    def test_legacy_quota_keeps_original_guard_on_retry(self):
+        args=self.legacy_upload()
+        self.api.reject=[429,422]
+        with self.assertRaisesRegex(auth.Stop,'image_pending'):self.call('showDraft',**args)
+        self.assertEqual(self.publication()['pending'],'image-1')
+        with self.assertRaisesRegex(auth.Stop,'catalog_image'):self.call('showDraft',**args)
+        self.assertEqual(self.uploads(),[dict(src=self.rows[0]['photo'])]*2)
+        self.assertFalse(self.api.images)

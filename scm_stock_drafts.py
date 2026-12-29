@@ -64,12 +64,21 @@ def import_slab(tx,cid,item,stock_code,now):
 
 def list_drafts(tx,cid):
     from scm_desk import photo_url
-    rows=tx.rows("""SELECT d.*,p.stage FROM scma_stock_draft d LEFT JOIN scma_partner_product p
+    rows=tx.rows("""SELECT d.*,p.stage,p.pending,p.pid FROM scma_stock_draft d LEFT JOIN scma_partner_product p
                     ON p.opkey=d.opkey AND p.cid=d.cid WHERE d.cid=?
                     AND (p.stage IS NULL OR p.stage<>'published') ORDER BY d.created,d.rowid""",cid)
     return [dict(id=r['draft'],stockCode=r['code'],name=r['name'],price=r['price'],
                  allowOffers=bool(r['offers']),photo=photo_url(r['source'],json.loads(r['photos'])[0]),
-                 version=r['rev'],locked=bool(r['stage'])) for r in rows]
+                 version=r['rev'],locked=bool(r['stage']),stage=r['stage'],hasProduct=bool(r['pid']),
+                 awaitingImage='image' in (r['pending'] or '')) for r in rows]
+
+
+def published_drafts(tx,cid):
+    return [dict(stockCode=r['code'],name=r['name'],price=r['price'],url=catalog._url(r))
+            for r in tx.rows("""SELECT d.code,p.name,p.stage,p.price,p.token FROM scma_stock_draft d
+             JOIN scma_partner_product p ON p.cid=d.cid AND p.opkey=d.opkey WHERE d.cid=?
+             AND p.stage='published' AND NOT EXISTS (SELECT 1 FROM scma_retail_hidden WHERE pid=p.pid)
+             ORDER BY d.created DESC,d.rowid LIMIT 200""",cid)]
 
 
 def _draft(tx,cid,item):
@@ -105,13 +114,16 @@ def _check_remote(engine,lots):
         verify_closed(engine,lot)
 
 
-def _show(engine,cid,data):
+def _show(engine,cid,data,*,actor=None):
     from scm_desk import photo_bytes
     db=engine.db
     with db.tx() as tx:
         catalog._role(tx,cid,'single')
         row=_draft(tx,cid,data)
         require(row['price'],'invalid')
+        if actor is not None:
+            require(actor!=cid and type(data['price']) is int and data['price']==row['price']
+                    and data['allowOffers'] is bool(row['offers']),'changed')
         if row['stage']=='published':
             return dict(saved=True,published=True,id=row['pid'])
         checks=_evidence(tx,row['source'])
@@ -129,7 +141,7 @@ def _show(engine,cid,data):
     record=catalog._reserve(db,cid,row['opkey'],values,digest,'single',keys,draft_version=row['rev'])
     if record['stage']!='published':
         with engine.provider.client() as client:
-            catalog._publish(db,engine.provider,client,record,values,images)
+            catalog._publish(db,engine.provider,client,record,values,images,actor=actor)
     return dict(saved=True,published=True,id=record['pid'])
 
 
@@ -185,12 +197,22 @@ def _visibility(engine,cid,pid,visible):
 
 def handle(engine,cid,data):
     op=data['op']
-    fields={'saveDraftPrices':{'rows'},'showDraft':{'id','version'},'setVisibility':{'id','visible'}}[op]
+    fields={'saveDraftPrices':{'rows'},'showDraft':{'id','version'},'setVisibility':{'id','visible'},
+            'showDraftFor':{'partnerId','id','version','price','allowOffers'}}[op]
     require(data.get('confirm')==op and data.keys()==fields|{'op','confirm','proof'},'confirm')
     if op=='saveDraftPrices':
         with engine.db.tx() as tx:return _prices(tx,cid,data['rows'])
     require(catalog._busy.acquire(blocking=False),'service',503)
     try:
+        if op=='showDraftFor':
+            from scm_partner import _delegate
+            who=data['partnerId']
+            with engine.db.tx() as tx:
+                require(_delegate(tx,cid,who)['kind']=='single','forbidden',403)
+            result=_show(engine,who,data,actor=cid)
+            with engine.db.tx() as tx:
+                tx.do('INSERT INTO scma_partner_audit VALUES(?,?,?,?)',cid,who,'list_slab_'+result['id'],engine.db.now())
+            return result
         if op=='showDraft':return _show(engine,cid,data)
         return _visibility(engine,cid,data['id'],data['visible'])
     except Stop:raise

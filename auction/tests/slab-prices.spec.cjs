@@ -23,7 +23,13 @@ async function portal(t,state=partner(),opts={}){
   if(url.pathname==='/scm/auction/partner'){
    const body=req.postDataJSON(),{op,id,visible}=body;calls.push(body);
    if(op==='view')return json(state);
-   if(op==='catalogFor')return json({...state.partners[0],drafts:opts.drafts});
+   if(op==='catalogFor')return json({...state.partners[0],drafts:opts.drafts,publishedDrafts:opts.live||[]});
+   if(op==='showDraftFor'&&opts.live){
+    const d=opts.drafts.find(x=>x.id===id);
+    opts.live.push({...d,url:'https://scmhobbystore.com/the-le'});
+    opts.drafts=opts.drafts.filter(x=>x.id!==id);
+    return json({saved:true,published:true})
+   }
    if(op==='orders')return json({orders:[],page:1});
    if(op==='saveDraftPrices'){
     if(opts.stale)return json({error:'changed'});
@@ -127,7 +133,7 @@ test('Pending visibility offers only the previous action again and suppresses th
  opts.uncertain=false;await hide();await page.getByText('Đã ẩn sản phẩm.').waitFor();
  assert.deepEqual(calls.filter(r=>r.op==='setVisibility').map(r=>r.visible),[false,false])
 });
-test('Owner can inspect hidden draft names and codes but cannot price or publish as the partner',async t=>{
+test('Owner can inspect unpriced drafts but cannot price or publish them',async t=>{
  const state={role:'owner',partners:[{id:'25',active:true,name:'Kho',kind:'single'}],staff:[],gradingReady:true,lookupReady:true};
  const {page,calls,button}=await portal(t,state,{drafts:[draft(1),{...draft(2),photo:'https://untrusted.test/x'}]});
  await button('Xem slab ẩn').click();await page.getByText('Slab chờ đăng (2)').waitFor();
@@ -135,6 +141,19 @@ test('Owner can inspect hidden draft names and codes but cannot price or publish
  assert.match(await page.locator('main').innerText(),/S2/);
  assert.equal(await page.locator('input,textarea,img,#hack').count(),0);
  assert.equal(await button('Hiện đã chọn').count(),0)
+});
+test('Owner recovery shows stage and keeps exact partner prices, offer flag and revision',async t=>{
+ const state={role:'owner',partners:[{id:'25',active:true,name:'Kho',kind:'single'}],staff:[],gradingReady:true,lookupReady:true};
+ const {page,calls,button}=await portal(t,state,{live:[],drafts:[draft(1),{...draft(2),price:94000,version:5,allowOffers:false,locked:true,awaitingImage:true}]});
+ await button('Xem slab ẩn').click();
+ await page.getByText('Sapo chưa xác nhận đủ ảnh').waitFor();
+ await button('Đăng 1 thẻ đã có giá').click();
+ assert.equal(calls.filter(r=>r.op==='showDraftFor').length,0);
+ await page.getByText(/Chỉ mua ngay/).waitFor();
+ await button('Xác nhận đăng bán').click();
+ await page.getByText('Slab đã đăng bán (1)').waitFor();
+ assert.deepEqual(calls.filter(r=>r.op==='showDraftFor'),[{op:'showDraftFor',partnerId:'25',id:'d2',price:94000,version:5,allowOffers:false,confirm:'showDraftFor',proof}]);
+ assert.equal(await button('Đăng thẻ đầu tiên').count(),0);
 });
 test('The maximum selection is 100 and auction view never exposes retail actions',async t=>{
  const state=partner();state.drafts=Array.from({length:101},(_,k)=>draft(k+1));
