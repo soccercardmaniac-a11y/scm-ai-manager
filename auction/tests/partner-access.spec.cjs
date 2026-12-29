@@ -20,11 +20,23 @@ async function portal(t,state=home(),width=1366){
   const json=body=>route.fulfill({headers,json:body});
   if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
   if(url.pathname==='/dau-gia')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><style>body{margin:0}'+read('bid.css')+'</style><section id="scm-live"><div class="sl-wrap"><div id="host"></div></div></section><script type="module">import {mount} from "/partner.js"; mount(document.querySelector("#host"),async force=>({fresh:force}))</script>'});
-  if(url.pathname==='/partner.js')return route.fulfill({contentType:'text/javascript',body:read('partner.js').replace('__PARTNER_CSS__',()=>JSON.stringify(read('partner.css')))});
+  if(url.pathname==='/partner.js')return route.fulfill({contentType:'text/javascript',body:'const compress=async()=>"ZmFrZQ==";\n'+read('partner.js').replace('__PARTNER_CSS__',()=>JSON.stringify(read('partner.css')))});
   if(url.pathname==='/scm/auction/partner'){
    const body=req.postDataJSON();calls.push(body);
    const {op,role}=body;
    if(op==='view')return json(state);
+   if(op==='orders')return json({orders:[],now:1798550700,page:1});
+   if(op==='setWarehouseOffers'){
+    state.warehouseOffers=body.enabled;
+    return json({warehouseOffers:body.enabled,warehouseOfferVersion:++state.warehouseOfferVersion})
+   }
+   if(op==='setProductOffers'){
+    const p=state.products.find(x=>x.id===body.id);
+    p.allowOffers=body.enabled;
+    return json({id:p.id,allowOffers:p.allowOffers,offerVersion:++p.offerVersion})
+   }
+   if(op==='catalogFor')return json({...state.partners[0],warehouseOffers:false,warehouseOfferVersion:1,categories:['accessories']});
+   if(op==='createProduct')return json({published:true});
    if(op==='lookupEmail'){
     if(state.lookup)return json(state.lookup);
     const partner=state.partners.find(p=>p.id===id),roles=state.staff.filter(s=>s.id===id).map(s=>s.role);
@@ -43,7 +55,7 @@ async function portal(t,state=home(),width=1366){
   errors.push(req.method()+' '+url.pathname);return route.abort()
  });
  await page.goto('https://shop.test/dau-gia?doi-tac=1#phan-quyen');
- await page.locator('main:not([inert]) section').first().waitFor();
+ await page.locator(state.role==='partner'?'main:not([inert]) nav':'main:not([inert]) section').first().waitFor();
  const button=name=>page.getByRole('button',{name,exact:true});
  const input=page.getByLabel('Email tài khoản SCM');
  const lookup=async()=>{
@@ -178,4 +190,49 @@ test('Previously approved photo staff without profile details can be identified 
  assert.equal(await page.locator('[data-action=revokeStaff]').count(),1);
  assert.equal(await page.locator('[data-action=revokeStaff]').getAttribute('data-role'),'shipping');
  assert.ok(await button('Tra cứu tài khoản').isDisabled())
+});
+
+test('Per-item and whole-warehouse offer choices survive refresh, stay away from auctions and drafts',async t=>{
+ const state={role:'partner',name:'Kho thẻ',kind:'single',categories:['single-cards'],warehouseOffers:true,warehouseOfferVersion:0,
+  lots:[{id:'SCM-1',title:'Thẻ đấu giá',opening:0,end:1798550800}],
+  products:[{id:'88',name:'Thẻ A',stage:'published',price:35000,allowOffers:true,offerVersion:0},
+   {id:'89',name:'Thẻ B',stage:'publishing',price:40000}]};
+ const {page,button,calls,fits}=await portal(t,state,320);
+ await button('Sản phẩm').click();
+ const warehouse=page.getByLabel('Nhận trả giá cho kho'),item=page.getByLabel('Cho phép trả giá · Thẻ A');
+ await item.waitFor();await fits();
+ assert.equal(await page.locator('input[data-offer]').count(),2);
+ assert.ok(await warehouse.isChecked());assert.ok(await item.isChecked());
+ await item.click();await page.getByText('Đã lưu lựa chọn trả giá.').waitFor();
+ assert.deepEqual(calls.at(-1),{op:'setProductOffers',confirm:'setProductOffers',enabled:false,id:'88',version:0,proof});
+ await warehouse.click();await page.getByText('Đã tạm dừng nhận trả giá cho kho.').waitFor();
+ assert.deepEqual(calls.at(-1),{op:'setWarehouseOffers',confirm:'setWarehouseOffers',version:0,enabled:false,proof});
+ await button('Làm mới').click();
+ await page.locator('main:not([inert]) input[data-offer="warehouse"]').waitFor();
+ assert.equal(await item.isChecked(),false);assert.equal(await warehouse.isChecked(),false);
+ await warehouse.click();await page.getByText('Đã bật lại theo lựa chọn của từng sản phẩm.').waitFor();
+ assert.ok(await warehouse.isChecked());assert.equal(await item.isChecked(),false);
+ await button('Đấu giá').click();await button('Tạo phiên đấu giá').click();
+ await page.getByLabel('Tên sản phẩm').waitFor();
+ assert.equal(await page.locator('input[data-offer],input[name=allowOffers]').count(),0);
+ await button('Quay lại kho').click();await button('Sản phẩm').click();await button('Đăng sản phẩm').click();
+ assert.ok(await page.getByLabel('Cho phép trả giá',{exact:true}).isChecked());
+ await fits()
+});
+
+test('SCM can opt out of offers before publishing for a partner even with a paused warehouse',async t=>{
+ const state=home();state.partners=[{id,kind:'supplies',name:'Kho B',active:true}];
+ const {page,button,calls,fits}=await portal(t,state,360);
+ await button('Đăng sản phẩm hộ').click();
+ const allow=page.getByLabel('Cho phép trả giá',{exact:true});
+ await allow.waitFor();await fits();
+ assert.ok(await allow.isChecked());
+ await allow.uncheck();
+ await page.locator('[name=name]').fill('Toploader');
+ for(const [key,value] of [['price','35000'],['stock','2'],['grams','10']])await page.locator('[name='+key+']').fill(value);
+ await page.locator('input[type=file]').setInputFiles({name:'cart.jpg',mimeType:'image/jpeg',buffer:Buffer.from('synthetic')});
+ await page.locator('#photos figure').waitFor();
+ await button('Xem lại trước khi đăng').click();await page.getByText('Chỉ mua ngay',{exact:true}).waitFor();
+ await button('Đăng lên website').click();await page.getByText('Đã đăng sản phẩm',{exact:true}).waitFor();
+ assert.equal(calls.at(-1).op,'createProduct');assert.equal(calls.at(-1).partnerId,id);assert.equal(calls.at(-1).allowOffers,false)
 });

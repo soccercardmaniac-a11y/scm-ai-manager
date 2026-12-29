@@ -524,13 +524,54 @@ const paths={
    await api('orderState',{id:o.id,state:next},true);
    await orders(page);tell('Đã cập nhật đơn hàng.','good')
   }
+  function offerControl(item){
+   if(item){
+    if(item.stage!=='published'||typeof item.allowOffers!=='boolean'||!Number.isSafeInteger(item.offerVersion))return '';
+    return `<label class="choice"><input type="checkbox" data-offer="product" data-id="${esc(item.id)}" aria-label="Cho phép trả giá · ${esc(item.name)}" ${item.allowOffers?'checked':''}><span>Cho phép trả giá</span></label>`
+   }
+   if(typeof data.warehouseOffers!=='boolean'||!Number.isSafeInteger(data.warehouseOfferVersion))return '';
+   return `<label class="choice"><input type="checkbox" data-offer="warehouse" aria-label="Nhận trả giá cho kho" ${data.warehouseOffers?'checked':''}><span>Nhận trả giá cho kho<small>${data.warehouseOffers?'Chỉ chủ shop SCM duyệt đề nghị. Tắt để tạm dừng nhận đề nghị mới cho cả kho.':'Kho đang tạm dừng nhận đề nghị mới. Khi bật lại, SCM giữ lựa chọn của từng sản phẩm.'}</small></span></label>`
+  }
+  async function changeOffers(input){
+   if(tab!=='products'||data.role!=='partner')throw Error('changed');
+   const product=input.dataset.offer==='product';
+   const item=product&&data.products.find(p=>p.id===input.dataset.id&&p.stage==='published');
+   const before=product?item?.allowOffers:data.warehouseOffers,version=product?item?.offerVersion:data.warehouseOfferVersion;
+   const enabled=input.checked;
+   input.checked=before===true;
+   if(typeof before!=='boolean'||!Number.isSafeInteger(version)||enabled===before)throw Error('changed');
+   const op=product?'setProductOffers':'setWarehouseOffers';
+   let updated;
+   try{
+    updated=await api(op,{confirm:op,enabled,version,...(product?{id:item.id}:{})},true);
+   }catch(e){
+    if(e.message==='changed')await reload();
+    throw e
+   }
+   if(product){
+    if(updated.id!==item.id||updated.allowOffers!==enabled||!(updated.offerVersion>version))throw Error('changed');
+    item.allowOffers=enabled;item.offerVersion=updated.offerVersion;
+    input.checked=enabled
+   }else{
+    if(updated.warehouseOffers!==enabled||!(updated.warehouseOfferVersion>version))throw Error('changed');
+    data.warehouseOffers=enabled;data.warehouseOfferVersion=updated.warehouseOfferVersion;
+    input.closest('label').outerHTML=offerControl()
+   }
+   const message=product?(data.warehouseOffers?'Đã lưu lựa chọn trả giá.':'Đã lưu lựa chọn. Kho vẫn tạm dừng nhận trả giá.'):
+    (enabled?'Đã bật lại theo lựa chọn của từng sản phẩm.':'Đã tạm dừng nhận trả giá cho kho.');
+   tell(message,'good',3500)
+  }
+  main.addEventListener('change',e=>{
+   if(e.target.matches('input[data-offer]'))run(()=>changeOffers(e.target))
+  });
   function catalogue(){
    const lot=tab==='lots',list=(lot?data.lots:data.products)||[],single=data.kind==='single';
    const label=lot?'Tạo phiên đấu giá':'Đăng sản phẩm';
    const add=lot||available().length?btn('add',label,'primary','','plus'):'<p class="info">Chưa có danh mục phù hợp để đăng bán. Vui lòng liên hệ SCM.</p>';
    $('#pane').innerHTML=`<section class="panel stack"><div class="spread"><h2>${lot?'Phiên đấu giá':'Sản phẩm'} (${list.length})</h2>${list.length?add:''}</div>
+    ${lot?'':offerControl()}
     ${list.map(i=>`<article class="spread rule"><div class="tight detail"><h3>${esc(lot?i.title:i.name)}</h3>${i.stockCode?'<small>Mã thẻ · '+esc(i.stockCode)+'</small>':''}<p>${vnd(i.price??i.opening)}${lot?' · '+esc(i.bids||0)+' lượt đặt · Chốt '+vn(i.end):''}</p></div>
-    <div class="row">${state(lot?i.status:i.stage)}${lot?lotLink(i.shareCode):i.stage==='published'&&i.url?publicLink(i.url):''}</div></article>`).join('')||empty(lot?'bid':'shop',lot?'Chưa có phiên đấu giá':'Chưa có sản phẩm',lot?'Tạo phiên đấu giá cho '+(single?'thẻ lẻ':'phụ kiện')+' trong kho của bạn.':'Bắt đầu với ảnh, giá bán và số lượng ở kho của bạn.',add)}</section>`
+    <div class="row">${lot?'':offerControl(i)}${state(lot?i.status:i.stage)}${lot?lotLink(i.shareCode):i.stage==='published'&&i.url?publicLink(i.url):''}</div></article>`).join('')||empty(lot?'bid':'shop',lot?'Chưa có phiên đấu giá':'Chưa có sản phẩm',lot?'Tạo phiên đấu giá cho '+(single?'thẻ lẻ':'phụ kiện')+' trong kho của bạn.':'Bắt đầu với ảnh, giá bán và số lượng ở kho của bạn.',add)}</section>`
   }
   function available(){
    return Object.entries(categories[roleOf(data)]).filter(([k])=>Array.isArray(data.categories)?data.categories.includes(k):roleOf(data)==='supplies')
@@ -615,6 +656,7 @@ const paths={
     <div class="two"><label>Giờ mở<input type="datetime-local" name="start"></label><label>Giờ chốt<input type="datetime-local" name="stop" required></label></div>
     <small>Dùng giờ Việt Nam. Để trống giờ mở nếu muốn bắt đầu ngay khi xác nhận. SCM tự tính bước giá.</small>`:
     `<h2>Giá và tồn kho</h2><div class="two">${number('price','Giá bán (₫)',1,1e9)}${number('compare','Giá gốc nếu giảm (₫)',1,1e9,false)}</div>
+    <label class="choice"><input type="checkbox" name="allowOffers" aria-label="Cho phép trả giá" checked><span>Cho phép trả giá<small>${(data.delegate||data).warehouseOffers===false?'Kho đang tạm dừng nhận trả giá. Lựa chọn này áp dụng khi kho bật lại.':'Áp dụng cho mọi phân loại còn hàng. Chỉ chủ shop SCM duyệt đề nghị.'}</small></span></label>
     ${number('grams','Khối lượng mỗi sản phẩm (g)',1,50000)}
     <div class="stack rule" id="variants"></div><button type="button" data-action="add-variant" id="add-variant">${icon('plus')}Thêm phân loại</button>
     <small>${single?'Nếu chỉ có một thẻ, giữ tồn kho là 1 và bỏ trống tên phân loại. Các phân loại dùng chung giá bán.':'Các phân loại dùng chung giá bán. Nếu chỉ có một loại, bạn có thể bỏ trống tên phân loại.'}</small>`}
@@ -660,7 +702,7 @@ const paths={
    const price=Number(d.get('price')),compare=Number(d.get('compare'));
    if(!available().some(([k])=>k===d.get('category')))throw Error('invalid');
    if(compare&&compare<=price){tell('Giá gốc phải cao hơn giá bán.');return}
-   return {...inventory,name,description,price,...(compare?{compare}:{}),grams:Number(d.get('grams')),category:d.get('category'),variants,photos:photos.slice()}
+   return {...inventory,name,description,price,allowOffers:d.has('allowOffers'),...(compare?{compare}:{}),grams:Number(d.get('grams')),category:d.get('category'),variants,photos:photos.slice()}
   }
   async function preview(form,lot){
    const args=collect(form,lot);
@@ -669,6 +711,7 @@ const paths={
    const details=lot?`<p><b>${args.start?'Mở lúc '+vn(args.start):'Mở ngay'}</b> · Chốt lúc ${vn(args.stop)} (giờ Việt Nam).</p>
     <p>Đây là phiên bán thật. Người thắng có 12 giờ để thanh toán.</p>`:
     `<p>${esc(categories[roleOf(data)][args.category])} · ${args.grams} g${args.compare?' · Giá gốc '+vnd(args.compare):''}</p>
+    <p>${args.allowOffers?((data.delegate||data).warehouseOffers===false?'Cho phép trả giá khi kho bật lại':'Cho phép trả giá'):'Chỉ mua ngay'}</p>
     <div class="tight">${args.variants.map(i=>`<div class="spread"><span>${esc(i.label||'Tồn kho')}</span><b>${i.stock}</b></div>`).join('')}</div>`;
    if(!await ask(lot?'Xác nhận phiên đấu giá':'Xác nhận sản phẩm',
     `${data.delegate?'<p class="info">Đăng hộ <b>'+esc(data.delegate.name)+'</b> · #'+esc(data.delegate.id)+'</p>':''}<div class="preview"><img src="data:image/jpeg;base64,${esc(photos[0])}" alt="Ảnh bìa"><div><h3>${esc(args.title||args.name)}</h3>${args.stockCode?'<small>Mã thẻ · '+esc(args.stockCode)+'</small>':''}<p>${kindLabel[roleOf(data)]} · ${photos.length} ảnh</p>

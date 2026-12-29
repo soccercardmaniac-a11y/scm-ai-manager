@@ -3,7 +3,7 @@ const asset='https://scm-ai-manager.onrender.com/scm/offers.js?v=1',site='https:
 const src=fs.readFileSync(__dirname+'/../offers.js','utf8'),now=1800000000;
 const entry={id:'B123',rev:1,product:'100656459',variant:'222',title:'SCM Box',image:'javascript:alert(1)',option:'Xanh',listed:35000,price:28000,side:'buyer',state:'pending',expires:now+7200,updated:now};
 const code='SCMO'+'ABCD1234'.repeat(3);
-async function start(t,{account=false,guest=false,admin=false,as='seller',title='Toploader &amp; sleeves',en=false,stock=true,items=[],mismatch=false,cart='empty',manual=false,width=358,price=35000,sellerRole=false}={}){
+async function start(t,{account=false,guest=false,admin=false,as='seller',title='Toploader &amp; sleeves',en=false,stock=true,items=[],mismatch=false,cart='empty',manual=false,width=358,price=35000,sellerRole=false,policy={},hash}={}){
  const browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined});
  t.after(()=>browser.close());
  const page=await browser.newPage({viewport:{width,height:820}});
@@ -12,6 +12,7 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
  page.on('pageerror',e=>errors.push(String(e)));
  const customer='1234';
  let current=cart;
+ let enabled=policy.enabled??true,productEnabled=policy.productEnabled??true,rev=4;
  const hook='<div id="scm-offers" data-member="'+(guest?'0':'1')+'" data-customer="'+(guest?'':customer)+'" ';
  const template=account?
   '<div id="sc89"><div class="ca-nav"><ul class="ca-list"></ul></div><div class="ca-staff"><ul>'+(admin?'<li><a href="/grading?manage=1">Manage</a></li>':sellerRole?'<li><a href="/grading?manage=1&photos=1">Photos</a></li>':'')+'</ul></div></div>'+hook+' data-account="1"></div>':
@@ -27,12 +28,35 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
   if(req.method()==='OPTIONS')return r.fulfill({headers,status:204});
   if(url.href===asset)return r.fulfill({headers,contentType:'text/javascript',body:src});
   if(['/product','/account'].includes(url.pathname))return r.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8">'+template+'<script type="module" src="'+asset+'"></script>'});
+  if(url.pathname==='/scm/offers/availability'){
+   assert.equal(req.method(),'GET');assert.equal(url.search,'?product=100656459');
+   assert.ok(!req.headers().referer&&!req.headers().cookie&&!req.postData());
+   if(policy.wait)await policy.wait;
+   if(policy.error)return r.fulfill({headers,status:503,json:{enabled:true}});
+   return ok({enabled:enabled&&productEnabled&&!policy.paused})
+  }
   if(url.pathname==='/scm/auction/v1')return ok({pages:[122222222,622222222],challenge:'c'.repeat(48)});
   if(url.pathname==='/dau-gia')return r.fulfill({contentType:'text/html',body:'<template id="sl-proof">'+(mismatch?'4321':customer)+'.'+url.searchParams.get('page')+'.'+'a'.repeat(64)+'</template>'});
   if(url.pathname==='/scm/offers'){
    const d=req.postDataJSON();assert.equal(d.proof.responses.length,2);
    calls.push(d);
    if(['mine','inbox'].includes(d.op))return ok({now,owner:admin,items});
+   if(d.op==='settings'){
+    assert.equal(admin,true);
+    const hidden=policy.skip&&d.page===1&&!d.q;
+    const products=hidden?[]:[{product:entry.product,title:'Toploader',url:'/product',image:'javascript:evil()',stock:14,enabled:productEnabled,sellerPaused:!!policy.paused}];
+    return ok({now,owner:true,rev,enabled,products,page:d.page,more:hidden,nextPage:4})
+   }
+   if(d.op==='configure'){
+    assert.equal(admin,true);
+    assert.equal(d.rev,rev);
+    assert.equal(typeof d.enabled,'boolean');
+    if(policy.changed)return ok({error:'changed'});
+    if(d.product==='all')enabled=d.enabled;
+    else {assert.equal(d.product,entry.product);productEnabled=d.enabled}
+    return ok({now,enabled:d.enabled,rev:++rev})
+   }
+   if(d.op==='create'&&policy.stale)return ok({error:'disabled'});
    if(d.op==='create')return ok({now,offer:{...entry,price:d.price,title:'<img src=x> Safe as text'}});
    const first=items[0]||entry;
    if(d.op==='pay')return ok({now,offer:{...first,state:'accepted',rev:d.rev},...(manual?{manual:true}:{coupon:code})});
@@ -44,7 +68,7 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
   if(url.pathname==='/checkout')return r.fulfill({body:'fixture'});
   return r.abort()
  });
- await page.goto(site+(account?'/account':'/product')+(en?'?lang=en':'')+(account?'#scm-offers'+(admin&&as==='seller'?'-inbox':''):''));
+ await page.goto(site+(account?'/account':'/product')+(en?'?lang=en':'')+(hash??(account?'#scm-offers'+(admin&&as==='seller'?'-inbox':''):'')));
  t.after(()=>assert.deepEqual(errors,[]));
  const button=name=>page.getByRole('button',{name,exact:true});
  const text=name=>page.getByText(name,{exact:true});
@@ -154,4 +178,86 @@ test('In-stock low value preorders can receive 1 VND. No privileged shortcut for
  assert.equal(await staff.button('Quản lý trả giá').count(),0);
  const concealed=await start(t,{title:'SCM · Thanh toán phiên SCM-DDDDDDDDDDDD'});
  assert.equal(await concealed.button('Trả giá').count(),0)
+});
+test('Disabled products keep Buy Now and existing offers. Guests see no offer link while loading or unavailable',async t=>{
+ let release;
+ const wait=new Promise(resolve=>{release=resolve});
+ const member=await start(t,{policy:{wait,productEnabled:false},hash:'#scm-make-offer',items:[entry]});
+ await member.button('Trả giá của tôi').waitFor();
+ assert.equal(await member.button('Trả giá').count(),0);
+ const request=member.page.waitForResponse(r=>r.url().includes('/offers/availability'));
+ release();await request;
+ await member.button('Trả giá của tôi').click();
+ await member.button('Rút đề nghị').waitFor();
+ assert.equal(await member.button('Cài đặt trả giá').count(),0);
+ assert.deepEqual(member.calls.map(c=>c.op),['mine']);
+ await member.button('Đóng').click();
+ assert.equal(await member.button('Trả giá').count(),0);
+ assert.equal(await member.button('Mua ngay').isEnabled(),true);
+ for(const policy of [{enabled:false},{error:true}]){
+  const guest=await start(t,{guest:true,policy});
+  await guest.page.waitForLoadState('networkidle');
+  assert.equal(await guest.page.getByRole('link',{name:'Trả giá'}).count(),0);
+  assert.equal(await guest.button('Mua ngay').isEnabled(),true);
+  assert.deepEqual(guest.calls,[])
+ }
+});
+test('Owner can find a product, toggle, and pause the store without changing the product preference',async t=>{
+ const {page,button,text,calls,fits}=await start(t,{admin:true,account:true,width:320,policy:{paused:true,skip:true}});
+ const toggle=name=>page.getByRole('switch',{name,exact:true});
+ await button('Cài đặt trả giá').click();
+ await button('Trang sau').click();
+ await text('Đối tác đang tắt trả giá cho cả kho.').waitFor();
+ assert.equal(calls.at(-1).page,4);
+ await button('Trang trước').click();
+ await button('Trang sau').waitFor();
+ await page.getByRole('searchbox').fill('  Toploader  ');
+ await button('Tìm').click();
+ await toggle('Toploader').click();
+ await text('Đã lưu').waitFor();
+ assert.equal(await toggle('Toploader').getAttribute('aria-checked'),'false');
+ assert.equal(await page.getByRole('searchbox').inputValue(),'Toploader');
+ assert.equal(await fits(),true);
+ assert.equal(await page.locator('dialog img').count(),0);
+ await toggle('Nhận trả giá toàn shop').click();
+ assert.equal(calls.filter(c=>c.op==='configure').length,1);
+ await button('Tạm dừng toàn shop').click();
+ await text('Đã lưu').waitFor();
+ assert.equal(await toggle('Nhận trả giá toàn shop').getAttribute('aria-checked'),'false');
+ assert.equal(await toggle('Toploader').getAttribute('aria-checked'),'false');
+ await toggle('Nhận trả giá toàn shop').click();
+ await button('Bật lại cho toàn shop').click();
+ await text('Đã lưu').waitFor();
+ assert.equal(await toggle('Nhận trả giá toàn shop').getAttribute('aria-checked'),'true');
+ assert.equal(await toggle('Toploader').getAttribute('aria-checked'),'false');
+ assert.deepEqual(calls.filter(c=>c.op==='configure').map(c=>[c.product,c.enabled,c.rev]),[['100656459',false,4],['all',false,5],['all',true,6]]);
+ assert.equal(calls.at(-1).q,'Toploader')
+});
+test('English owner settings from product use its ID and refresh availability after saving',async t=>{
+ const {page,button,calls,text}=await start(t,{admin:true,en:true,policy:{productEnabled:false}});
+ await button('My offers').click();
+ await button('Offer settings').click();
+ await page.getByRole('switch',{name:'Toploader'}).click();
+ await text('Saved').waitFor();
+ assert.equal(calls.find(c=>c.op==='settings').q,'100656459');
+ await button('Close').click();
+ await button('Make an offer').waitFor();
+ assert.equal(await button('Mua ngay').isEnabled(),true)
+});
+test('Stale buyer cannot resubmit once product is disabled. Stale owner gets a fresh read, never a retry write',async t=>{
+ const {page,button,calls}=await start(t,{policy:{stale:true}});
+ await button('Trả giá').click();
+ await page.getByLabel('Giá bạn đề nghị').fill('20000');
+ await button('Gửi trả giá').click();
+ await page.getByText(/đã ngừng nhận đề nghị mới/).waitFor();
+ assert.equal(await button('Gửi trả giá').count(),0);
+ assert.deepEqual(calls.map(c=>c.op),['create']);
+ const admin=await start(t,{admin:true,account:true,hash:'#scm-offers-settings',policy:{changed:true}});
+ await admin.page.getByRole('switch',{name:'Toploader'}).click();
+ await admin.page.getByText(/trạng thái vừa thay đổi/).waitFor();
+ await admin.page.locator('footer').getByRole('button',{name:'Cập nhật'}).click();
+ await admin.page.getByRole('switch',{name:'Toploader'}).waitFor();
+ assert.equal(admin.calls.filter(c=>c.op==='configure').length,1);
+ assert.equal(admin.calls.at(-1).op,'settings');
+ assert.equal(await admin.page.getByRole('switch',{name:'Toploader'}).getAttribute('aria-checked'),'true')
 });

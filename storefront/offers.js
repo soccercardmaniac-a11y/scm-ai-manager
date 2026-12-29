@@ -8,6 +8,7 @@ const account=host.dataset.account==='1',logged=member==='1',en=new URLSearchPar
 const t=(vi,eng)=>en?eng:vi;
 const idText=s=>/^[1-9]\d{0,18}$/.test(s||'');
 const signIn=t('Đăng nhập để trả giá','Sign in to make an offer'),mine=t('Trả giá của tôi','My offers'),incoming=t('Quản lý trả giá','Incoming offers');
+const settingsTitle=t('Cài đặt trả giá','Offer settings');
 const variantData=host.querySelector('template')?.content;
 const variants=new Map(Array.from(variantData?.querySelectorAll('[data-variant]')||[],el=>{
  const v=el.dataset;
@@ -29,6 +30,7 @@ const error={
  duplicate:t('Bạn đã có một đề nghị cho sản phẩm này. Hãy xem lại trong tài khoản.','You already have an offer for this item. Check your offers.'),
  owner:t('Shop không thể tự trả giá sản phẩm của mình.','You cannot make an offer on your own item.'),
  unavailable:t('Sản phẩm này hiện chưa nhận trả giá.','This item is not open to offers.'),
+ disabled:t('Sản phẩm này đã ngừng nhận đề nghị mới. Bạn vẫn có thể mua ngay theo giá niêm yết.','This item is no longer open to new offers. You can still buy it at the listed price.'),
  stock:t('Phân loại này vừa hết hàng.','This option is out of stock.'),
  changed:t('Giá hoặc trạng thái vừa thay đổi. Hãy cập nhật để kiểm tra.','The price or status changed. Refresh to check.'),
  expired:t('Thời gian phản hồi đã hết. Hãy cập nhật.','This offer has expired. Refresh to check.'),
@@ -53,7 +55,7 @@ function btn(label,on,css=''){
 }
 function icon(tag){
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(svg.namespaceURI,'path');
- const d={tag:'M3 4h9l9 9-8 8-10-10Z M8.8 8a.8.8 0 1 1-1.6 0 .8.8 0 1 1 1.6 0',next:'m9 6 6 6-6 6',close:'M5 5l14 14M19 5 5 19',refresh:'M20 12a8 8 0 1 1-2.3-5.6L20 9m0-6v6h-6'};
+ const d={tag:'M3 4h9l9 9-8 8-10-10Z M8.8 8a.8.8 0 1 1-1.6 0 .8.8 0 1 1 1.6 0',next:'m9 6 6 6-6 6',close:'M5 5l14 14M19 5 5 19',refresh:'M20 12a8 8 0 1 1-2.3-5.6L20 9m0-6v6h-6',settings:'M3 7h3m6 0h9M3 17h9m6 0h3M12 7a3 3 0 1 0-6 0 3 3 0 0 0 6 0m6 10a3 3 0 1 0-6 0 3 3 0 0 0 6 0'};
  for(const [k,v] of Object.entries({width:20,height:20,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':true}))svg.setAttribute(k,v);
  path.setAttribute('d',d[tag]);svg.append(path);return svg
 }
@@ -105,6 +107,18 @@ root.append(node('style',`
  footer{padding:0 20px}footer:not(:empty){position:sticky;bottom:0;padding:14px 20px;font-size:14px;background:#fff6e7;border-top:1px solid #f7deba;color:#743c0c}
  [aria-busy=true] section{opacity:.66}.empty{padding:25px 0;text-align:center;color:#52667e}
  .empty svg{display:block;color:var(--primary);margin:0 auto 10px}
+ .switch{display:flex;align-items:center;gap:10px}.switch>div{flex:1}
+ .switch img{height:50px;width:44px;object-fit:contain;background:#f7f9fc;border-radius:6px}
+ .switch button{border:0;padding:0;min-height:44px;min-width:46px;background:none}
+ .switch button:before{content:'';display:block;width:46px;height:26px;border-radius:20px;background:#718298;box-shadow:inset 0 0 0 1px #0001}
+ .switch button:after{content:'';position:absolute;width:20px;height:20px;background:white;border-radius:50%;transform:translateX(-10px);box-shadow:0 1px 3px #0003}
+ .switch button[aria-checked=true]:before{background:var(--primary)}
+ .switch button[aria-checked=true]:after{transform:translateX(10px)}
+ .switches{gap:0;padding-block:2px}.switches article{padding:12px 0}.switches article+article{border-top:1px solid var(--line)}
+ .search{display:flex;gap:8px}.search input{padding:9px 11px;border:1px solid #bdcee1;border-radius:10px;background:white;font-weight:400;font-size:16px}
+ .search input:focus{border-color:var(--primary);box-shadow:0 0 0 2px #ddecff}
+ .search button{flex:none}
+ .save{font-size:13px;color:#046044;font-weight:600}
  @media(max-width:470px){section{padding:15px 13px 20px;gap:12px}header{padding:12px 12px 12px 15px}h2{font-size:19px}.basket{padding:12px;gap:11px}.summary img{width:50px;height:60px}.actions button{font-size:13px}.number{font-size:21px}}
 `));
 const dialog=node('dialog'),topbar=node('header'),head=node('h2'),brand=node('span','SCM HOBBY STORE','brand'),heading=node('div'),content=node('section'),notice=node('footer'),reload=btn('',()=>load(inbox),'link'),close=btn('',()=>dialog.close(),'link');
@@ -114,6 +128,7 @@ reload.setAttribute('aria-label',t('Cập nhật','Refresh'));reload.append(icon
 heading.append(brand,head);heading.style.marginRight='auto';topbar.append(heading,reload,close);
 notice.setAttribute('role','status');dialog.append(topbar,content,notice);root.append(dialog);
 let more=false,cursor=0,busy=false,controller,owner=false,inbox=false,timer,epoch,at,items=[],filter='open',revision=0;
+let refreshProduct;
 const now=()=>Math.floor(epoch+(performance.now()-at)/1000);
 const active=i=>['pending','counter','accepted'].includes(i.state);
 const expired=i=>active(i)&&i.expires<=now();
@@ -121,6 +136,7 @@ const myTurn=i=>i.state===(inbox?'pending':'counter');
 const canAct=i=>!expired(i)&&active(i)&&(myTurn(i)||!inbox&&i.state==='accepted');
 function show(title,wide=false){
  clearInterval(timer);
+ reload.onclick=()=>load(inbox);
  head.textContent=title;notice.replaceChildren();content.replaceChildren();reload.hidden=!wide;dialog.classList.toggle('wide',wide);
  if(!dialog.open)dialog.showModal();
  dialog.scrollTop=0
@@ -165,13 +181,20 @@ async function run(op,data,done){
   if(token!==revision||!dialog.open)return;
   if(!Number.isSafeInteger(result.now))fail('service');
   epoch=result.now;at=performance.now();notice.textContent='';
-  await done(result,signal)
+  await done(result,signal);
+  return true
  }catch(e){
   if(token!==revision||!dialog.open)return;
+  if(op==='create'&&e.message==='disabled'){
+   refreshProduct?.(false);
+   show(actions.create);
+   content.append(node('p',error.disabled,'note'),buttons(btn(mine,()=>load(false)),btn(t('Đóng','Close'),()=>dialog.close(),'main')));
+   return
+  }
   notice.replaceChildren(node('span',Object.hasOwn(error,e.message)?error[e.message]:error.service));
   if(op==='create'&&['forbidden','owner'].includes(e.message))notice.textContent=error.owner;
   if(!['forbidden','session','owner'].includes(e.message)){
-   const refresh=btn(inbox?incoming:mine,()=>load(inbox),'link');notice.append(refresh)
+   const refresh=['settings','configure'].includes(op)?btn(t('Cập nhật','Refresh'),()=>reload.onclick(),'link'):btn(inbox?incoming:mine,()=>load(inbox),'link');notice.append(refresh)
   }
  }finally{
   clearTimeout(timeout);
@@ -296,6 +319,82 @@ function card(i,ticks){
  if(controls.children.length&&!expired(i))el.append(controls);
  return el
 }
+function settings(q='',page=1,previous=[],saved='',scroll=0){
+ if(busy||!owner)return;
+ show(settingsTitle,true);
+ reload.onclick=()=>settings(q,page,previous);
+ const back=btn('← '+(inbox?incoming:mine),()=>load(inbox),'link');
+ const toolbar=node('div',null,'row');toolbar.append(back);content.append(toolbar);
+ run('settings',{q,page},data=>{
+  if(data.owner!==true||!Number.isSafeInteger(data.rev)||typeof data.enabled!=='boolean'||
+     !Array.isArray(data.products)||data.page!==page)fail('service');
+  const master=t('Nhận trả giá toàn shop','Accept offers storewide');
+  const note=t('Khi tắt, shop ngừng nhận đề nghị mới ở tất cả các kho. Các đề nghị cũ và giá đã chốt vẫn giữ nguyên.',
+   'Pausing affects new offers across all warehouses. Existing offers and accepted prices stay valid.');
+  const save=async (pid,enabled)=>{
+   const position=dialog.scrollTop;
+   const ok=await run('configure',{product:pid,enabled,rev:data.rev},result=>{
+    if(result.enabled!==enabled||!Number.isSafeInteger(result.rev))fail('changed')
+   });
+   if(!account&&(pid==='all'||pid===product))refreshProduct?.();
+   if(ok&&dialog.open)settings(q,page,previous,pid,position)
+  };
+  function change(pid,enabled){
+   if(pid!=='all')return save(pid,enabled);
+   const action=enabled?t('Bật lại cho toàn shop','Resume storewide'):t('Tạm dừng toàn shop','Pause storewide');
+   const explanation=enabled?t('Chỉ những sản phẩm và kho đã bật trả giá mới nhận lại đề nghị.',
+    'Offers will resume only for products and warehouses that allow them.'):note;
+   show(action);
+   reload.onclick=()=>settings(q,page,previous);
+   const yes=btn(action,()=>save(pid,enabled),enabled?'main':'main danger');
+   content.append(node('p',explanation),buttons(btn(t('Quay lại','Back'),()=>settings(q,page,previous)),yes))
+  }
+  function control(pid,name,on,caption,src){
+   const row=node('article',null,'switch'),text=node('div'),img=src&&photo(src);
+   if(img)row.append(img);
+   text.append(node('h3',name),node('small',caption));
+   if(saved===pid){
+    const status=node('small',t('Đã lưu','Saved'),'save');status.setAttribute('role','status');text.append(status)
+   }
+   const toggle=btn('',()=>change(pid,!on));
+   toggle.setAttribute('role','switch');toggle.setAttribute('aria-checked',String(on));
+   toggle.setAttribute('aria-label',name);
+   row.append(text,toggle);return row
+  }
+  const top=node('div',null,'basket');
+  top.append(control('all',master,data.enabled,data.enabled?t('Đang bật','On'):t('Đang tạm dừng','Paused')),
+   node('p',data.enabled?note:t('Toàn shop đang tạm dừng. Bạn vẫn có thể chọn sản phẩm cho phép trả giá khi bật lại.',
+    'Offers are paused storewide. Product preferences will take effect when you resume.'),
+    data.enabled?'stamp':'note'));
+  const search=node('form',null,'search'),input=node('input'),submit=node('button',t('Tìm','Search'),'main');
+  input.type='search';input.value=q;input.maxLength=80;input.autocomplete='off';
+  input.placeholder=t('Tên hoặc mã sản phẩm','Product name or ID');input.setAttribute('aria-label',input.placeholder);
+  submit.type='submit';search.append(input,submit);
+  search.onsubmit=e=>{e.preventDefault();settings(input.value.trim())};
+  const title=node('div',null,'row');
+  title.append(node('h3',t('Cho phép trả giá theo sản phẩm','Allow offers by product')));
+  if(q)title.append(btn(t('Xem tất cả','Show all'),()=>settings(),'link'));
+  const products=node('div',null,'basket switches');
+  for(const item of data.products){
+   if(!idText(item.product)||typeof item.enabled!=='boolean'||typeof item.title!=='string')fail('service');
+   const caption='#'+item.product+(Number.isInteger(item.stock)?t(' · Tồn kho ',' · In stock ')+item.stock:'');
+   const row=control(String(item.product),item.title,item.enabled,caption,item.image);
+   if(item.sellerPaused===true)row.querySelector('div').append(node('small',t('Đối tác đang tắt trả giá cho cả kho.',
+    'The partner has paused offers for this warehouse.'),'warn'));
+   products.append(row)
+  }
+  if(!products.children.length)products.append(node('p',t('Không có sản phẩm phù hợp trên trang này.','No matching products on this page.'),'empty'));
+  content.append(top,title,search,products);
+  const pages=node('div',null,'row');
+  if(previous.length)pages.append(btn(t('Trang trước','Previous'),()=>settings(q,previous.at(-1),previous.slice(0,-1))));
+  if(data.more){
+   const next=Number.isSafeInteger(data.nextPage)&&data.nextPage>page?data.nextPage:page+1;
+   pages.append(btn(t('Trang sau','Next'),()=>settings(q,next,[...previous,page])))
+  }
+  if(pages.children.length)content.append(pages);
+  dialog.scrollTop=scroll
+ })
+}
 function list(message=''){
  show(inbox?incoming:mine,true);
  if(message)content.append(node('p',message,'note'));
@@ -305,7 +404,8 @@ function list(message=''){
    const b=btn(label,()=>{if(asShop!==inbox)load(asShop)});
    b.setAttribute('aria-pressed',String(inbox===asShop));tabs.append(b)
   }
-  content.append(tabs)
+  const prefs=btn(settingsTitle,()=>settings(account?'':product));
+  prefs.prepend(icon('settings'));tabs.append(prefs);content.append(tabs)
  }
  const open=items.filter(i=>active(i)&&!expired(i)||['review','ordered'].includes(i.state));
  const tabs=node('div',null,'tabs'),nav=node('nav'),grid=node('div',null,'grid');
@@ -337,21 +437,22 @@ function applied({offer}){
   const a=node('a',mine,'action');a.href='/account'+(en?'?lang=en':'')+'#scm-offers';content.append(a)
  }else list(message)
 }
-function load(asShop=false,append=false){
+async function load(asShop=false,append=false,prefs=false){
  if(busy)return;
  const prevScroll=dialog.scrollTop;
  if(!append){
   inbox=asShop;filter='open';more=false;cursor=0;
   show(inbox?incoming:mine,true)
  }
- run(inbox?'inbox':'mine',append?{offset:cursor}:{},data=>{
+ const ok=await run(inbox?'inbox':'mine',append?{offset:cursor}:{},data=>{
   if(!Array.isArray(data.items))fail('service');
   owner=data.owner===true;
   items=append?[...new Map([...items,...data.items].map(i=>[i.id,i])).values()]:data.items;
   cursor+=data.items.length;more=!!data.more&&data.items.length>0;
   if(!items.some(i=>active(i)&&!expired(i)||['review','ordered'].includes(i.state)))filter='all';
   list();if(append)dialog.scrollTop=prevScroll
- })
+ });
+ if(ok&&owner&&prefs&&dialog.open)settings()
 }
 const cartError=t('Hãy để giỏ trống hoặc chỉ giữ 1 món đúng phân loại. Gỡ ưu đãi khác rồi quay lại Trả giá của tôi.','Use an empty cart or keep one of this exact item. Remove other discounts, then return to My offers.');
 const verifyCart=t('Chưa xác nhận được giỏ hàng. Kiểm tra giỏ trước khi tiếp tục.','Could not verify the cart. Check your cart before continuing.');
@@ -456,7 +557,8 @@ function pay(i){
 }
 function launch(){
  if(!logged)return;
- if(location.hash==='#scm-offers-inbox')load(true);
+ if(location.hash==='#scm-offers-settings')load(true,false,true);
+ else if(location.hash==='#scm-offers-inbox')load(true);
  else if(location.hash==='#scm-offers')load(false)
 }
 function accountButton(){
@@ -501,19 +603,23 @@ function productButton(){
   cta.title=signIn;
   cta.href='/account/login?returnUrl='+encodeURIComponent(location.pathname+location.search+'#scm-make-offer')
  }
- wrapper.append(cta,node('small',t('Tồn kho được kiểm tra khi thanh toán.','Stock is checked at checkout.')));
+ const hint=node('small',t('Tồn kho được kiểm tra khi thanh toán.','Stock is checked at checkout.'));
+ let allowed=false,request,checked=0;
+ cta.hidden=hint.hidden=true;
+ wrapper.append(cta,hint);
  if(logged)wrapper.append(btn(mine,()=>load(false),'link'));
  root.prepend(wrapper);
  function adjust(){
   const v=currentVariant();
-  wrapper.hidden=!!v&&!v.ok;
+  cta.hidden=hint.hidden=!allowed||!!v&&!v.ok;
+  wrapper.hidden=cta.hidden&&!logged;
   if(!logged&&v){
    const p=new URL(location.href);if(variants.size>1)p.searchParams.set('variantId',v.id);
    cta.href='/account/login?returnUrl='+encodeURIComponent(p.pathname+p.search+'#scm-make-offer')
   }
  }
  function open(){
-  if(!logged||busy)return;
+  if(!allowed||!logged||busy||dialog.open)return;
   const v=currentVariant();
   if(!v?.ok){
    show(actions.create);
@@ -526,8 +632,27 @@ function productButton(){
  function make(v){form({...v,title,image},'create',()=>dialog.close())}
  for(const event of ['change','click','input'])formEl?.addEventListener(event,()=>requestAnimationFrame(adjust));
  if(formEl)new MutationObserver(adjust).observe(formEl,{subtree:true,attributes:true,attributeFilter:['selected','checked','value','disabled']});
- adjust();
- if(logged&&location.hash==='#scm-make-offer')open()
+ refreshProduct=async (check=true)=>{
+  request?.abort();allowed=false;adjust();
+  if(!check)return;
+  const pending=request=new AbortController(),timeout=setTimeout(()=>pending.abort(),10000);
+  try{
+   const r=await fetch(uri+'offers/availability?product='+product,{cache:'no-store',credentials:'omit',
+    redirect:'error',referrerPolicy:'no-referrer',signal:pending.signal});
+   if(!r.ok)return;
+   const result=await r.json();
+   if(request!==pending||pending.signal.aborted||result?.enabled!==true)return;
+   allowed=true;adjust()
+  }catch{
+   // A failed check never blocks Buy Now or access to earlier offers.
+  }finally{clearTimeout(timeout);if(request===pending)checked=Date.now()}
+ };
+ window.addEventListener('pagehide',()=>refreshProduct(false));
+ window.addEventListener('pageshow',e=>{if(e.persisted)refreshProduct()});
+ document.addEventListener('visibilitychange',()=>{
+  if(!document.hidden&&checked&&Date.now()-checked>30000)refreshProduct()
+ });
+ refreshProduct().then(()=>{if(location.hash==='#scm-make-offer')open()})
 }
 if(account&&logged)accountButton();
 else if(!account)productButton()

@@ -271,12 +271,18 @@ def handle(secret,engine,info,data):
             p=require_partner(tx,cid)
             options=_categories(info,p['kind'])
             return dict(role='partner',name=p['name'],kind=p['kind'],rating=stack.rating(tx,cid),wide=False,categories=options,
-                        products=catalog.list_products(tx,cid),lots=_lots(tx,cid,t))
+                        products=catalog.list_products(tx,cid),lots=_lots(tx,cid,t),**catalog.offer_settings(tx,cid))
+        if op in ('setProductOffers','setWarehouseOffers'):
+            require(not owner,'forbidden',403)
+            require(scm_desk.ready(engine),'offline')
+            throttle('partner-update:'+cid,30)
+            return catalog.set_offers(tx,cid,data,t)
         if op=='catalogFor':
             require(owner,'forbidden',403)
             who=data.get('id')
             p=_delegate(tx,cid,who)
-            return dict(id=who,name=p['name'],kind=p['kind'],categories=_categories(info,p['kind']))
+            return dict(id=who,name=p['name'],kind=p['kind'],categories=_categories(info,p['kind']),
+                        **catalog.offer_settings(tx,who))
         if op=='pair':
             require(not owner,'forbidden',403)
             throttle('supplies-pair:'+cid,6)
@@ -311,7 +317,7 @@ def handle(secret,engine,info,data):
     if op=='orderState':return orders.change(engine,cid,data)
     require(op in ('createLot','createProduct') and data.get('confirm')==op,'forbidden',403)
     if owner:
-        return catalog.create(engine,who,{k:v for k,v in data.items() if k!='partnerId'})
+        return catalog.create(engine,who,{k:v for k,v in data.items() if k!='partnerId'},actor=cid)
     throttle('supplies-create:'+cid,12)
     if op=='createLot':return _create_lot(engine,cid,data)
     return catalog.create(engine,cid,data)

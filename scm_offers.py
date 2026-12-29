@@ -3,6 +3,7 @@ import json
 import re
 import secrets
 import time
+import unicodedata
 from pathlib import Path
 
 from starlette.concurrency import run_in_threadpool
@@ -13,6 +14,7 @@ import scm_identity as auth
 import scm_mcp_catalog as catalog
 import scm_shipping_orders as feed
 import scm_offer_codes as codes
+import scm_offer_policy as policy
 import scm_offer_receipts as receipts
 import scm_retail_filter as retail
 from scm_evidence import canonical_id
@@ -21,7 +23,7 @@ from scm_identity import HOST, Stop, require
 DAY = 86400
 PAY_WINDOW = 12*3600
 PAGE = 40
-SCHEMA = """
+SCHEMA = policy.SCHEMA + """
 CREATE TABLE IF NOT EXISTS scma_buy_offer(
  id TEXT PRIMARY KEY, cid TEXT NOT NULL, product TEXT NOT NULL, variant TEXT NOT NULL,
  title TEXT NOT NULL, option TEXT NOT NULL, url TEXT NOT NULL, image TEXT NOT NULL,
@@ -42,9 +44,39 @@ CREATE TABLE IF NOT EXISTS scma_buy_event(
  action TEXT NOT NULL, price INTEGER NOT NULL, PRIMARY KEY(offer,rev),
  FOREIGN KEY(offer) REFERENCES scma_buy_offer(id))
 """
-FEATURES = {'mine','inbox','create','accept','decline','withdraw','counter','pay','attach'}
+FEATURES = {'mine','inbox','create','accept','decline','withdraw','counter','pay','attach','settings','configure'}
 
 ORDER_ID = re.compile(r'[a-f0-9]{24}')
+
+
+def _retail_product(product,pid):
+    return (pid and pid!='100742234' and type(product) is dict and
+            canonical_id(product.get('id'))==pid and product.get('published_on') and
+            product.get('name') and type(product.get('variants')) is list and
+            not any(retail._private(product.get(k)) for k in ('name','alias','product_type','tags')))
+
+
+def _partner(tx,pid):
+    return tx.one("""SELECT p.stage,p.variants,p.cid,a.active FROM scma_partner_product p
+                     LEFT JOIN scma_partner a ON a.cid=p.cid WHERE p.pid=?""",pid)
+
+
+def _retail_variant(tx,pid,v,partner):
+    if type(v) is not dict:return False
+    vid=canonical_id(v.get('id'))
+    sku=str(v.get('sku') or '')
+    if (not vid or canonical_id(v.get('product_id'))!=pid or v.get('requires_shipping') is not True
+            or v.get('gift_card') or retail._private(v.get('sku')) or retail._private(v.get('title'))
+            or sku.upper().startswith(feed._SERVICE) or retail._reserved_product(tx,pid,vid)):return False
+    if partner:
+        return bool(partner['active'] and partner['stage']=='published' and sku and
+                    json.loads(partner['variants']).get(vid)==sku)
+    return not sku.upper().startswith(('SCM-SP-','SCM-SI-'))
+
+
+def _url(product):
+    alias=product.get('alias') or ''
+    return '/'+alias if re.fullmatch('[a-z0-9_-]{1,210}',alias,re.I) else ''
 
 
 def _listing(engine,pid,vid,buyer):
@@ -52,36 +84,96 @@ def _listing(engine,pid,vid,buyer):
     require(pid and vid and pid!='100742234','unavailable')
     with engine.provider.client() as c:
         product=catalog._product(engine.provider,c,pid)
-    require(product.get('published_on') and product.get('name') and
-            not any(retail._private(product.get(k)) for k in ('name','alias','product_type','tags')),
-            'unavailable')
-    candidates=[v for v in (product.get('variants') or []) if canonical_id(v.get('id'))==vid]
+    require(_retail_product(product,pid),'unavailable')
+    candidates=[v for v in product['variants'] if type(v) is dict and canonical_id(v.get('id'))==vid]
     require(len(candidates)==1,'unavailable')
     v=candidates[0]
-    require(canonical_id(v.get('product_id'))==pid and v.get('requires_shipping') is True and
-            not v.get('gift_card') and not retail._private(v.get('sku')) and
-            not retail._private(v.get('title')) and not str(v.get('sku') or '').upper().startswith(feed._SERVICE),
-            'unavailable')
     with engine.db.tx() as tx:
-        require(not retail._reserved_product(tx,pid,vid),'unavailable')
-        partner=tx.one('''SELECT p.stage,p.variants,p.cid,a.active FROM scma_partner_product p
-                          LEFT JOIN scma_partner a ON a.cid=p.cid WHERE p.pid=?''',pid)
-        if partner:
-            require(partner['active'] and partner['stage']=='published' and v.get('sku') and
-                    json.loads(partner['variants']).get(vid)==v.get('sku'),'unavailable')
-            require(partner['cid']!=buyer,'owner',403)
-        else:
-            require(not str(v.get('sku') or '').upper().startswith(('SCM-SP-','SCM-SI-')),'unavailable')
+        partner=_partner(tx,pid)
+        require(_retail_variant(tx,pid,v,partner),'unavailable')
+        require(not partner or partner['cid']!=buyer,'owner',403)
     stock=v.get('inventory_quantity')
     require(type(stock) is int and stock>0,'stock')
     price=catalog.vnd(v.get('price'))
     require(1<price<=10**9,'price')
     option=v.get('title') or v.get('option1') or ''
-    alias=product.get('alias') or ''
-    url='/'+alias if re.fullmatch('[a-z0-9_-]{1,210}',alias,re.I) else ''
     return dict(title=product['name'][:220],option=option[:120] if option!='Default Title' else '',
                 listed=price,image=feed._product_images(pid,product).get(vid,''),
-                url=url,stock=stock)
+                url=_url(product),stock=stock)
+
+
+def _normalize(text):
+    return ''.join(c for c in unicodedata.normalize('NFD',text.casefold().replace('đ','d'))
+                   if not unicodedata.combining(c))
+
+
+def _option(tx,product,query=''):
+    """Return public listing fields and owner-only preferences, no internal SKU or seller ID."""
+    pid=canonical_id(product.get('id')) if type(product) is dict else None
+    if not _retail_product(product,pid):return
+    if query:
+        parts=[pid,product['name'],product.get('alias')]
+        for v in product['variants']:
+            if type(v) is dict:parts.extend([v.get('sku'),v.get('title')])
+        if query not in _normalize(' '.join(str(s) for s in parts if s)):return
+    partner=_partner(tx,pid)
+    variants=[v for v in product['variants'] if _retail_variant(tx,pid,v,partner)
+              and 1<catalog.vnd(v.get('price'))<=10**9]
+    if not variants:return
+    stock=sum(max(0,v['inventory_quantity']) for v in variants if type(v.get('inventory_quantity')) is int)
+    vid=canonical_id(variants[0]['id'])
+    return dict(product=pid,title=product['name'][:220],url=_url(product),stock=stock,
+                image=feed._product_images(pid,product).get(vid,''),
+                enabled=policy.enabled(tx,pid),
+                sellerPaused=bool(partner and not policy.seller_enabled(tx,partner['cid'])))
+
+
+def _settings(engine,data):
+    require(data.keys()<={'op','proof','page','q'})
+    page,q=data.get('page',1),data.get('q','')
+    require(type(page) is int and 1<=page<=1000 and type(q) is str and len(q)<=80)
+    query=_normalize(q.strip())
+    pid=canonical_id(query)
+    db,api=engine.db,engine.provider
+    # Limit reads even if most of a catalogue page consists of private payment items.
+    with api.client() as c:
+        for current in range(page,min(page+3,1001)):
+            if pid:
+                import httpx
+                try:rows=[catalog._product(api,c,pid)]
+                except httpx.HTTPStatusError as exc:
+                    if exc.response.status_code!=404:raise
+                    rows=[]
+            else:
+                rows=api.read(c,'products.json',published_status='published',limit=50,page=current)['products']
+            require(type(rows) is list and len(rows)<=50,'service')
+            with db.tx() as tx:
+                items=[item for obj in rows if (item:=_option(tx,obj,query))]
+                result=dict(owner=True,now=db.now(),enabled=policy.shop_enabled(tx),rev=policy.revision(tx),
+                            products=items,page=page,more=not pid and len(rows)==50 and current<1000,
+                            nextPage=current+1)
+            if items or not result['more']:break
+    return result
+
+
+def _configure(engine,actor,data):
+    require(set(data)=={'op','proof','product','rev','enabled'})
+    target,value,rev=data['product'],data['enabled'],data['rev']
+    require(type(value) is bool and type(rev) is int and 0<=rev<2**53)
+    require(target=='all' or canonical_id(target))
+    db,api=engine.db,engine.provider
+    if target!='all':
+        pid=canonical_id(target)
+        with api.client() as c:product=catalog._product(api,c,pid)
+    with db.tx() as tx:
+        require(rev==policy.revision(tx),'changed')
+        now=db.now()
+        if target=='all':
+            policy.set_shop(tx,value,actor,now)
+        else:
+            require(_option(tx,product),'unavailable')
+            policy.set_product(tx,pid,value,actor,now)
+        return dict(now=now,enabled=value,rev=policy.revision(tx))
 
 
 def _public(r,shop=False):
@@ -136,6 +228,7 @@ def _create(engine,actor,data):
     require(pid and vid)
     db=engine.db
     def check(tx,now):
+        require(policy.accepting(tx,pid),'disabled')
         _expire(tx,now)
         require(not tx.one("""SELECT 1 FROM scma_buy_offer WHERE cid=? AND variant=?
                 AND state IN ('pending','counter','accepted','ordered','review')""",actor,vid),'duplicate')
@@ -259,6 +352,12 @@ def handle(secret,engine,data):
     owner=auth.is_manager(secret,actor)
     auth.throttle('buyoffer:'+actor,60 if owner else 30)
     require(engine.db and engine.provider and engine.db.desk and engine.db.bid_mode,'offline',503)
+    if op in ('settings','configure'):
+        require(owner,'forbidden',403)
+        if op=='settings':return _settings(engine,data)
+        require(scm_desk.ready(engine),'offline',503)
+        auth.throttle('buyoffer-write:'+actor,48)
+        return _configure(engine,actor,data)
     if op in ('mine','inbox'):
         require(data.keys()<={'op','proof','offset'})
         return _list(engine.db,actor,owner,op=='inbox',data.get('offset',0))
@@ -308,6 +407,19 @@ def install(mcp,secret,engine):
     async def offer_script(request):
         return Response((Path(__file__).parent/'storefront'/'offers.js').read_bytes(),
                         headers=headers,media_type='text/javascript')
+
+    @mcp.custom_route('/scm/offers/availability',methods=['GET','OPTIONS'])
+    async def offer_availability(request):
+        public={**headers,'Access-Control-Allow-Methods':'GET, OPTIONS'}
+        if request.method=='OPTIONS':return Response(status_code=204,headers=public)
+        pid=canonical_id(request.query_params.get('product'))
+        db=engine.db
+        allowed=False
+        if (pid and pid!='100742234' and request.query_params.multi_items()==[('product',pid)]
+                and db and db.desk and db.bid_mode and scm_desk.ready(engine)):
+            try:allowed=await run_in_threadpool(policy.availability,db,pid)
+            except Exception:return JSONResponse(dict(enabled=False),headers=public,status_code=503)
+        return JSONResponse(dict(enabled=allowed),headers=public)
 
     @mcp.custom_route('/scm/offers',methods=['POST','OPTIONS'])
     async def offers_api(request):

@@ -259,3 +259,79 @@ class Portal(unittest.TestCase):
         self.assertTrue(next(x for x in self.db.snapshot(b)['lots'] if x['id']==lot['id'])['leading'])
         self.assertIsNone(next(x for x in self.db.snapshot(a)['lots'] if x['id']==lot['id']).get('myMax'))
         self.assertTrue(self.db.validate())
+
+    def test_offer_settings_signed_scope_replay_and_warehouse_pause(self):
+        self.grant()
+        other='82123123121'
+        with self.db.tx() as tx:
+            tx.do("INSERT INTO scma_partner(cid,active) VALUES(?,1)",other)
+            tx.do("INSERT INTO scma_partner_single(cid) VALUES(?)",other)
+            for pid,who,stage in [('88',self.cid,'published'),('89',self.cid,'published'),
+                                  ('90',self.cid,'publishing'),('91',other,'published')]:
+                token=('s-' if who==other else '')+'abcd'+pid
+                tx.do("""INSERT INTO scma_partner_product(cid,opkey,digest,token,pid,name,price,created,stage)
+                    VALUES(?,?,?,?,?,?,?,?,?)""",who,pid,'digest',token,pid,'Item',10000,self.t,stage)
+        p,w='setProductOffers','setWarehouseOffers'
+        view=self.call(self.cid,'view')
+        self.assertTrue(view['warehouseOffers'])
+        items={i['id']:i for i in view['products']}
+        self.assertTrue(items['88']['allowOffers'])
+        self.assertNotIn('allowOffers',items['90'])
+        self.assertNotIn('91',items)
+        off=dict(id='88',confirm=p,enabled=False,version=0)
+        pause=dict(confirm=w,enabled=False,version=0)
+        for actor,args in [(other,off),(OWNER,off),('9012321',off),(self.cid,dict(off,id='91')),
+                           (self.cid,dict(off,id='90')),(self.cid,dict(off,id='94')),
+                           (self.cid,dict(off,enabled=0)),(self.cid,dict(off,version=False)),
+                           (self.cid,dict(off,partnerId=other)),(self.cid,dict(off,confirm=w))]:
+            with self.assertRaises(auth.Stop):self.call(actor,p,**args)
+        with self.assertRaises(auth.Stop):self.call(self.cid,w,**pause,id=other)
+        with self.assertRaises(auth.Stop):self.call(self.cid,'createLot',**self.lot(allowOffers=False))
+        switched=self.call(self.cid,p,**off)
+        self.assertFalse(switched['allowOffers'])
+        with self.assertRaisesRegex(auth.Stop,'changed'):self.call(self.cid,p,**off)
+        blocked=self.call(self.cid,w,**pause)
+        self.assertFalse(blocked['warehouseOffers'])
+        flags=portal.catalog.policy
+        with self.db.tx() as tx:
+            self.assertFalse(flags.accepting(tx,'89'))
+            self.assertTrue(flags.accepting(tx,'91'))
+        self.call(self.cid,w,confirm=w,enabled=True,version=blocked['warehouseOfferVersion'])
+        with self.assertRaisesRegex(auth.Stop,'changed'):self.call(self.cid,w,**pause)
+        with self.db.tx() as tx:
+            self.assertFalse(flags.accepting(tx,'88'))
+            self.assertTrue(flags.accepting(tx,'89'))
+        self.call(self.cid,p,confirm=p,enabled=True,version=switched['offerVersion'],id='88')
+        with self.assertRaisesRegex(auth.Stop,'changed'):self.call(self.cid,p,**off)
+        self.call(OWNER,'revoke',id=self.cid,confirm='revoke')
+        with self.assertRaisesRegex(auth.Stop,'forbidden'):self.call(self.cid,p,**off)
+        with self.assertRaisesRegex(auth.Stop,'forbidden'):self.call(self.cid,w,**pause)
+
+    def test_offers_creation_defaults_and_delegated_replay(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        self.grant()
+        self.engine.provider=SimpleNamespace(client=nullcontext)
+        catalog=portal.catalog
+        product=dict(confirm='createProduct',key=str(uuid.uuid4()),name='Bìa',
+                     price=1000,grams=25,variants=[dict(stock=1)],photos=[fixture.PHOTO])
+        legacy=catalog._validate(product,'supplies')[3]
+        self.assertEqual(legacy,catalog._validate(dict(product,allowOffers=True),'supplies')[3])
+        self.assertNotEqual(legacy,catalog._validate(dict(product,allowOffers=False),'supplies')[3])
+        for invalid in [0,'false',None]:
+            with self.assertRaises(auth.Stop):self.call(self.cid,'createProduct',**product,allowOffers=invalid)
+        def publish(db,api,c,row,values,images,*,actor=None):
+            catalog._advance(db,row,pid='88',stage='publishing')
+            catalog._advance(db,row,stage='published',disable_offers_by=actor if values.get('allowOffers') is False else None)
+        delegate=dict(product,partnerId=self.cid,allowOffers=False)
+        with patch.object(catalog,'_publish',side_effect=publish) as post:
+            self.call(OWNER,'createProduct',**delegate)
+            entry=self.call(self.cid,'view')['products'][0]
+            self.assertFalse(entry['allowOffers'])
+            with self.db.tx() as tx:
+                self.assertEqual(tx.one("SELECT actor FROM scma_buy_preference WHERE reference='88'")['actor'],OWNER)
+            self.call(self.cid,'setProductOffers',id='88',enabled=True,version=entry['offerVersion'],confirm='setProductOffers')
+            self.call(OWNER,'createProduct',**delegate)
+            self.assertTrue(self.call(self.cid,'view')['products'][0]['allowOffers'])
+            with self.assertRaisesRegex(auth.Stop,'duplicate'):self.call(OWNER,'createProduct',**dict(delegate,allowOffers=True))
+            self.assertEqual(post.call_count,1)

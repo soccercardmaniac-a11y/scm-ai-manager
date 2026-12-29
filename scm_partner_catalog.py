@@ -14,6 +14,7 @@ import uuid
 from scm_evidence import canonical_id, vnd
 from scm_identity import ADMIN, HOST, require, Stop
 import scm_partner_stock as stock
+import scm_offer_policy as policy
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scma_partner_product(
@@ -56,11 +57,42 @@ def _url(row):
 
 
 def list_products(tx,cid):
-    rows=tx.rows("""SELECT p.pid,p.name,p.price,p.stage,p.token,a.code FROM scma_partner_product p
+    rows=tx.rows("""SELECT p.pid,p.name,p.price,p.stage,p.token,a.code,o.rev,o.enabled FROM scma_partner_product p
                     LEFT JOIN scma_partner_stock a ON a.token=p.token AND a.cid=p.cid
+                    LEFT JOIN scma_buy_preference o ON o.rev=(SELECT rev FROM scma_buy_preference
+                        WHERE scope='product' AND reference=p.pid ORDER BY rev DESC LIMIT 1)
                     WHERE p.cid=? ORDER BY p.created DESC,p.token LIMIT 200""",cid)
     return [dict(id=r['pid'],name=r['name'],price=r['price'],stage=r['stage'],url=_url(r),
+                 **(dict(allowOffers=r['enabled']!=0,offerVersion=r['rev'] or 0)
+                    if r['stage']=='published' and canonical_id(r['pid']) else {}),
                  **({'stockCode':r['code']} if r['code'] else {})) for r in rows]
+
+
+def offer_settings(tx,cid):
+    return dict(warehouseOffers=policy.seller_enabled(tx,cid),warehouseOfferVersion=policy.seller_version(tx,cid))
+
+
+def set_offers(tx,cid,data,now):
+    """Use the signed partner as the only warehouse selector. Never accept a seller ID."""
+    kind=_role(tx,cid)
+    op=data['op']
+    product=op=='setProductOffers'
+    fields={'op','proof','confirm','version','enabled'}
+    if product:fields.add('id')
+    require((product or op=='setWarehouseOffers') and data.keys()==fields and data['confirm']==op
+            and type(data['enabled']) is bool and type(data['version']) is int and data['version']>=0,'invalid')
+    enabled=data['enabled']
+    if product:
+        pid=data['id']
+        require(type(pid) is str and canonical_id(pid),'invalid')
+        row=tx.one("SELECT token FROM scma_partner_product WHERE cid=? AND pid=? AND stage='published'",cid,pid)
+        require(row and _kind(row['token'])==kind,'forbidden',403)
+        require(data['version']==policy.version(tx,pid) and enabled!=policy.enabled(tx,pid),'changed')
+        policy.set_product(tx,pid,enabled,cid,now)
+        return dict(allowOffers=policy.enabled(tx,pid),offerVersion=policy.version(tx,pid),id=pid)
+    require(data['version']==policy.seller_version(tx,cid) and enabled!=policy.seller_enabled(tx,cid),'changed')
+    policy.set_seller(tx,cid,enabled,cid,now)
+    return offer_settings(tx,cid)
 
 
 def _digest(values,hashes):
@@ -78,7 +110,7 @@ def _validate(data,kind):
 
     require(type(data) is dict,'invalid')
     fields={'op','proof','confirm','key','name','description','price','compare','grams',
-            'variants','category','photos'}
+            'variants','category','photos','allowOffers'}
     if kind=='single':fields.add('stockCode')
     require(data.keys()<=fields,'invalid')
     key=data.get('key')
@@ -106,6 +138,9 @@ def _validate(data,kind):
                 price=price,compare=compare or None,grams=integer(data.get('grams'),1,50000),
                 variants=cleaned,category=category)
     if kind=='single':values['stockCode']=stock.code(data.get('stockCode'))
+    # Keep the historical digest when enabled, including retries of old requests.
+    require(type(data.get('allowOffers',True)) is bool,'invalid')
+    if data.get('allowOffers') is False:values['allowOffers']=False
     photos=data.get('photos')
     require(type(photos) is list and 1<=len(photos)<=4,'photo_count')
     images=[safe_jpeg(p) for p in photos]
@@ -223,7 +258,7 @@ def _reserve(db,cid,key,values,digest,kind,hashes):
         return tx.one('SELECT * FROM scma_partner_product WHERE token=?',token)
 
 
-def _advance(db,row,**changes):
+def _advance(db,row,*,disable_offers_by=None,**changes):
     """Persist intent before any request. Never keep SQLite locked across the network."""
     with db.tx() as tx:
         _role(tx,row['cid'],_kind(row['token']))
@@ -235,6 +270,9 @@ def _advance(db,row,**changes):
         tx.do("""UPDATE scma_partner_product SET stage=?,pid=?,variants=?,receipts=?,pending=?
                  WHERE token=?""",nextrow['stage'],nextrow['pid'],nextrow['variants'],
               nextrow['receipts'],nextrow['pending'],row['token'])
+        if disable_offers_by is not None:
+            require(nextrow['stage']=='published' and canonical_id(nextrow['pid']),'review')
+            policy.set_product(tx,nextrow['pid'],False,disable_offers_by,db.now())
     row.update(changes)
 
 
@@ -250,7 +288,7 @@ def _write(db,row,c,method,path,body):
     return response
 
 
-def _publish(db,provider,c,row,values,images):
+def _publish(db,provider,c,row,values,images,*,actor=None):
     product=_payload(values,row['token'])
     single=_kind(row['token'])=='single'
     aliases={'single-cards' if single else 'accessories',values['category']}
@@ -349,10 +387,11 @@ def _publish(db,provider,c,row,values,images):
         stamp=datetime.fromtimestamp(db.now(),timezone.utc).isoformat(timespec='seconds')
         _write(db,row,c,'PUT',path+'.json',dict(product=dict(id=int(pid),published_on=stamp)))
         require(inspect(),'review')
-    _advance(db,row,stage='published')
+    disable_by=(actor or row['cid']) if values.get('allowOffers') is False else None
+    _advance(db,row,stage='published',disable_offers_by=disable_by)
 
 
-def create(engine,cid,data):
+def create(engine,cid,data,*,actor=None):
     db=engine.db
     with db.tx() as tx:kind=_role(tx,cid)
     key,values,images,digest,hashes=_validate(data,kind)
@@ -361,7 +400,7 @@ def create(engine,cid,data):
         row=_reserve(db,cid,key,values,digest,kind,hashes)
         if row['stage']!='published':
             with engine.provider.client() as c:
-                _publish(db,engine.provider,c,row,values,images)
+                _publish(db,engine.provider,c,row,values,images,actor=actor)
         return dict(id=row['pid'],published=True,url=_url(row))
     except Stop:
         raise
