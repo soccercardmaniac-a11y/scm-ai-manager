@@ -129,6 +129,8 @@
    },true);
   }
   mount();
+  const sort=document.querySelector('.sc-catalog #sort-by select#sortBy');
+  if(sort)sort.setAttribute('aria-label',en?'Sort by':'Sắp xếp');
   if(en){
    if(document.querySelector('.sc-catalog'))document.documentElement.lang='en';
    english();

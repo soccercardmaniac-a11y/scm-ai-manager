@@ -18,6 +18,11 @@ BEFORE = {
     TILE: 'aefb580d57260c79829bc163d3ebfe0ab70ddb8ee2d6621c11c39a595469dfb6',
 }
 MARK = 'id="scm-shop106"'
+# First published pair, before correcting the inherited absolute-position sort menu.
+PREVIOUS = {
+    HEAD: '464855bf5142a2899012283d44028bed7bce55b8891a37b9611c3e33c1684ce1',
+    TILE: 'efc1c0a29f0699a441271e6120d31db365785655eab6b28220e94bc7bb69f052',
+}
 VENDOR = '<small>{{ product.vendor | escape }}</small>'
 
 
@@ -91,7 +96,7 @@ def publish(client, api, asset, report, manifest):
     active()
     old = {k:read(k) for k in BEFORE}
     for k, current in hashes(old).items():
-        if current not in (BEFORE[k], digest(new[k])):
+        if current not in (BEFORE[k], PREVIOUS[k], digest(new[k])):
             report.update(conflict=k, current=current)
             raise Stop('conflict')
     touched = []

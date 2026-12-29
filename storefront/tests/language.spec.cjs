@@ -8,7 +8,8 @@ let browser;
 before(async()=>{browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined})});
 after(async()=>browser.close());
 const fixture=`<!doctype html><html lang="vi"><meta charset=utf-8>
-<style>${styles['store.css']}${styles['small.css']}${read('shelf.css')}${read('language.css')}</style>
+<style>${styles['store.css']}${styles['small.css']}${read('shelf.css')}${read('language.css')}
+#sort-by{position:absolute;right:15px;top:-8px}#sortBy{width:180px;height:36px}</style>
 <body class="scm26"><script>${read('language-init.js')}</script>
 ${read('announcement.bwt')}
 <header class="s-bar s-ui"><a class="s-logo" href="/">SCM</a><a class="s-acct" href="/account/login" aria-label="Tài khoản"><svg></svg>Tài khoản</a>
@@ -97,6 +98,13 @@ test('both languages fit the existing announcement without covering the CTA at m
   for(const width of [320,360,390,768,900,1100,1101,1440,1920]){
    await p.setViewportSize({width,height:780});
    const nav=await p.locator('#sc-locale').boundingBox();
+   const sort=await p.locator('#sortBy').boundingBox();
+   const row=await p.locator('.sc-shop .s-heading').boundingBox();
+   assert.ok(sort.y>=row.y&&sort.y+sort.height<=row.y+row.height+1&&sort.x+sort.width<=width+1);
+   assert.equal(await p.locator('#sortBy').getAttribute('aria-label'),lang==='en'?'Sort by':'Sắp xếp');
+   assert.ok(await p.locator('#sc-locale a').evaluateAll(nodes=>nodes.every(a=>{
+    const r=a.getBoundingClientRect();return a.contains(document.elementFromPoint(r.x+r.width/2,r.y+r.height/2));
+   })), 'Both language links remain clickable at '+width);
    const cta=await p.locator('.sc-deals67>a').boundingBox();
    assert.ok(nav.x>=cta.x+cta.width-1&&nav.x+nav.width<=width+1,`overlap at ${width}`);
    assert.ok(cta.height<=58,'compact banner');
