@@ -1,0 +1,24 @@
+/* Keep the main navigation and its mobile search width intact. */
+.sc-deals67.sc-language-head{display:grid;grid-template-columns:minmax(0,1fr) auto minmax(0,1fr);align-items:center}
+.sc-language-head>a{grid-column:2}
+.sc-language-head #sc-locale{grid-column:3;justify-self:end;margin:3px clamp(10px,4vw,70px) 3px 0}
+#sc-locale{display:inline-flex;align-items:stretch;padding:2px;background:#ffffff8c;border:1px solid #0d527128;border-radius:9px}
+#sc-locale a{display:inline-flex;justify-content:center;align-items:center;min-width:34px;min-height:26px;padding:0 10px;box-sizing:border-box;color:#102941;font:700 12px/1.2 var(--font,Arial,sans-serif);letter-spacing:0;white-space:nowrap;text-decoration:none;border-radius:6px}
+#sc-locale a:hover{background:#fff}
+#sc-locale a[aria-current]{background:#092341;color:#fff}
+#sc-locale a:focus-visible{outline:2px solid #1258d5;outline-offset:1px}
+#sc-locale .sc-language-short,.sc-switch[hidden]{display:none!important}
+@media(max-width:1100px){
+ .sc-deals67.sc-language-head{grid-template-columns:minmax(0,1fr) auto}
+ .sc-language-head>a{grid-column:1}
+ .sc-language-head #sc-locale{grid-column:2;margin:3px 7px 3px 0}
+ #sc-locale a{padding:0 5px;min-height:30px}
+ #sc-locale .sc-language-long{display:none}
+ #sc-locale .sc-language-short{display:inline!important}
+}
+@media(max-width:850px){
+ .sc-language-head .sc-long,.sc-language-head>a>svg{display:none}
+ .sc-language-head .sc-brief{display:inline}
+ .sc-deals67.sc-language-head>a{line-height:1.28;padding:6px 5px}
+}
+@media print{.sc-deals67.sc-language-head{display:none}}

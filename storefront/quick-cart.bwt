@@ -1,0 +1,31 @@
+{% assign sq_collection = collection.url | split: '/' | last %}
+{% if sc_kind == 'single' or sq_collection == 'football-cards' or sq_collection == 'single-cards' %}
+{% if product.available and product.price_min > 1 %}
+{% assign sq_text = product.name | append: ' ' | append: product.type | append: ' ' | append: product.url | downcase %}
+{% assign sq_skip = false %}
+{% if sq_text contains 'đấu giá' or sq_text contains 'thanh toán phiên' or sq_text contains 'dịch vụ giao hàng' or sq_text contains 'scm-win-' or sq_text contains 'scm-offer-' %}{% assign sq_skip = true %}{% endif %}
+{% assign sq_ready = false %}
+{% for sq_v in product.variants %}
+{% assign sq_sku = sq_v.sku | downcase %}
+{% if sq_sku contains 'scm-win-' or sq_sku contains 'scma-win-' or sq_sku contains 'scm-offer-' or sq_sku contains 'scm-auction-' or sq_sku contains 'scm-deposit' or sq_sku contains 'scm-topup' or sq_sku contains 'scm-hold' or sq_v.id == 244307329 %}{% assign sq_skip = true %}{% endif %}
+{% unless sq_v.requires_shipping == false or sq_v.gift_card %}
+{% if sq_v.available and sq_v.price > 1 %}
+{% if sq_v.inventory_management != 'bizweb' or sq_v.inventory_quantity > 0 %}
+{% assign sq_ready = true %}{% assign sq_variant = sq_v %}
+{% endif %}
+{% endif %}
+{% endunless %}
+{% endfor %}
+{% if sq_ready and sq_skip == false %}
+{% if product.variants.size == 1 %}
+<form class="sc-quick" method="post" action="/cart/add" data-product="{{ product.id }}"{% if sq_variant.inventory_management == 'bizweb' %} data-stock="{{ sq_variant.inventory_quantity }}"{% endif %}>
+<input type="hidden" name="variantId" value="{{ sq_variant.id }}">
+<input type="hidden" name="quantity" value="1">
+<button type="submit" data-sc-en="Add to cart">Thêm vào giỏ hàng</button>
+</form>
+{% else %}
+<a class="sc-quick-options" data-sc-route data-sc-en="Choose options" href="{{ product.url }}">Chọn phân loại</a>
+{% endif %}
+{% endif %}
+{% endif %}
+{% endif %}
