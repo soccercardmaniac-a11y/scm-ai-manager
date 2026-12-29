@@ -185,8 +185,13 @@ def handle(engine,owner,data):
             roles.extend(r['role'] for r in _staff(tx,engine) if r['id']==who)
             tx.do('DELETE FROM scma_access_preview WHERE cid=? OR expires<=?',who,t)
             tx.do('INSERT INTO scma_access_preview VALUES(?,?,?,?)',owner,who,_stamp(owner,user,token),t+300)
-            return dict(user,token=token,roles=roles,kind=old['kind'] if old else None,
+            result=dict(user,token=token,roles=roles,kind=old['kind'] if old else None,
                         partnerName=old['name'] if old else '')
+            if old and not old['active'] and old['kind']=='supplies':
+                history=scm_partner._supplies_history(tx,who)
+                if history:result['suppliesHistory']=history
+                else:result['canConvertUnusedSupplies']=True
+            return result
         row=_preview(tx,owner,who,t)
         require(row and secrets.compare_digest(row['stamp'],_stamp(owner,user,token)),'lookup_expired')
         if role=='partner':

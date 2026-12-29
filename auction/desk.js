@@ -125,7 +125,7 @@ export async function mount(host,ticket){
   photo_format:'Định dạng ảnh chưa được hỗ trợ. Hãy chọn JPG, PNG hoặc WebP.',
   photo_read:'Không đọc được dữ liệu ảnh. Hãy tải ảnh gốc về thiết bị rồi chọn lại.',
   sheet_box:'Danh sách box gần nhất đã thay đổi. Chưa đăng phiên.',
-  sheet_slab:'Danh sách slab quá hạn đã thay đổi. Chưa đăng phiên.',
+  sheet_slab:'Danh sách slab quá hạn đã thay đổi. Hãy xem lại danh sách.',
   photo_size:'Ảnh vượt quá 20 MB. Hãy chọn bản nhỏ hơn.',
   photo_heic:'Trình duyệt chưa đọc được ảnh HEIC này. Hãy xuất ảnh sang JPEG rồi chọn lại.',
   photo_decode:'Trình duyệt không mở được ảnh này. Hãy thử bản gốc hoặc xuất lại dưới dạng JPEG.',
@@ -150,7 +150,7 @@ export async function mount(host,ticket){
  async function api(op,args={},write=false){
   const proof=await ticket(write);
   if(expired||!proof)throw Error('session');
-  const stop=new AbortController(),timeout=setTimeout(()=>stop.abort(),op==='publishDec25'?160000:35000);
+  const stop=new AbortController(),timeout=setTimeout(()=>stop.abort(),op==='publishSlabs'?240000:['publishDec25','previewSlabs'].includes(op)?160000:35000);
   try{
    const response=await fetch(endpoint,{method:'POST',body:JSON.stringify({...args,op,proof}),headers:{'content-type':'application/json'},credentials:'omit',redirect:'error',cache:'no-store',referrerPolicy:'no-referrer',signal:stop.signal});
    const json=await response.json();
@@ -221,7 +221,8 @@ export async function mount(host,ticket){
   current=null;photos=[];dirty=false;
   if(tab==='phones'&&data.phoneMode==='contact')tab='lots';
   const notice=data.live&&data.saleMode?'':`<div class="info">${icon('lock')}<div><b>Tạm ngừng mở phiên mới.</b> Bạn vẫn có thể lưu nháp và đăng giới thiệu.</div></div>`;
-  page(head('Quản lý đấu giá','<a class="button" href="/dau-gia?quan-tri=1&muc=mcp">Trợ lý SCM</a><a class="button" href="/dau-gia?doi-tac=1">Quản lý đối tác</a>'+(data.saleMode?btn('assignPartner','Gán đối tác'):'')+btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+(data.live&&data.dec25?'<div class="bar">'+btn('dec25','Xem lịch 34 phiên ngày 25/12')+'</div>':'')+storageInfo()+'<div id="pane"></div>');
+  const partners=data.saleMode?btn('assignPartner','Gán đối tác')+btn('slabs','Chuyển slab sang Mua ngay'):'';
+  page(head('Quản lý đấu giá','<a class="button" href="/dau-gia?quan-tri=1&muc=mcp">Trợ lý SCM</a><a class="button" href="/dau-gia?doi-tac=1">Quản lý đối tác</a>'+partners+btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+(data.live&&data.dec25?'<div class="bar">'+btn('dec25','Xem lịch 34 phiên ngày 25/12')+'</div>':'')+storageInfo()+'<div id="pane"></div>');
   if(tab==='phones'&&data.phones)return phoneList();
   if(tab==='older')return previousPayments();
   if(tab==='dues')return paymentList();
@@ -885,6 +886,44 @@ export async function mount(host,ticket){
    if(result)result.scrollIntoView({block:'nearest'})
   }else tell(op==='publishNow'?'Đã mở phiên đấu giá.':'Đã cập nhật phiên.')
  }
+ async function convertSlabs(){
+  data=await api('overview',{},true);
+  if(!data.saleMode)throw Error('changed');
+  const title=head('Chuyển slab sang Mua ngay'),sellers=(data.assignablePartners||[]).filter(p=>p.kind==='single');
+  if(!sellers.length){
+   page(title+noItems('Chưa có đối tác Thẻ lẻ','Cấp quyền đối tác Thẻ lẻ trước khi chuyển slab.','<a class="button" href="/dau-gia?doi-tac=1">Quản lý đối tác</a>'));
+   return
+  }
+  const rule='Chỉ chuyển slab có người thắng đã quá hạn và chưa thanh toán. Bỏ qua thẻ đã thanh toán, đang giữ hoặc cần đối soát. Không cấm người chơi.';
+  const summary='Tạo bản nháp Mua ngay trong kho đối tác. Thẻ chưa có giá và vẫn ẩn cho đến khi đăng bán. Không mở phiên đấu giá mới.';
+  page(title+'<form id="slabs" class="panel pad stack"><p class="note">'+rule+'</p>'+
+   '<label>Đối tác Thẻ lẻ<select id="seller" required><option value="">Chọn đối tác</option>'+
+   sellers.map(p=>'<option value="'+esc(p.id)+'">'+esc(p.name)+' · #'+esc(p.id)+'</option>').join('')+'</select></label>'+
+   '<p>'+summary+'</p><div class="bar right"><button class="primary" type="submit">Xem trước danh sách</button></div></form>');
+  $('#slabs').onsubmit=e=>{
+   e.preventDefault();
+   run(async()=>{
+    const partnerId=$('#seller').value;
+    const sheet=await api('previewSlabs',{partnerId},true);
+    const {rows,skipped,token,partnerName}=sheet;
+    if(sheet.partnerId!==partnerId||!sellers.some(p=>p.id===partnerId&&p.name===partnerName)||
+     !Array.isArray(rows)||!Array.isArray(skipped)||(rows.length&&!token)||!rows.every(r=>r.stockCode))throw Error('sheet_slab');
+    const name=partnerName+' (#'+partnerId+')',count=rows.length;
+    const lines=items=>'<ol class="decision-lines">'+items.map(r=>
+     '<li><b>'+esc(r.title)+'</b><small>'+esc(r.id)+' · '+esc(r.reason||('Mã kho '+r.stockCode))+'</small></li>').join('')+'</ol>';
+    const list=(count?lines(rows):'')+(skipped.length?'<h3>Bỏ qua '+skipped.length+' slab</h3>'+lines(skipped):'');
+    const action='Tạo '+count+' bản nháp';
+    const ok=await ask(count?action+' cho '+name+'?':'Không có slab đủ điều kiện',count?summary+' '+rule:name+'\n'+rule,
+     count?action:'','primary',list+(count?attest('Tôi xác nhận chuyển '+count+' slab quá hạn chưa thanh toán cho '+name+'. Không cấm người chơi.'):''));
+    if(!count||!ok)return;
+    const result=await change('publishSlabs',{partnerId,token,checkedPayment:true,noBan:true});
+    if(!result.saved||result.ids?.length!==count)throw Error('service');
+    page(title+'<section class="panel pad stack"><h2>Đã tạo '+count+' bản nháp Mua ngay</h2>'+
+     '<p>'+esc(name)+' có thể đặt giá và đăng bán trong kho đối tác. Các thẻ vẫn ẩn với khách.</p>'+
+     '<div class="bar"><a class="button" href="/dau-gia?doi-tac=1">Quản lý đối tác</a>'+btn('list','Danh sách phiên')+'</div></section>')
+   })
+  }
+ }
  async function dec25(){
   const sheet=await api('previewDec25',{},true);
   if(!sheet.token||sheet.rows?.length!==34||!sheet.rows.every((r,n)=>r.stop===1798214400+n*60&&r.kind===(n<9?'box':'single')))throw Error('changed');
@@ -896,6 +935,7 @@ export async function mount(host,ticket){
  async function doAction(action,id){
   if(action==='list'&&dirty&&!await ask('Rời bản nháp?','Thay đổi chưa lưu sẽ bị bỏ.','Bỏ thay đổi','danger'))return;
   switch(action){
+   case 'slabs':return convertSlabs();
    case 'dec25':return dec25();
    case 'approveWinner':case 'cancelWinner':case 'banWinner':case 'relist':return paymentDecision(action,id);
    case 'phoneIssue':return issuePhone(id);

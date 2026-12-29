@@ -65,6 +65,14 @@ def _check(tx,cid,value,title,photos,*,token=None,lot=None):
     rows=(tx.rows(lookup+' AND (a.code_key=? OR a.title_key=?)',cid,key,name) if key
           else tx.rows(lookup,cid))
     fingerprints=sorted(photos)
+    # Imported stock is held before first publication and while hidden. Only
+    # the exact server-generated publication key for that draft can claim it.
+    for r in tx.rows("""SELECT d.cid,d.code,d.name,d.photos,p.token FROM scma_stock_draft d
+                     LEFT JOIN scma_partner_product p ON p.cid=d.cid AND p.opkey=d.opkey"""):
+        if token and token==r['token']:continue
+        require(not set(photos).intersection(json.loads(r['photos'])),'stock_conflict')
+        if r['cid']==cid:
+            require(not ((key and _key(r['code'])==key) or (not key and _key(r['name'])==name)),'stock_conflict')
     for r in rows:
         if (token and token==r['token']) or (lot and lot==r['lot']) or r['stage']=='reserved':
             continue

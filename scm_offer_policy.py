@@ -80,16 +80,17 @@ SELECT coalesce((SELECT enabled FROM scma_buy_preference WHERE scope='shop'
                  AND reference=? ORDER BY rev DESC LIMIT 1),1)
    AND coalesce((SELECT enabled FROM scma_buy_preference WHERE scope='seller'
                  AND reference=(SELECT cid FROM owner) ORDER BY rev DESC LIMIT 1),1)
+   AND NOT EXISTS (SELECT 1 FROM scma_retail_hidden WHERE pid=?)
    AND NOT EXISTS (SELECT 1 FROM owner WHERE stage<>'published' OR active IS NOT 1) AS ok
 """
 
 
 def accepting(tx,pid):
-    return bool(tx.one(_ALLOWED,pid,pid)['ok'])
+    return bool(tx.one(_ALLOWED,pid,pid,pid)['ok'])
 
 
 def availability(db,pid):
     # Avoid the ledger's BEGIN IMMEDIATE write lock on public product views.
     path=Path(db.path).resolve().as_uri()+'?mode=ro'
     with closing(sqlite3.connect(path,uri=True,timeout=1)) as conn:
-        return bool(conn.execute(_ALLOWED,(pid,pid)).fetchone()[0])
+        return bool(conn.execute(_ALLOWED,(pid,pid,pid)).fetchone()[0])

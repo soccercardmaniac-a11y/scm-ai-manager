@@ -106,6 +106,23 @@ test('Owner checks exact SCM account, grants and revokes a warehouse, retains ki
  await right('single').check();assert.equal(await name.inputValue(),'Kho A & B');
  await input.fill('other@example.com');assert.equal(await page.locator('#grant form').count(),0)
 });
+test('Only a revoked, unused Supplies warehouse may be explicitly converted to single cards',async t=>{
+ const state=home();
+ state.partners=[{id,kind:'supplies',name:'Kho A',active:false}];
+ const {page,calls,lookup,right,review,confirm,button,fits}=await portal(t,state,320);
+ await lookup();assert.ok(await right('single').isDisabled());
+ state.lookup={...identity,token,roles:[],kind:'supplies',partnerName:'Kho A',suppliesHistory:'auction'};
+ await lookup();await page.getByText(/Kho Supplies đã có phiên đấu giá/).waitFor();
+ assert.ok(await right('single').isDisabled());
+ delete state.lookup.suppliesHistory;state.lookup.canConvertUnusedSupplies=true;
+ await lookup();await page.getByText(/Chuyển kho Supplies đã thu hồi/).waitFor();
+ await right('single').check();await page.getByLabel('Tên kho đối tác').fill('Kho thẻ');
+ await fits();await review.click();await page.getByText(/không thể đổi về Supplies/).waitFor();
+ await button('Quay lại').click();assert.ok(!calls.some(c=>c.op==='grantEmail'));
+ await review.click();await confirm.click();await page.getByText('Đã cấp quyền “Đối tác Thẻ lẻ”.').waitFor();
+ assert.deepEqual(calls.at(-2),{op:'grantEmail',proof,id,email,token,role:'partner',kind:'single',
+  name:'Kho thẻ',confirm:'grant',convertUnusedSupplies:true})
+});
 test('Independent shipping and Grading grants and revocations on an existing partner',async t=>{
  const state=home();
  state.partners.push({id,kind:'single',name:'Kho đối tác A',active:true,finance:{rate:300,totals:{due:70000}}});

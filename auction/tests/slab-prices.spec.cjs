@@ -1,0 +1,147 @@
+/* Synthetic catalogues only. No real Sapo or SCM requests. */
+const {test,before,after}=require('node:test');
+const assert=require('node:assert/strict'),fs=require('node:fs'),{chromium}=require('playwright');
+const read=name=>fs.readFileSync(__dirname+'/../'+name,'utf8');
+const headers={'access-control-allow-origin':'https://shop.test','access-control-allow-methods':'POST,OPTIONS','access-control-allow-headers':'content-type'};
+const proof={fresh:true};
+const draft=k=>({id:'d'+k,stockCode:'S'+k,name:'Slab '+k+' <b id="hack">',price:null,allowOffers:true,version:1,locked:false,photo:''});
+const partner=()=>({role:'partner',name:'Kho thẻ',kind:'single',categories:['single-cards'],lots:[],products:[],drafts:[draft(1),draft(2)]});
+let browser;
+before(async()=>{browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined})});
+after(async()=>{await browser?.close()});
+async function portal(t,state=partner(),opts={}){
+ const page=await browser.newPage({viewport:{width:opts.width||340,height:760},isMobile:!opts.width});
+ page.setDefaultTimeout(4000);
+ const calls=[],errors=[];
+ page.on('pageerror',e=>errors.push(e.message));
+ t.after(async()=>{await page.close();assert.deepEqual(errors,[])});
+ await page.route('**/*',route=>{
+  const req=route.request(),url=new URL(req.url()),json=body=>route.fulfill({headers,json:body});
+  if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
+  if(url.pathname==='/dau-gia')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><div id="host"></div><script type="module">import {mount} from "/partner.js"; mount(document.querySelector("#host"),async force=>({fresh:force}))</script>'});
+  if(url.pathname==='/partner.js')return route.fulfill({contentType:'text/javascript',body:read('partner.js').replace('__PARTNER_CSS__',()=>JSON.stringify(read('partner.css')))});
+  if(url.pathname==='/scm/auction/partner'){
+   const body=req.postDataJSON(),{op,id,visible}=body;calls.push(body);
+   if(op==='view')return json(state);
+   if(op==='catalogFor')return json({...state.partners[0],drafts:opts.drafts});
+   if(op==='orders')return json({orders:[],page:1});
+   if(op==='saveDraftPrices'){
+    if(opts.stale)return json({error:'changed'});
+    for(const row of body.rows)Object.assign(state.drafts.find(d=>d.id===row.id),row,{version:row.version+1});
+    return json({saved:true})
+   }
+   if(op==='showDraft'){
+    const d=state.drafts.find(d=>d.id===id);
+    if(opts.fail===id){d.locked=true;return json({error:'review'})}
+    state.drafts=state.drafts.filter(d=>d.id!==id);
+    state.products.push({...d,id:'99'+id.slice(1),stage:'published',url:'/the-le',visible:true});
+    return json(opts.lost===id?{error:'service'}:{saved:true,published:true})
+   }
+   if(op==='setVisibility'){
+    if(opts.active)return json({error:'active_offer'});
+    const item=state.products.find(p=>p.id===id);
+    if(opts.uncertain){item.visibilityPending=true;return json({error:'review'})}
+    item.visible=visible;item.visibilityPending=false;return json({saved:true,visible})
+   }
+  }
+  errors.push(req.method()+' '+url.pathname);return route.abort()
+ });
+ await page.goto('https://shop.test/dau-gia?doi-tac=1');
+ const button=name=>page.getByRole('button',{name,exact:true});
+ if(state.role==='partner'){
+  await button('Sản phẩm').click();
+  await page.locator('main:not([inert]) #pane section').first().waitFor()
+ }
+ const publish=async()=>{
+  await button('Hiện đã chọn').click();
+  await button('Xác nhận đăng bán').click()
+ };
+ return {calls,page,button,publish,all:page.locator('#select-drafts'),list:page.locator('#price-list'),apply:button('Áp giá cho thẻ đã chọn'),save:button('Lưu giá'),show:button('Hiện đã chọn')}
+}
+test('Partner enters one price, pastes prices in order, overrides one, saves privately and confirms publishing',async t=>{
+ const {page,calls,all,list,apply,save,show,button,publish}=await portal(t);
+ const first=page.getByLabel('Giá bán · S1'),second=page.getByLabel('Giá bán · S2');
+ assert.equal(await page.locator('#hack').count(),0);
+ assert.ok(await page.evaluate(()=>document.documentElement.scrollWidth<=innerWidth));
+ await all.check();assert.ok(await show.isDisabled());
+ await list.fill('75.000 ₫');await apply.click();
+ assert.equal(await first.inputValue(),'75000');assert.equal(await second.inputValue(),'75000');
+ await list.fill('100.000\n250,000');await apply.click();
+ assert.equal(await first.inputValue(),'100000');assert.equal(await second.inputValue(),'250000');
+ await first.fill('80000');await page.getByLabel('Cho phép trả giá · S2').uncheck();
+ await save.click();await page.getByText(/Đã lưu giá cho 2 thẻ/).waitFor();
+ assert.deepEqual(calls.at(-2),{op:'saveDraftPrices',confirm:'saveDraftPrices',proof,rows:[
+  {id:'d1',version:1,price:80000,allowOffers:true},{id:'d2',version:1,price:250000,allowOffers:false}]});
+ assert.ok(await all.isChecked());assert.ok(await show.isEnabled());
+ await show.click();await page.getByText(/Chỉ mua ngay/).waitFor();await page.getByText(/100 g mỗi slab/).waitFor();await button('Quay lại').click();
+ assert.ok(!calls.some(r=>r.op==='showDraft'));
+ await publish();await page.getByText('Đã đăng bán 2 thẻ.').waitFor();
+ assert.deepEqual(calls.filter(r=>r.op==='showDraft'),['d1','d2'].map(id=>({id,version:2,op:'showDraft',confirm:'showDraft',proof})));
+ assert.equal(await page.locator('#drafts').count(),0)
+});
+test('Failed show keeps locked draft selected and retries only that draft at the same version',async t=>{
+ const state=partner(),opts={fail:'d2',width:1100};state.drafts.forEach(d=>d.price=10000);
+ const {page,calls,publish,all,apply}=await portal(t,state,opts);
+ await all.check();await publish();await page.locator('#pane').getByText(/Đã xác nhận 1\/2/).waitFor();
+ assert.ok(await page.getByLabel('Chọn S2').isChecked());
+ assert.ok(await page.getByLabel('Giá bán · S2').isDisabled());assert.ok(await apply.isDisabled());
+ opts.fail=null;await publish();await page.getByText('Đã đăng bán 1 thẻ.').waitFor();
+ assert.deepEqual(calls.filter(r=>r.op==='showDraft').map(r=>[r.id,r.version]),[['d1',1],['d2',1],['d2',1]])
+});
+test('A missed reply is reconciled once against a visible product with the same stock code and price',async t=>{
+ const state=partner();state.drafts=[{...draft(1),price:50000}];
+ const {page,all,publish,calls}=await portal(t,state,{lost:'d1'});
+ await all.check();await publish();await page.getByText('Đã đăng bán 1 thẻ.').waitFor();
+ assert.equal(calls.filter(c=>c.op==='showDraft').length,1);
+ assert.equal(calls.at(-1).op,'view')
+});
+test('Malformed prices, bad paste count and stale versions never publish',async t=>{
+ const {page,calls,all,list,apply,save,show}=await portal(t,partner(),{stale:true});
+ await all.check();
+ await list.fill('5\n6\n7');await apply.click();await page.getByText(/đúng 2 dòng/).waitFor();
+ for(const v of ['0','1.5','99999999999','60k','2e6']){
+  await list.fill(v);await apply.click();await page.getByText(/Dòng 1 cần/).waitFor();assert.ok(await save.isDisabled())
+ }
+ await list.fill('1000');await apply.click();await save.click();await page.getByText(/Trạng thái vừa thay đổi/).waitFor();
+ assert.ok(await show.isDisabled());assert.ok(!calls.some(r=>r.op==='showDraft'))
+});
+test('Published visibility requires a fresh confirmation, obeys active offers and updates storefront link',async t=>{
+ const state=partner(),opts={active:true};state.drafts=[];state.products=[{id:'761',stage:'published',price:20000,name:'Slab',url:'/the-le',visible:true}];
+ const {page,calls,button}=await portal(t,state,opts);
+ const toggle=async name=>{await button(name).click();await page.getByRole('dialog').getByRole('button',{name,exact:true}).click()};
+ await toggle('Ẩn sản phẩm');await page.getByText(/đang có đề nghị trả giá/).waitFor();
+ assert.equal(await page.locator('a[href*="/the-le"]').count(),1);
+ opts.active=false;await toggle('Ẩn sản phẩm');await page.getByText('Đã ẩn sản phẩm.').waitFor();
+ assert.equal(await page.locator('a[href*="/the-le"]').count(),0);
+ await toggle('Hiện sản phẩm');await page.getByText('Đã hiện sản phẩm.').waitFor();
+ assert.equal(await page.locator('a[href*="/the-le"]').count(),1);
+ assert.deepEqual(calls.filter(r=>r.op==='setVisibility'),[false,false,true].map(visible=>({id:'761',visible,op:'setVisibility',confirm:'setVisibility',proof})))
+});
+test('Pending visibility offers only the previous action again and suppresses the product link',async t=>{
+ const state=partner(),opts={uncertain:true};
+ state.drafts=[];state.products=[{id:'763',stage:'published',price:20000,name:'Slab',url:'/the-le',visible:true}];
+ const {page,calls,button}=await portal(t,state,opts);
+ const hide=async()=>{await button('Ẩn sản phẩm').click();await page.getByRole('dialog').getByRole('button',{name:'Ẩn sản phẩm',exact:true}).click()};
+ await hide();await page.getByText('Cần xác minh · thử lại').waitFor();
+ assert.equal(await page.locator('a[href*="/the-le"]').count(),0);
+ opts.uncertain=false;await hide();await page.getByText('Đã ẩn sản phẩm.').waitFor();
+ assert.deepEqual(calls.filter(r=>r.op==='setVisibility').map(r=>r.visible),[false,false])
+});
+test('Owner can inspect hidden draft names and codes but cannot price or publish as the partner',async t=>{
+ const state={role:'owner',partners:[{id:'25',active:true,name:'Kho',kind:'single'}],staff:[],gradingReady:true,lookupReady:true};
+ const {page,calls,button}=await portal(t,state,{drafts:[draft(1),{...draft(2),photo:'https://untrusted.test/x'}]});
+ await button('Xem slab ẩn').click();await page.getByText('Slab chờ đăng (2)').waitFor();
+ assert.deepEqual(calls.at(-1),{op:'catalogFor',id:'25',proof});
+ assert.match(await page.locator('main').innerText(),/S2/);
+ assert.equal(await page.locator('input,textarea,img,#hack').count(),0);
+ assert.equal(await button('Hiện đã chọn').count(),0)
+});
+test('The maximum selection is 100 and auction view never exposes retail actions',async t=>{
+ const state=partner();state.drafts=Array.from({length:101},(_,k)=>draft(k+1));
+ const {page,all,button}=await portal(t,state);
+ await all.check();
+ assert.equal(await page.locator('[data-select]:checked').count(),100);
+ assert.ok(await page.getByLabel('Chọn S101',{exact:true}).isDisabled());
+ await button('Đấu giá').click();await page.locator('[data-id="lots"][aria-pressed=true]').waitFor();
+ assert.equal(await page.locator('#drafts,[data-action=visibility]').count(),0)
+});

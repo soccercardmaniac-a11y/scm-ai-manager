@@ -123,6 +123,26 @@ def _target(tx,data,t):
     return row['cid']
 
 
+def _supplies_history(tx,who):
+    """A warehouse can be corrected only before use. Even an archived lot counts."""
+    # Examine seller bindings only. Buying, bidding and staff roles are unrelated.
+    # Dispatch and stack lines also protect their dependent shipments and finances.
+    row=tx.one("""WITH target(who) AS (VALUES (?))
+        SELECT 'product' AS reason FROM scma_partner_product,target WHERE cid=who
+        UNION ALL SELECT 'auction' FROM scma_partner_lot,target WHERE cid=who
+        UNION ALL SELECT 'stock' FROM scma_partner_stock,target WHERE cid=who
+        UNION ALL SELECT 'stock' FROM scma_stock_draft,target WHERE cid=who
+        UNION ALL SELECT 'order' FROM scma_partner_dispatch,target WHERE cid=who
+        UNION ALL SELECT 'commission' FROM scma_commission,target WHERE cid=who
+        UNION ALL SELECT 'stack' FROM scma_partner_stack,target WHERE seller=who
+        UNION ALL SELECT 'stack' FROM scma_stack_event,target WHERE seller=who
+        UNION ALL SELECT 'shipment' FROM scma_shipment,target WHERE seller=who
+        UNION ALL SELECT 'offers' FROM scma_buy_preference,target WHERE scope='seller' AND reference=who
+        UNION ALL SELECT 'delegate' FROM scma_staff_log,target WHERE action='catalogFor' AND subject=who
+        LIMIT 1""",who)
+    return row['reason'] if row else None
+
+
 def _permission(tx,cid,op,data,t,*,email_target=None):
     who=data.get('id')
     require(type(who) is str and re.fullmatch('[1-9][0-9]{0,18}',who) and who!=cid,'invalid')
@@ -133,7 +153,15 @@ def _permission(tx,cid,op,data,t,*,email_target=None):
         require(kind in ('supplies','single'),'invalid')
         old=_warehouse(tx,who)
         require(not old or not old['active'],'partner_exists')
-        require(not old or old['kind']==kind,'kind_locked')
+        converting=data.get('convertUnusedSupplies') is True
+        if converting:
+            # Only the owner-confirmed email flow allows conversion. Check again
+            # inside the grant transaction, after the final Sapo lookup.
+            require(email_target==who and data.get('op')=='grantEmail'
+                    and kind=='single' and old and old['kind']=='supplies'
+                    and not _supplies_history(tx,who),'kind_locked')
+        else:
+            require(not old or old['kind']==kind,'kind_locked')
         if kind=='supplies':
             require(not tx.one("""SELECT 1 FROM scma_partner p WHERE active=1
                                 AND NOT EXISTS(SELECT 1 FROM scma_partner_single s WHERE s.cid=p.cid)"""),
@@ -141,8 +169,10 @@ def _permission(tx,cid,op,data,t,*,email_target=None):
         name=scm_desk.string(data.get('name'),60)
         tx.do("""INSERT INTO scma_partner(cid,name,active,since) VALUES(?,?,1,?)
               ON CONFLICT(cid) DO UPDATE SET active=1,since=excluded.since,name=excluded.name""",who,name,t)
-        if kind=='single' and not old:
+        if kind=='single' and (not old or converting):
             tx.do('INSERT INTO scma_partner_single(cid) VALUES(?)',who)
+        if converting:
+            tx.do("INSERT INTO scma_partner_audit VALUES(?,?,'supplies_to_single',?)",cid,who,t)
     else:
         require(tx.do('UPDATE scma_partner SET active=0 WHERE cid=? AND active=1',who).rowcount==1,'changed')
     tx.do('DELETE FROM scma_access_preview WHERE cid=?',who)
@@ -228,6 +258,12 @@ def handle(secret,engine,info,data):
     throttle('supplies:'+cid,100)
     db=engine.db
     op=data['op']
+    import scm_stock_drafts as drafts
+    if op in drafts.OPS:
+        require(not owner,'forbidden',403)
+        require(scm_desk.ready(engine) and engine.provider is not None,'offline')
+        throttle('partner-draft:'+cid,80)
+        return drafts.handle(engine,cid,data)
     if op in scm_access.OPS:
         require(owner,'forbidden',403)
         throttle('access:'+cid,24)
@@ -271,7 +307,8 @@ def handle(secret,engine,info,data):
             p=require_partner(tx,cid)
             options=_categories(info,p['kind'])
             return dict(role='partner',name=p['name'],kind=p['kind'],rating=stack.rating(tx,cid),wide=False,categories=options,
-                        products=catalog.list_products(tx,cid),lots=_lots(tx,cid,t),**catalog.offer_settings(tx,cid))
+                        products=catalog.list_products(tx,cid),drafts=drafts.list_drafts(tx,cid),
+                        lots=_lots(tx,cid,t),**catalog.offer_settings(tx,cid))
         if op in ('setProductOffers','setWarehouseOffers'):
             require(not owner,'forbidden',403)
             require(scm_desk.ready(engine),'offline')
@@ -282,7 +319,7 @@ def handle(secret,engine,info,data):
             who=data.get('id')
             p=_delegate(tx,cid,who)
             return dict(id=who,name=p['name'],kind=p['kind'],categories=_categories(info,p['kind']),
-                        **catalog.offer_settings(tx,who))
+                        drafts=drafts.list_drafts(tx,who),**catalog.offer_settings(tx,who))
         if op=='pair':
             require(not owner,'forbidden',403)
             throttle('supplies-pair:'+cid,6)

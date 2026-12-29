@@ -760,6 +760,9 @@ def mutate(engine,cid,data):
     if op=='publishDec25':
         import scm_dec25
         return scm_dec25.publish(engine,cid,data,previous,digest)
+    if op=='publishSlabs':
+        import scm_slab_relist
+        return scm_slab_relist.publish(engine,cid,data,previous,digest)
     if op in scm_review.DECISIONS:
         require(getattr(db,'bid_mode',False) and ready(engine) and engine.provider is not None,'offline')
         return scm_review.decide(engine,cid,data,previous,digest)
@@ -811,6 +814,9 @@ def handle(secret,engine,info,data):
     if op=='previewDec25':
         import scm_dec25
         return scm_dec25.preview(engine,cid)
+    if op=='previewSlabs':
+        import scm_slab_relist
+        return scm_slab_relist.preview(engine,cid,data)
     if op=='reviewWinner':
         require(getattr(engine.db,'bid_mode',False) and ready(engine) and engine.provider is not None,'offline')
         throttle('review-winner:'+cid,30)

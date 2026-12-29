@@ -69,7 +69,8 @@ def _bind(tx,q,oid,o):
         scm_nonpayment.check_source(tx,m['lot'])
         require(m['state'] not in ('paid','preparing') and m['leader']==m['cid']==q['cid']
                 and m['status'] in ('won','expired') and m.get('master',master)==master
-                and not tx.one('SELECT 1 FROM scma_relist WHERE source=?',m['lot']),'review_changed')
+                and not tx.one('SELECT 1 FROM scma_relist WHERE source=?',m['lot'])
+                and not tx.one('SELECT 1 FROM scma_stock_draft WHERE source=?',m['lot']),'review_changed')
     return q
 
 

@@ -57,12 +57,17 @@ def _url(row):
 
 
 def list_products(tx,cid):
-    rows=tx.rows("""SELECT p.pid,p.name,p.price,p.stage,p.token,a.code,o.rev,o.enabled FROM scma_partner_product p
+    rows=tx.rows("""SELECT p.pid,p.name,p.price,p.stage,p.token,a.code,o.rev,o.enabled,h.state AS hidden FROM scma_partner_product p
                     LEFT JOIN scma_partner_stock a ON a.token=p.token AND a.cid=p.cid
+                    LEFT JOIN scma_retail_hidden h ON h.pid=p.pid
                     LEFT JOIN scma_buy_preference o ON o.rev=(SELECT rev FROM scma_buy_preference
                         WHERE scope='product' AND reference=p.pid ORDER BY rev DESC LIMIT 1)
-                    WHERE p.cid=? ORDER BY p.created DESC,p.token LIMIT 200""",cid)
-    return [dict(id=r['pid'],name=r['name'],price=r['price'],stage=r['stage'],url=_url(r),
+                    WHERE p.cid=? AND (p.stage='published' OR NOT EXISTS (
+                         SELECT 1 FROM scma_stock_draft d WHERE d.opkey=p.opkey AND d.cid=p.cid))
+                    ORDER BY p.created DESC,p.token LIMIT 200""",cid)
+    return [dict(id=r['pid'],name=r['name'],price=r['price'],stage=r['stage'],url=None if r['hidden'] else _url(r),
+                 visible=bool(r['stage']=='published' and r['hidden'] in (None,'hiding')),
+                 visibilityPending=r['hidden'] in ('showing','hiding'),
                  **(dict(allowOffers=r['enabled']!=0,offerVersion=r['rev'] or 0)
                     if r['stage']=='published' and canonical_id(r['pid']) else {}),
                  **({'stockCode':r['code']} if r['code'] else {})) for r in rows]
@@ -233,9 +238,16 @@ def preflight(provider):
                 singles=singles)
 
 
-def _reserve(db,cid,key,values,digest,kind,hashes):
+def _reserve(db,cid,key,values,digest,kind,hashes,*,draft_version=None):
     with db.tx() as tx:
         _role(tx,cid,kind)
+        draft=tx.one('SELECT * FROM scma_stock_draft WHERE opkey=?',key)
+        if draft or draft_version is not None:
+            from scm_stock_drafts import _evidence
+            require(draft and draft['cid']==cid and draft['rev']==draft_version
+                    and draft['price']==values['price'] and draft['code']==values['stockCode']
+                    and json.loads(draft['photos'])==hashes,'changed')
+            _evidence(tx,draft['source'])
         row=tx.one('SELECT * FROM scma_partner_product WHERE cid=? AND opkey=?',cid,key)
         if row:
             require(_kind(row['token'])==kind,'forbidden',403)
@@ -266,6 +278,11 @@ def _advance(db,row,*,disable_offers_by=None,**changes):
         require(current==row,'review')
         if changes.get('stage')=='creating' and _kind(row['token'])=='single':
             stock.check_product(tx,row)
+        if changes.get('stage')=='publishing':
+            draft=tx.one('SELECT source FROM scma_stock_draft WHERE opkey=? AND cid=?',row['opkey'],row['cid'])
+            if draft:
+                from scm_stock_drafts import _evidence
+                _evidence(tx,draft['source'])
         nextrow=dict(row,**changes)
         tx.do("""UPDATE scma_partner_product SET stage=?,pid=?,variants=?,receipts=?,pending=?
                  WHERE token=?""",nextrow['stage'],nextrow['pid'],nextrow['variants'],
@@ -382,7 +399,7 @@ def _publish(db,provider,c,row,values,images,*,actor=None):
         if row['pending']==pending:_advance(db,row,pending=None)
     require(not row['pending'] and image_count()==len(images),'review')
     if not visible:
-        require(row['stage']=='uploading' and not inspect(),'review')
+        require(row['stage'] in ('uploading','publishing') and not inspect(),'review')
         _advance(db,row,stage='publishing')
         stamp=datetime.fromtimestamp(db.now(),timezone.utc).isoformat(timespec='seconds')
         _write(db,row,c,'PUT',path+'.json',dict(product=dict(id=int(pid),published_on=stamp)))

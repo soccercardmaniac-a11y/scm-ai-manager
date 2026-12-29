@@ -123,7 +123,9 @@ def details(tx,item):
     safe=bool(expired and proof and not item.get('relistConflict') and (not case or _valid(tx,case)))
     eligible=_eligible(tx,lot,item['leader'])
     banned=blocked(tx,item['leader'])
-    item.update(canConfirmUnpaid=safe and not case, canRelist=bool(safe and not child),
+    import scm_stock_drafts
+    moved=scm_stock_drafts.has_source(tx,lot)
+    item.update(canConfirmUnpaid=safe and not case, canRelist=bool(safe and not child and not moved),
                 canBanWinner=safe and eligible and not banned,
                 banApplies=eligible, auctionBanned=banned,
                 waitReconciliation=expired and not proof, unpaidEvidence=proof if expired else None,
@@ -159,7 +161,8 @@ def _target(tx,data,t,op):
         require(eligible and not blocked(tx,row['leader']),'changed')
         row['banned']=True
     else:
-        require(op=='relist' and
+        import scm_stock_drafts
+        require(op=='relist' and not scm_stock_drafts.has_source(tx,lot) and
                 not tx.one("SELECT child FROM scma_relist WHERE source=?",lot),'changed')
         # Only legacy clients relisting an already confirmed case can omit
         # the checkbox. A direct relist always needs its own payment check.
