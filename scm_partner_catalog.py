@@ -57,20 +57,54 @@ def _url(row):
 
 
 def list_products(tx,cid):
-    rows=tx.rows("""SELECT p.pid,p.name,p.price,p.stage,p.token,a.code,o.rev,o.enabled,h.state AS hidden FROM scma_partner_product p
+    from scm_shipping_orders import Pictures
+    rows=tx.rows("""SELECT p.pid,p.name,p.price,p.stage,p.token,a.code,o.rev,o.enabled,h.state AS hidden,
+                           d.source AS lot,d.photos FROM scma_partner_product p
                     LEFT JOIN scma_partner_stock a ON a.token=p.token AND a.cid=p.cid
+                    LEFT JOIN scma_stock_draft d ON d.opkey=p.opkey AND d.cid=p.cid
                     LEFT JOIN scma_retail_hidden h ON h.pid=p.pid
                     LEFT JOIN scma_buy_preference o ON o.rev=(SELECT rev FROM scma_buy_preference
                         WHERE scope='product' AND reference=p.pid ORDER BY rev DESC LIMIT 1)
-                    WHERE p.cid=? AND (p.stage='published' OR NOT EXISTS (
-                         SELECT 1 FROM scma_stock_draft d WHERE d.opkey=p.opkey AND d.cid=p.cid))
+                    WHERE p.cid=? AND (p.stage='published' OR d.source IS NULL)
                     ORDER BY p.created DESC,p.token LIMIT 200""",cid)
     return [dict(id=r['pid'],name=r['name'],price=r['price'],stage=r['stage'],url=None if r['hidden'] else _url(r),
+                 photo=Pictures._cover(r) if r['lot'] else '',
                  visible=bool(r['stage']=='published' and r['hidden'] in (None,'hiding')),
                  visibilityPending=r['hidden'] in ('showing','hiding'),
                  **(dict(allowOffers=r['enabled']!=0,offerVersion=r['rev'] or 0)
                     if r['stage']=='published' and canonical_id(r['pid']) else {}),
                  **({'stockCode':r['code']} if r['code'] else {})) for r in rows]
+
+
+def attach_covers(api,products):
+    """Decorate only authorized retail items, after releasing the ledger lock.
+
+    Converted slabs have their front image locally. Request remaining covers
+    in batches from Sapo. A failed image lookup must never block the catalogue.
+    """
+    from scm_shipping_orders import PAGE,_batch,_photo
+    missing={p['id']:p for p in products if p['stage']=='published' and not p['photo']
+             and canonical_id(p['id'])}
+    if not missing or not getattr(api,'client',None):return
+    now=time.monotonic()
+    live={pid:v for pid,v in getattr(api,'_partner_covers',{}).items() if v[0]>now}
+    todo=[pid for pid in missing if pid not in live]
+    for start in range(0,len(todo),PAGE):
+        batch=todo[start:start+PAGE]
+        found=_batch(api,'products',batch,'id,image,images')
+        for pid in batch:
+            product=found.get(pid,{})
+            photo=_photo(product.get('image'),pid)
+            images=product.get('images')
+            if not photo and type(images) is list:
+                first=next((i for i in images if type(i) is dict and str(i.get('position'))=='1'),None)
+                photo=_photo(first or (images[0] if images else None),pid)
+            live[pid]=(now+(300 if photo else 30),photo)
+    # Cache only validated public image URLs. No descriptions or customer data.
+    if todo:
+        try:api._partner_covers=dict(list(live.items())[-1000:])
+        except AttributeError:pass
+    for pid,item in missing.items():item['photo']=live[pid][1]
 
 
 def offer_settings(tx,cid):

@@ -52,6 +52,7 @@ const err={
  photo_format:'Hãy chọn ảnh JPG, PNG hoặc WebP.',photo_decode:'Không thể đọc ảnh này. Hãy chọn ảnh khác.',photo_read:'Hãy lưu ảnh về máy rồi chọn lại.'
 };
 const paths={
+ open:'M5 19 19 5M6 5h13v13',
  back:'M20 12H4m7-7-7 7 7 7',plus:'M12 4v16M4 12h16',refresh:'M20 11A8 8 0 1 0 18 17M20 5v6h-6',
  box:'m3 7 9-5 9 5v10l-9 5-9-5ZM3 7l9 5 9-5M12 12v10M7.5 4.5l9 5',
  shop:'M4 11v10h16V11M2 10l3-7h14l3 7c0 4-5 4-5 0 0 4-5 4-5 0 0 4-5 4-5 0 0 4-5 4-5 0ZM9 21v-6h6v6',
@@ -68,12 +69,32 @@ const paths={
  const header=(title,desc,actions='')=>`<header><div class="detail"><h1>${esc(title)}</h1><p>${esc(desc)}</p></div><div class="actions">${actions}</div></header>`;
  const back='<a class="back" href="/dau-gia">'+icon('back')+'Trang đấu giá</a>';
  const scope='Đối tác được đăng bán và mở đấu giá trong nhóm hàng được duyệt, chỉ xử lý phần hàng của kho mình. Chỉ đơn giao thẳng đủ điều kiện mới cho phép xem thông tin người nhận sau khi đóng gói. Hệ thống tự giao việc cho đối tác ngay sau khi xác nhận thanh toán.';
- function publicLink(url){
+ function productURL(url){
+  if(typeof url!=='string'||!url.trim())return '';
   try{
    const u=new URL(url,'https://scmhobbystore.com');
-   if(u.origin==='https://scmhobbystore.com'&&!u.username&&!u.password&&/^\/[a-z0-9-]+\/?$/.test(u.pathname))return `<a rel="noopener noreferrer" target="_blank" href="${esc(u.origin+u.pathname)}">Xem sản phẩm ↗</a>`
+   if(u.origin==='https://scmhobbystore.com'&&!u.username&&!u.password&&/^\/[a-z0-9-]+\/?$/.test(u.pathname))return u.origin+u.pathname
   }catch{}
   return ''
+ }
+ function publicLink(url){
+  const href=productURL(url);
+  return href?`<a rel="noopener noreferrer" target="_blank" href="${esc(href)}">Xem sản phẩm ↗</a>`:''
+ }
+ function productPhoto(raw){
+  if(typeof raw!=='string'||raw.length>1024)return '';
+  if(/^https:\/\/bizweb\.dktcdn\.net\/100\/731\/089\/products\/[a-z0-9_-][a-z0-9_.-]{0,238}\.(?:jpe?g|webp|png|gif|avif)(?:\?v=[0-9]{1,20})?$/i.test(raw))return raw;
+  const media=endpoint.slice(0,endpoint.lastIndexOf('/'))+'/media/';
+  return raw.startsWith(media)&&/^SCM-[A-F0-9]{12}\/[0-9a-f]{64}\.jpg$/.test(raw.slice(media.length))?raw:''
+ }
+ function productSummary(i,badge=''){
+  const href=i.stage==='published'&&i.visible!==false&&!i.visibilityPending&&productURL(i.url);
+  const photo=productPhoto(i.photo);
+  const cover='<span class="product-cover" aria-hidden="true">'+icon('photo')+
+   (photo?'<img src="'+esc(photo)+'" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">':'')+'</span>';
+  const title=cover+esc(i.name);
+  const display=href?`<a class="product-title" href="${esc(href)}" target="_blank" rel="noopener noreferrer" title="Xem sản phẩm trong thẻ mới">${title}${icon('open')}</a>`:title;
+  return `<div class="product-summary"><h3>${display}</h3>${i.stockCode?'<small>Mã thẻ · '+esc(i.stockCode)+'</small>':''}<div class="product-price"><strong>${vnd(i.price)}</strong>${badge}</div></div>`
  }
  function lotLink(n){return Number.isInteger(n)&&n>10000&&n<100000000?`<a href="/dau-gia?page=${n}" rel="noopener noreferrer" target="_blank">Xem phiên ↗</a>`:''}
  export async function mount(host,ticket){
@@ -85,6 +106,9 @@ const paths={
   const root=host.attachShadow({mode:'open'}),$=s=>root.querySelector(s);
   root.innerHTML='<style></style><main tabindex="-1"><p>Đang kiểm tra quyền truy cập…</p></main><dialog aria-labelledby="prompt"></dialog><div role="status" id="notice" hidden></div>';
   $('style').textContent=css;
+  root.addEventListener('error',e=>{
+   if(e.target.matches?.('.product-cover img'))e.target.remove()
+  },true);
   const main=$('main'),dialog=$('dialog'),notice=$('#notice');
   let data,tab='orders',page=1,photos=[],pending,dirty=false,ended=false,busy=false,polling=false,rows=[],noticeTimer,refreshTimer,serial=0;
   let known=null,waiting=0,moreOrders=false;
@@ -638,7 +662,7 @@ const paths={
     '<section class="panel stack"><p class="info">'+explain+'</p><p id="publish-progress" role="status"></p>'+
     (priced.length?'<div class="row"><button id="post-one" type="button">Đăng thẻ đầu tiên</button><button id="post-priced" class="primary" type="button">Đăng '+priced.length+' thẻ đã có giá</button></div>':'')+
     (p.drafts.map(d=>'<article class="draft-card row rule">'+draftCard(d)+'<div class="tight"><strong>'+(d.price?vnd(d.price):'Chưa đặt giá')+'</strong><small>'+esc(stage(d))+'</small></div></article>').join('')||'<p>Kho này không có slab chờ đăng.</p>')+'</section>'+
-    (live.length?'<section class="panel stack"><h2>Slab đã đăng bán ('+live.length+')</h2>'+live.map(v=>'<article class="row rule"><div class="detail tight"><b>'+esc(v.name)+'</b><small>'+esc(v.stockCode)+' · '+vnd(v.price)+'</small></div>'+publicLink(v.url)+'</article>').join('')+'</section>':''));
+    (live.length?'<section class="panel stack"><h2>Slab đã đăng bán ('+live.length+')</h2>'+live.map(v=>'<article class="rule">'+productSummary({...v,stage:'published'})+'</article>').join('')+'</section>':''));
    if(!priced.length)return;
    const publish=async pick=>{
     const detail=pick.map(d=>'<li>'+esc(d.name)+'<br>'+esc(d.stockCode)+' · <b>'+vnd(d.price)+'</b> · '+(d.allowOffers&&p.warehouseOffers!==false?'Cho phép trả giá':'Chỉ mua ngay')+'</li>').join('');
@@ -664,11 +688,9 @@ const paths={
   }
   const visibilityControl=i=>i.stage==='published'&&typeof i.visible==='boolean'?
    btn('visibility',i.visible?'Ẩn sản phẩm':'Hiện sản phẩm','',i.id):'';
-  function productActions(i){
-   const status=i.visibilityPending?pill('Cần xác minh · thử lại','amber'):
+  function productStatus(i){
+   return i.visibilityPending?pill('Cần xác minh · thử lại','amber'):
     i.visible===false&&i.stage==='published'?pill('Đang ẩn','amber'):state(i.stage);
-   const link=i.stage==='published'&&i.visible!==false&&!i.visibilityPending&&i.url?publicLink(i.url):'';
-   return offerControl(i)+status+visibilityControl(i)+link
   }
   async function visibility(id){
    if(data.role!=='partner'||tab!=='products')throw Error('changed');
@@ -927,8 +949,9 @@ const paths={
    const drafts=!lot&&single&&data.role==='partner'?data.drafts:null;
    $('#pane').innerHTML=draftPanel(drafts)+`<section class="panel stack"><div class="spread"><h2>${lot?'Phiên đấu giá':drafts?.length?'Sản phẩm đã đăng':'Sản phẩm'} (${list.length})</h2>${list.length||drafts?.length?add:''}</div>
     ${lot?'':offerControl()}
-    ${list.map(i=>`<article class="spread rule"><div class="tight detail"><h3>${esc(lot?i.title:i.name)}</h3>${i.stockCode?'<small>Mã thẻ · '+esc(i.stockCode)+'</small>':''}<p>${vnd(i.price??i.opening)}${lot?' · '+esc(i.bids||0)+' lượt đặt · Chốt '+vn(i.end):''}</p></div>
-    <div class="row">${lot?state(i.status)+lotLink(i.shareCode):productActions(i)}</div></article>`).join('')||(drafts?.length?'<p>Thẻ đã đăng bán sẽ xuất hiện ở đây.</p>':empty(lot?'bid':'shop',lot?'Chưa có phiên đấu giá':'Chưa có sản phẩm',lot?'Tạo phiên đấu giá cho '+(single?'thẻ lẻ':'phụ kiện')+' trong kho của bạn.':'Bắt đầu với ảnh, giá bán và số lượng ở kho của bạn.',add))}</section>`
+    ${list.map(i=>lot?`<article class="spread rule"><div class="tight detail"><h3>${esc(i.title)}</h3>${i.stockCode?'<small>Mã thẻ · '+esc(i.stockCode)+'</small>':''}<p>${vnd(i.price??i.opening)} · ${esc(i.bids||0)} lượt đặt · Chốt ${vn(i.end)}</p></div>
+    <div class="row">${state(i.status)+lotLink(i.shareCode)}</div></article>`:
+    `<article class="spread rule product-row">${productSummary(i,productStatus(i))}<div class="row product-actions">${offerControl(i)+visibilityControl(i)}</div></article>`).join('')||(drafts?.length?'<p>Thẻ đã đăng bán sẽ xuất hiện ở đây.</p>':empty(lot?'bid':'shop',lot?'Chưa có phiên đấu giá':'Chưa có sản phẩm',lot?'Tạo phiên đấu giá cho '+(single?'thẻ lẻ':'phụ kiện')+' trong kho của bạn.':'Bắt đầu với ảnh, giá bán và số lượng ở kho của bạn.',add))}</section>`
    if(drafts?.length)bindDrafts(drafts)
   }
   function available(){

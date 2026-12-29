@@ -17,6 +17,7 @@ async function portal(t,state=partner(),opts={}){
  t.after(async()=>{await page.close();assert.deepEqual(errors,[])});
  await page.route('**/*',route=>{
   const req=route.request(),url=new URL(req.url()),json=body=>route.fulfill({headers,json:body});
+  if(opts.photos?.includes(req.url()))return opts.broken?route.abort():route.fulfill({contentType:'image/svg+xml',body:'<svg xmlns="http://www.w3.org/2000/svg" width="66" height="110"><rect x="3" y="1" width="60" height="108" fill="#bbb"/><rect x="7" y="4" width="52" height="22" fill="#cef"/><rect x="7" y="30" width="52" height="75" fill="#258"/></svg>'});
   if(req.method()==='OPTIONS')return route.fulfill({status:204,headers});
   if(url.pathname==='/dau-gia')return route.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1"><div id="host"></div><script type="module">import {mount} from "/partner.js"; mount(document.querySelector("#host"),async force=>({fresh:force}))</script>'});
   if(url.pathname==='/partner.js')return route.fulfill({contentType:'text/javascript',body:read('partner.js').replace('__PARTNER_CSS__',()=>JSON.stringify(read('partner.css')))});
@@ -163,4 +164,52 @@ test('The maximum selection is 100 and auction view never exposes retail actions
  assert.ok(await page.getByLabel('Chọn S101',{exact:true}).isDisabled());
  await button('Đấu giá').click();await page.locator('[data-id="lots"][aria-pressed=true]').waitFor();
  assert.equal(await page.locator('#drafts,[data-action=visibility]').count(),0)
+});
+
+const media='https://scm-ai-manager.onrender.com/scm/auction/media/SCM-123456ABCDEF/'+'c'.repeat(64)+'.jpg';
+const sapoPhoto='https://bizweb.dktcdn.net/100/731/089/products/scm-supplies.png?v=100';
+const makeItem=(props={})=>({id:'71',name:'Senny Mayulu – 2024/25 Topps Chrome UCL Wonderkids RC #WK-15 | SCM 9.5',stockCode:'SCM-A15DC8D3094C',stage:'published',visible:true,price:40000,offerVersion:1,allowOffers:true,photo:media,url:'/scm-single-1234567890abcdef',...props});
+test('One clickable name and full slab thumbnail per product, separate from price and controls',async t=>{
+ const p=makeItem(),q=makeItem({id:'72',name:'Phụ kiện & hộp <b id="hack">',stockCode:'',url:'/scm-supplies-22',photo:sapoPhoto});
+ const {page}=await portal(t,{...partner(),drafts:[],products:[p,q]},{photos:[media,sapoPhoto]});
+ for(const entry of [p,q]){
+  const link=page.getByRole('link',{name:entry.name,exact:true});
+  await link.waitFor();
+  assert.equal(await link.getAttribute('href'),'https://scmhobbystore.com'+entry.url);
+  assert.equal(await link.getAttribute('target'),'_blank');
+  assert.match(await link.getAttribute('rel'),/noopener/);
+  const img=link.locator('img');await img.waitFor();
+  assert.equal(await img.getAttribute('src'),entry.photo);
+  assert.equal(await img.evaluate(im=>getComputedStyle(im).objectFit),'contain');
+ }
+ assert.equal(await page.locator('#hack,.product-actions a,.product-title button,.product-title input').count(),0);
+ assert.equal(await page.locator('.product-row a').count(),2);
+ for(const width of [320,390,768,1260]){
+  await page.setViewportSize({width,height:830});
+  const checks=await page.locator('.product-row').evaluateAll(rows=>rows.map(row=>{
+   const title=row.querySelector('a'),im=row.querySelector('img'),box=im.getBoundingClientRect(),head=title.getBoundingClientRect(),act=row.querySelector('.product-actions').getBoundingClientRect();
+   return document.documentElement.scrollWidth<=innerWidth&&box.right<=head.left&&
+     (act.left>=head.right||act.top>=box.bottom)&&im.naturalHeight>0&&
+     im.getRootNode().elementFromPoint(box.x+8,box.y+12)?.closest('a')===title
+  }));
+  assert.deepEqual(checks,[true,true],'click target at '+width)
+ }
+});
+test('Hidden, uncertain and unsafe URLs stay unlinked and lost covers fall back without broken images',async t=>{
+ const items=[makeItem({visible:false}),makeItem({id:'72',visibilityPending:true}),
+  makeItem({id:'73',url:'https://example.org/photos',photo:'https://bizweb.dktcdn.net/other/products/claim.png'}),
+  makeItem({id:'74',stage:'uploading',photo:'https://other.invalid/'+media})];
+ const {page}=await portal(t,{...partner(),drafts:[],products:items},{photos:[media],broken:true});
+ await page.locator('.product-cover img').first().waitFor({state:'detached'});
+ assert.equal(await page.locator('.product-cover svg').count(),4);
+ assert.equal(await page.locator('.product-row a, .product-row img').count(),0);
+ assert.equal(await page.getByRole('button',{name:'Hiện sản phẩm'}).count(),1)
+});
+test('Owner sees the same clickable cover and name for published slabs only',async t=>{
+ const p=makeItem(),state={role:'owner',partners:[{id:'25',active:true,name:'Kho',kind:'single'}],staff:[],gradingReady:true,lookupReady:true};
+ const {page,button}=await portal(t,state,{live:[p],drafts:[],photos:[media]});
+ await button('Xem slab ẩn').click();
+ const link=page.getByRole('link',{name:p.name,exact:true});
+ assert.equal(await link.locator('img').getAttribute('src'),media);
+ assert.equal(await link.getAttribute('href'),'https://scmhobbystore.com'+p.url);
 });

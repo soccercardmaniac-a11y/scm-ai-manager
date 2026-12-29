@@ -306,9 +306,9 @@ def handle(secret,engine,info,data):
             stack.discover_mine(engine,cid)
         handler=finance if op in ('finance','setCommission','recordPayout','reconcile') else stack
         return handler.handle(engine,cid,owner,data)
-    with db.tx() as tx:
-        t=db.now()
-        if op=='view':
+    if op=='view':
+        with db.tx() as tx:
+            t=db.now()
             if owner:
                 people=tx.rows("""SELECT p.cid AS id,p.name,p.active,
                                   CASE WHEN s.cid IS NULL THEN 'supplies' ELSE 'single' END AS kind
@@ -321,10 +321,14 @@ def handle(secret,engine,info,data):
             if not active(tx,cid):return dict(role='member')
             p=require_partner(tx,cid)
             options=_categories(info,p['kind'])
-            return dict(role='partner',name=p['name'],kind=p['kind'],rating=stack.rating(tx,cid),wide=False,categories=options,
+            result=dict(role='partner',name=p['name'],kind=p['kind'],rating=stack.rating(tx,cid),wide=False,categories=options,
                         partnerReviews=offer_policy.may_review(tx,cid),shopOffers=offer_policy.shop_enabled(tx),
                         products=catalog.list_products(tx,cid),drafts=drafts.list_drafts(tx,cid),
                         lots=_lots(tx,cid,t),**catalog.offer_settings(tx,cid))
+        catalog.attach_covers(engine.provider,result['products'])
+        return result
+    with db.tx() as tx:
+        t=db.now()
         if op=='setOfferReviewer':
             require(owner,'forbidden',403)
             throttle('access:'+cid,24)

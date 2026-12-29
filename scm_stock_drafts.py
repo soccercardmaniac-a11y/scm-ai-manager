@@ -74,8 +74,9 @@ def list_drafts(tx,cid):
 
 
 def published_drafts(tx,cid):
-    return [dict(stockCode=r['code'],name=r['name'],price=r['price'],url=catalog._url(r))
-            for r in tx.rows("""SELECT d.code,p.name,p.stage,p.price,p.token FROM scma_stock_draft d
+    from scm_shipping_orders import Pictures
+    return [dict(stockCode=r['code'],name=r['name'],price=r['price'],url=catalog._url(r),photo=Pictures._cover(r))
+            for r in tx.rows("""SELECT d.code,d.source AS lot,d.photos,p.name,p.stage,p.price,p.token FROM scma_stock_draft d
              JOIN scma_partner_product p ON p.cid=d.cid AND p.opkey=d.opkey WHERE d.cid=?
              AND p.stage='published' AND NOT EXISTS (SELECT 1 FROM scma_retail_hidden WHERE pid=p.pid)
              ORDER BY d.created DESC,d.rowid LIMIT 200""",cid)]

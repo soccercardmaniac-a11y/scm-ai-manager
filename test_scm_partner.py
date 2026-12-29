@@ -260,6 +260,46 @@ class Portal(unittest.TestCase):
         self.assertIsNone(next(x for x in self.db.snapshot(a)['lots'] if x['id']==lot['id']).get('myMax'))
         self.assertTrue(self.db.validate())
 
+    def test_product_photos_are_scoped_batched_cached_and_optional(self):
+        from contextlib import nullcontext
+        from types import SimpleNamespace
+        import sqlite3
+        self.grant()
+        other='82123123121'
+        with self.db.tx() as tx:
+            tx.do("INSERT INTO scma_partner(cid,active) VALUES(?,1)",other)
+            for n in range(10,16):
+                pid=str(n)
+                tx.do("""INSERT INTO scma_partner_product(cid,opkey,digest,token,pid,name,price,created,stage)
+                      VALUES(?,?,?,?,?,?,?,?,?)""",other if n==15 else self.cid,pid,'digest','abcd'+pid,
+                      pid,'Item',10000,self.t,'publishing' if n==14 else 'published')
+        cdn='https://bizweb.dktcdn.net/100/731/089/products/'
+        requests=[]
+        def catalog(url,*,params,follow_redirects,timeout):
+            c=sqlite3.connect(self.db.path,timeout=0)
+            try:c.execute('BEGIN IMMEDIATE')
+            finally:c.close()
+            requests.append((url,params,follow_redirects))
+            if len(requests)>1:raise TimeoutError
+            rows=[dict(id=10,image=dict(src=cdn+'ten.jpg?v=5')),
+                  dict(id=11,images=[dict(position=2,src=cdn+'back.jpg'),
+                                     dict(position=1,src=cdn+'front.jpg?key=SECRET')]),
+                  dict(id=12,image=dict(src=cdn+'foreign.jpg',product_id=15)),
+                  dict(id=13,image='https://not-scm.test/photo.jpg'),dict(id=15,image=cdn+'other.jpg')]
+            return SimpleNamespace(raise_for_status=lambda:None,json=lambda:dict(products=rows))
+        self.engine.provider=SimpleNamespace(client=lambda:nullcontext(SimpleNamespace(get=catalog)))
+        view=lambda:{i['id']:i['photo'] for i in self.call(self.cid,'view')['products']}
+        expected={'10':cdn+'ten.jpg?v=5','11':cdn+'front.jpg','12':'','13':'','14':''}
+        self.assertEqual(view(),expected)
+        self.assertEqual(view(),expected)
+        self.assertEqual(len(requests),1)
+        url,params,redirect=requests[0]
+        self.assertFalse(redirect)
+        self.assertEqual(url,auth.ADMIN+'products.json')
+        self.assertCountEqual(params['ids'].split(','),['10','11','12','13'])
+        self.engine.provider._partner_covers.clear()
+        self.assertEqual(view(),dict.fromkeys(expected,''))
+
     def test_offer_settings_signed_scope_replay_and_warehouse_pause(self):
         self.grant()
         other='82123123121'

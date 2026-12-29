@@ -174,7 +174,12 @@ class PartnerDrafts(TestCase):
         self.assertEqual(p['name'],self.rows[0]['name'])
         self.assertEqual([(v['inventory_quantity'],v['price']) for v in p['variants']],[(1,70000)])
         self.assertEqual(self.call('view')['drafts'],self.rows[1:])
-        item=self.call('view')['products'][0]
+        with patch('scm_shipping_orders._batch') as fetch:
+            item=self.call('view')['products'][0]
+            self.assertEqual(item['photo'],self.rows[0]['photo'])
+            self.assertEqual(self.call('catalogFor',OWNER,id=PARTNER)['publishedDrafts'][0]['photo'],item['photo'])
+            self.assertEqual(self.call('view',OTHER)['products'],[])
+            fetch.assert_not_called()
         self.assertTrue(item['visible'])
         self.assertFalse(item['allowOffers'])
         self.assertFalse(policy.availability(self.db,'70'))
@@ -196,6 +201,7 @@ class PartnerDrafts(TestCase):
         hidden=self.call('view')['products'][0]
         self.assertFalse(hidden['visible'])
         self.assertIsNone(hidden['url'])
+        self.assertEqual(hidden['photo'],self.rows[0]['photo'])
         self.assertEqual(visibility(True),dict(saved=True,visible=True))
         self.assertTrue(policy.availability(self.db,'70'))
         self.assertTrue(self.call('view')['products'][0]['visible'])
