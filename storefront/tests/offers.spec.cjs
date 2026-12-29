@@ -39,7 +39,7 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
    const state={counter:admin?'counter':'pending',accept:'accepted',decline:'declined',withdraw:'withdrawn',attach:'accepted'}[d.op];
    return ok({now,offer:{...first,state,rev:first.rev+1,price:d.price||first.price,manual:false,suggested:null}})
   }
-  if(url.pathname==='/cart.js')return ok(current==='empty'?{item_count:0,total_price:0,items:[]}:{item_count:1,total_price:35000,items:[{product_id:100656459,variant_id:current==='other'?999:222,quantity:1,line_price:35000}]});
+  if(url.pathname==='/cart.js')return ok(current==='empty'||current==='null'?{item_count:0,total_price:0,items:current==='null'?null:[]}:{item_count:1,total_price:35000,items:[{product_id:100656459,variant_id:current==='other'?999:222,quantity:1,line_price:35000}]});
   if(url.pathname==='/cart/add.js'){current='same';adds.push(req.postData());return ok({})}
   if(url.pathname==='/checkout')return r.fulfill({body:'fixture'});
   return r.abort()
@@ -106,6 +106,11 @@ test('Buyer views counter in English, accepts explicitly. Never add on acceptanc
  await page.waitForURL(site+'/checkout');
  assert.deepEqual(calls.map(c=>c.op),['mine','accept','pay']);
  assert.deepEqual(adds,['quantity=1&variantId=222']);assert.ok(!urls.some(url=>url.includes(code)))
+});
+test('A zero-count empty cart can omit the items array',async t=>{
+ const {page,button,adds}=await start(t,{cart:'null',account:true,items:[{...entry,state:'accepted'}]});
+ await button('Thanh toán').click();await button('Tiếp tục thanh toán').click();
+ await page.waitForURL(site+'/checkout');assert.equal(adds.length,1);
 });
 test('Foreign cart stays intact and code fits narrow display',async t=>{
  const {page,button,text,adds,fits}=await start(t,{cart:'other',account:true,width:320,items:[{...entry,state:'accepted'}]});

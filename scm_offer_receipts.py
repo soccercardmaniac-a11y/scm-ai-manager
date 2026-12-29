@@ -51,19 +51,23 @@ def _state(r,o):
     return 'review'
 
 
-def release_ok(tx,o):
+def release_ok(tx,o,*,summary=False):
     """Recheck a one-use code against the signed shopper before sending any parcel."""
     label=marker(o)
     oid=canonical_id(o.get('id'))
     row=tx.one('SELECT * FROM scma_buy_offer WHERE tag=? OR oid=?',label,oid)
     if not row:return not label
-    return (label==row['tag'] and row['oid']==oid and row['state']=='paid'
-            and _state(row,o)=='paid')
+    if label!=row['tag'] or row['oid']!=oid or row['state']!='paid':return False
+    # The list view can omit paid_on even for a QR transaction previously
+    # verified on the full order. The final parcel read always requires time.
+    if summary and not o.get('paid_on') and not o.get('_receipt_at'):
+        return o.get('financial_status')=='paid' and o.get('cancelled_on',True) is None and _match(row,o)
+    return _state(row,o)=='paid'
 
 
 def observe(db,batch,api=None,client=None):
-    # Project only marked sales from the existing buy-now poll. Do not call
-    # Sapo again, alter orders, or take identity/payment assertions from JS.
+    # Share the retail poll. Limit detailed reads to marked orders missing
+    # identity or bank timestamps. Never change anything on Sapo here.
     orders=[(o,label) for o in batch if type(o) is dict and (label:=marker(o))]
     if not orders:return
     if api is not None:
@@ -77,7 +81,9 @@ def observe(db,batch,api=None,client=None):
                 with db.tx() as tx:
                     row=tx.one('SELECT state,updated,oid FROM scma_buy_offer WHERE tag=?',label)
                 if not row:continue
-                if row['state']=='paid' and row['oid']==oid and not o.get('refunds') and not o.get('cancelled_on'):continue
+                if row['oid']==oid and not o.get('refunds') and not o.get('cancelled_on'):
+                    if row['state']=='paid' and o.get('financial_status')=='paid':continue
+                    if row['state']=='ordered' and o.get('financial_status') in ('pending','unpaid'):continue
                 if not budget or (row['state']=='review' and db.now()-row['updated']<90):continue
                 budget-=1
                 try:

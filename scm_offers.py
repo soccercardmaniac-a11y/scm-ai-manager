@@ -140,7 +140,7 @@ def _create(engine,actor,data):
         require(not tx.one("""SELECT 1 FROM scma_buy_offer WHERE cid=? AND variant=?
                 AND state IN ('pending','counter','accepted','ordered','review')""",actor,vid),'duplicate')
         require(tx.one('SELECT COUNT(*) AS n FROM scma_buy_offer WHERE cid=? AND variant=? AND created>?',
-                       actor,vid,now-DAY)['n']<3,'slow',429)
+                       actor,vid,now-DAY)['n']<3,'daily_limit',429)
     with db.tx() as tx:check(tx,db.now())
     info=_listing(engine,pid,vid,actor)
     price=_price(data['price'],info['listed'])
@@ -283,6 +283,20 @@ def preflight(engine):
     except Exception:
         engine.info['offers']='unknown'
     print('SCM BUY OFFERS',engine.info['offers'],flush=True)
+    # During the bounded rollout, confirm the same variant lookup and price
+    # checks as a shopper, without creating an offer, order or discount.
+    try:
+        until=json.loads(Path(__file__).with_name('portal_release.json').read_text()).get('offers_until',0)
+        if not 0<until-time.time()<=3600:return
+        pid='100656459'
+        with engine.provider.client() as c:
+            item=catalog._product(engine.provider,c,pid)
+        vid=next(canonical_id(v['id']) for v in item['variants'] if v.get('inventory_quantity',0)>0)
+        info=_listing(engine,pid,vid,None)
+        result='verified' if info['stock']>0 and info['listed']>1 else 'changed'
+    except Stop as exc:result=exc.reason
+    except Exception as exc:result=type(exc).__name__
+    print('SCM BUY OFFERS product',result,flush=True)
 
 
 def install(mcp,secret,engine):

@@ -24,6 +24,7 @@ const error={
  session:t('Tài khoản đã thay đổi. Hãy tải lại trang và đăng nhập lại.','Your session changed. Reload and sign in again.'),
  forbidden:t('Tài khoản này không có quyền thực hiện thao tác này.','You cannot perform this action.'),
  slow:t('Bạn thao tác quá nhanh. Vui lòng đợi một phút.','Please wait a minute and try again.'),
+ daily_limit:t('Bạn đã gửi đủ 3 đề nghị cho phân loại này trong 24 giờ qua.','You have already made 3 offers on this option in the past 24 hours.'),
  invalid:t('Hãy kiểm tra lại mức giá.','Check the offer amount.'),
  duplicate:t('Bạn đã có một đề nghị cho sản phẩm này. Hãy xem lại trong tài khoản.','You already have an offer for this item. Check your offers.'),
  owner:t('Shop không thể tự trả giá sản phẩm của mình.','You cannot make an offer on your own item.'),
@@ -389,7 +390,9 @@ async function cart(i,signal){
   if(!res.ok)fail('verify');
   const c=await res.json();
   const discounted=x=>Number(x.total_discount||x.total_discounts||0)!==0||['discounts','discount_codes','discount_allocations','cart_level_discount_applications'].some(k=>x[k]?.length);
-  if(!c||!Array.isArray(c.items)||discounted(c)||c.currency&&c.currency!=='VND')fail('cart');
+  if(!c||discounted(c)||c.currency&&c.currency!=='VND')fail('cart');
+  if(c.items==null&&[0,'0'].includes(c.item_count)&&[0,'0'].includes(c.total_price))return false;
+  if(!Array.isArray(c.items))fail('cart');
   if(!c.items.length&&Number(c.item_count)===0&&Number(c.total_price)===0)return false;
   if(c.items.length!==1||Number(c.item_count)!==1)fail('cart');
   const l=c.items[0];

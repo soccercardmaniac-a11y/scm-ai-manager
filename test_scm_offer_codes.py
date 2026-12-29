@@ -156,5 +156,5 @@ class VoucherTest(unittest.TestCase):
             for error in (401, 403, 422, 429, 500, TimeoutError(CODE)):
                 self.api = Fake()
                 self.api.fail = {n: error}
-                self.denied('manual' if error in (401, 403) else 'review')
+                self.denied('manual' if error in (401, 403) or (n==1 and error==422) else 'review')
                 self.assertEqual(len(self.api.writes), n)

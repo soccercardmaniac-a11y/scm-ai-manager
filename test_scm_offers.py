@@ -202,6 +202,10 @@ class Offers(unittest.TestCase):
             self.assertTrue(receipts.release_ok(tx,o))
             self.assertFalse(receipts.release_ok(tx,dict(o,discount_codes=[],total_discounts=0)))
             self.assertEqual(shipping.summary(tx,shipping._project(o),self.t)['state'],'ready')
+            short=shipping._project(dict(o,paid_on=None))
+            self.assertEqual(shipping.summary(tx,short,self.t)['state'],'ready')
+            with self.assertRaises(Stop):shipping.verify(tx,short,self.t)
+            self.assertEqual(shipping.summary(tx,dict(short,total_price=1),self.t)['state'],'review')
             self.assertNotIn('SCMO',str(shipping._project(o)))
         self.assertNotIn(o['discount_codes'][0]['code'],str(self.call(OWNER,'inbox')))
 

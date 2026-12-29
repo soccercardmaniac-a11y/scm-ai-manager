@@ -34,7 +34,7 @@ def _date(row, key, t):
 
 def _post(c, path, key, obj):
     res = c.post(ADMIN + path, json={key: obj}, follow_redirects=False)
-    if res.status_code in (401, 403):
+    if res.status_code in (401, 403) or (key=='price_rule' and res.status_code in (400,404,405,422)):
         raise Stop('manual')
     require(res.status_code in (200, 201), 'review')
     return res.json()[key]

@@ -442,7 +442,7 @@ def _check(tx,order,now,row,oid,full):
     if full or order.get('paid_on') or order.get('_receipt_at'):
         require(instant(order['created_on'])<=instant(order.get('paid_on') or
                 order.get('_receipt_at'))<now+1,'review')
-    require(scm_winpay.paid_group_ok(tx,oid,order) and offers.release_ok(tx,order),'review')
+    require(scm_winpay.paid_group_ok(tx,oid,order) and offers.release_ok(tx,order,summary=not full),'review')
     if full or not hasattr(tx,'_shipping_partners'):tx._shipping_partners=_partners(tx)
     seen,sellers=set(),set()
     lines=[]
