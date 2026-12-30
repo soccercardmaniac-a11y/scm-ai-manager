@@ -158,8 +158,10 @@ def _local(tx,remote,pictures=None,anchors=(),customer=None):
                 source.get('fulfillment_status') not in feed._OPEN) else 'receipt'
         if state=='held':row['stackId']='h'+oid
         if tracking and row['tracking']!=tracking:
-            if row['tracking']:row['state']='review'
+            if row['tracking']:row.update(state='review',shipmentPhase='review')
             else:row.update(tracking=tracking,carrier=carrier)
+        if tracking and (r['stage']=='sent' or r['bundled']):
+            row.setdefault('shipmentPhase','transit')
         if r['customer']!=row['customer']:raise Stop('review')
         if state!=row['state']:
             row['state']='waiting' if {state,row['state']}=={'waiting','ready'} else 'review'
@@ -335,7 +337,7 @@ def _resume_key(key):
     return hmac.digest(key.encode(),b'scm/packing/resume/v1','sha256')[:16].hex()
 
 
-def _decorate_reservation(tx,row,plan,actor,cache):
+def _decorate_reservation(tx,row,plan,actor,cache,bookings):
     """An open pack owns its contents even when Sapo has already marked them fulfilled."""
     if not plan:return
     if plan['customer']!=row['customer']:
@@ -347,9 +349,18 @@ def _decorate_reservation(tx,row,plan,actor,cache):
     status=cache[key]
     if plan['actor']==actor:
         row.update(binding=key if status['tracking'] else _resume_key(key),resumeIds=json.loads(plan['selection']))
+    # The anchor's Sapo label can appear before local booking/sync approval.
+    # Display it on the reserved rows, retaining the limited resume alias.
+    # A preview still re-reads the whole parcel before any action is available.
+    if not status['tracking']:
+        anchor=bookings.get((plan['customer'],plan['anchor']))
+        if anchor:
+            status=dict(status,tracking=anchor['_tracking'],carrier=anchor['_carrier'])
+        elif row.get('tracking'):
+            status=dict(status,tracking=row['tracking'],carrier=row.get('carrier',''))
     if status['tracking']:
         if row.get('tracking') and row['tracking'].upper()!=status['tracking'].upper():
-            row.update(state='review',reviewReason='fulfillment')
+            row.update(state='review',reviewReason='fulfillment',shipmentPhase='review')
             row.pop('resumeIds',None)
             row.pop('canPack',None)
             return
@@ -359,18 +370,35 @@ def _decorate_reservation(tx,row,plan,actor,cache):
     else:row['draft']=True
 
 
-def _milestones(rows,remote):
-    # Only share progress within the exact buyer + tracking pair. Manual copies
-    # never override the carrier. On a conflicting signal defer to tracking.
+def _milestones(tx,rows,remote):
+    """Display progress separately from packing locks and dispatch permissions."""
     statuses={}
     for o in remote:
-        if o.get('_stage') and o.get('_tracking') and not o.get('cancelled_on'):
+        if o.get('_stage') and o.get('_tracking') and not o.get('cancelled_on') and not o.get('test'):
             statuses.setdefault((o['customer_id'],o['_tracking'].upper()),set()).add(o['_stage'])
-    for r in rows:
-        pair=(r['customer'],(r.get('tracking') or '').upper())
-        stages=statuses.get(pair)
-        if stages and len(stages)==1 and r['state']=='sent':
-            r['deliveryStage']=next(iter(stages))
+
+    # Orders in one parcel can span Sapo pages. Only propagate a handoff
+    # within an exact (buyer, tracking) pair, including older completed packs.
+    tracked=[((r['customer'],r['tracking'].upper()),r) for r in rows if r.get('tracking')]
+    handed={pair for pair,r in tracked if r.get('shipmentPhase')=='transit'}
+    codes=sorted({pair[1] for pair,_ in tracked if pair not in handed})
+    for start in range(0,len(codes),200):
+        batch=codes[start:start+200]
+        marks=','.join('?' for _ in batch)
+        handed.update((p['customer'],p['tracking']) for p in tx.rows(
+            f"""SELECT customer,tracking FROM scma_pack WHERE sent IS NOT NULL
+                AND tracking IN ({marks})""",*batch))
+
+    for pair,r in tracked:
+        stages=statuses.get(pair,set())
+        if len(stages)>1 or r.get('shipmentPhase')=='review':
+            r['shipmentPhase']='review'
+            continue
+        # A carrier pickup can precede closing the local reservation. Preserve
+        # the reservation, and keep deliveryStage as carrier-only evidence.
+        stage=next(iter(stages),None)
+        if stage and r['state']=='sent':r['deliveryStage']=stage
+        r['shipmentPhase']=stage or ('transit' if pair in handed else 'packing')
 
 
 def _queue(engine,actor,page,*,owner=False,customer=None):
@@ -427,6 +455,9 @@ def _queue(engine,actor,page,*,owner=False,customer=None):
         clean={(o['customer_id'],str(o['id'])) for o in remote if not _unavailable(o)}
         offered=set()
         reservations={}
+        bookings={(o['customer_id'],str(o['id'])):o for o in remote if o.get('_tracking')
+                  and not o.get('test') and not o.get('cancelled_on') and not o.get('refunds')
+                  and o.get('fulfillment_status') in (*feed._OPEN,'fulfilled')}
         for row in result.values():
             reservation=current.get(row['id'])
             if reservation and reservation['actor']!=actor and row['state'] in ('ready','held'):
@@ -444,14 +475,14 @@ def _queue(engine,actor,page,*,owner=False,customer=None):
                 # resumed parcel. The binding identifies the entire parcel.
                 row['canPack']=True
             else:row.pop('stackId',None)
-            _decorate_reservation(tx,row,reservation,actor,reservations)
+            _decorate_reservation(tx,row,reservation,actor,reservations,bookings)
             if row['tracking']:
                 row['trackingUrl']=feed.tracking_url(row['tracking'],row.get('carrier'))
         pictures.prepare(tx)
         parcel_photos.attach_sent(tx,result.values(),now)
         direct_spx.attach_sent(tx,result.values())
         _attach_sapo(tx,result.values(),actor,owner)
-        _milestones(result.values(),remote)
+        _milestones(tx,result.values(),remote)
         return dict(now=now,page=page,rows=list(result.values()),more=more,limited=limited,live=True,manualStack=True,
                     **({'spxSetup':direct_spx.setup()} if owner else {}))
 

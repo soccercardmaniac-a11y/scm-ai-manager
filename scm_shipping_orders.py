@@ -331,6 +331,10 @@ def _project(order):
     row={k:order[k] for k in orders.FIELDS.split(',') if k in order}
     if (label:=offers.marker(order)):row['_offer_tag']=label
     row.update(_stage=shipment_stage(order),gateway=order.get('gateway'),customer_id=stack.buyer(order),_label=_label(order),_tracking=_tracking(order),_carrier=_carrier(order))
+    if row['_tracking']:
+        origin=order['fulfillments'][0].get('order_id')
+        if origin is not None and canonical_id(origin)!=canonical_id(order.get('id')):
+            row.update(_tracking='',_carrier='',_stage='')
     for k in ('refunds','discount_codes','fulfillments'):
         row[k]=bool(order.get(k))
     for k,keys in (('line_items',_LINE),('shipping_lines',_METHOD)):
@@ -510,7 +514,10 @@ def _row(tx,order,now,full):
                         LEFT JOIN scma_pack p ON p.tracking=b.tracking AND p.customer=?
                           AND p.sent IS NOT NULL WHERE b.oid=?""",cid,oid)
     if previous:
+        # An outbound entry or confirmed partner dispatch records a handoff.
+        # Sapo 'fulfilled' below is only a lock against a second shipment.
         row.update(state='sent',tracking=previous['tracking'],carrier=previous['carrier'] or '')
+        if row['tracking']:row['shipmentPhase']='transit'
     elif order.get('fulfillment_status')=='fulfilled' or order.get('fulfillments'):
         projected=type(order.get('fulfillments')) is bool
         row.update(state='sent' if order.get('fulfillment_status')=='fulfilled' else 'review',

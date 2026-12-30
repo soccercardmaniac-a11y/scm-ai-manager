@@ -62,7 +62,8 @@ require('node:test').test('Staff desktop and mobile fulfilment, reservations and
  assert.equal(await p.locator('article').count(),1);
  await p.locator("nav [data-tab=ready]").click();
  await p.locator('.toggle').click();
- assert.equal(await p.locator('.item').count(),5);
+ assert.equal(await p.locator('.item').count(),2);
+ assert.equal(await p.locator('#total').innerText(),'1 khách · 3 đơn');
  await p.locator('#everything').check();
  assert.equal(await p.locator('.item input:checked').count(),2);
  await p.locator('.preview').click();

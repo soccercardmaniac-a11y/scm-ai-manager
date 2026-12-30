@@ -34,12 +34,30 @@ input:not([type=checkbox]){width:100%;border:1px solid #bfcfe0;background:#fff;f
 input#query{background:none;padding-left:0;border:none;color:var(--ink);outline:0}
 input::placeholder{color:#637994}
 #total{font-weight:700;color:var(--sub);font-size:14px}
-nav{padding:0 18px;gap:4px}
-nav button{min-height:38px;border-color:transparent;color:var(--sub);padding:7px 10px}
-nav b{font-size:12px;padding:2px 7px;border-radius:20px;background:#eff3f8}
-nav [aria-pressed=true]{background:#e2efff;color:#084ca6}
-nav [aria-pressed=true] b{background:white}
-#scope{font-size:13px;padding:10px 18px 12px}
+nav{padding:3px 18px 0;display:block}
+.stages{display:grid;grid-template-columns:repeat(6,minmax(0,1fr));gap:9px}
+.stages button{--tone:#34506c;display:flex;flex-direction:column;align-items:start;padding:10px 13px;gap:6px;text-align:left;text-wrap:balance;color:var(--ink);border-color:var(--line);font-size:14px;border-radius:11px}
+.stages [data-tab=ready]{--tone:#08735d}
+.stages [data-tab=draft]{--tone:#7052b4}
+.stages [data-tab=packing]{--tone:#a46008}
+.stages [data-tab=sent]{--tone:#075ed5}
+.stages [data-tab=delivered]{--tone:#08735d}
+.stages span{width:100%;display:flex;align-items:baseline;gap:5px;font-weight:500;font-size:13px;color:var(--sub)}
+.stages svg{order:1;align-self:center;color:var(--tone);margin-left:auto;width:20px;height:20px}
+.stages b{font-size:24px;color:var(--tone);line-height:1.15}
+.stages [aria-pressed=true]{border-color:#2774d4;background:#edf5ff;box-shadow:inset 0 0 0 1px #2774d4;color:#074da5;--tone:#074da5}
+.extras{display:flex;flex-wrap:wrap;align-items:center;gap:6px;padding-top:12px}
+.extras button{font-size:13px;min-height:34px;padding:6px 9px;gap:6px;color:var(--sub);border-color:var(--line);border-radius:20px}
+.extras b{font-size:12px;padding:2px 6px;border-radius:20px;background:#eff3f8}
+.extras [aria-pressed=true]{background:#e2efff;color:#084ca6;border-color:#75a5e1}
+.extras [aria-pressed=true] b{background:white}
+.waybill{display:inline-flex;gap:6px;flex-wrap:wrap;align-items:center}
+#scope{font-size:13px;padding:10px 18px 12px;line-height:1.5}
+@media(max-width:1020px){
+ .stages{grid-template-columns:repeat(3,minmax(0,1fr));gap:7px}
+ .stages button{padding:8px 11px;gap:4px}
+ .stages b{font-size:21px}
+}
 article{border-top:1px solid var(--line);scroll-margin-top:110px}
 .summary{display:flex;gap:12px;align-items:center;padding:7px 18px 7px 0}
 .toggle{text-align:left;justify-content:start;display:grid;grid-template-columns:20px minmax(144px,1fr) minmax(120px,1.1fr) minmax(155px,1.5fr);gap:12px;flex:1;padding:8px 10px 8px 18px;border:none;color:var(--ink);border-radius:5px}
@@ -103,7 +121,6 @@ dialog header{position:sticky;top:0;background:#fff;align-items:center;padding:1
  .toggle{grid-template-columns:20px minmax(0,1fr) minmax(100px,1fr);gap:6px 9px}
  .states{grid-column:2/-1}
  .search{flex:1}
- nav{gap:2px}
 }
 @media(max-width:600px){
  header{gap:6px}
@@ -113,9 +130,15 @@ dialog header{position:sticky;top:0;background:#fff;align-items:center;padding:1
  #total{font-size:13px}
  .search{width:100%}
  input#query{font-size:15px}
- nav{padding:0 9px}
- nav button{font-size:13px;padding:7px 5px;gap:4px}
- nav b{padding:2px 5px}
+ nav{padding:0 10px}
+ .stages{gap:5px}
+ .stages button{font-size:12px;padding:7px 8px;justify-content:start}
+ .stages b{font-size:20px}
+ .stages span{font-size:11px;gap:3px}
+ .stages svg{width:16px;height:16px}
+ .extras{gap:5px;padding-top:9px}
+ .extras button{font-size:12px;gap:4px;padding:5px 7px;min-height:33px}
+ .extras b{padding:2px 5px}
  #scope{padding:9px 12px;font-size:12px}
  .summary{display:grid;gap:5px;padding:7px 10px 10px}
  .toggle{padding:6px 0;grid-template-columns:17px minmax(0,1fr);gap:5px 8px}
@@ -359,10 +382,13 @@ details.sync-panel .retry-sync{margin-top:8px}
 .support summary{font-size:13px;font-weight:600;color:var(--sub)}
 .stack-count{display:block;font-size:12px;color:var(--sub);margin-top:4px}
 .stack-count b{color:#1059b3}
-.pill.booked,.pill.bookingPending,.pill.draft{color:#604b03;background:#fff4d1}
+.pill.booked{color:#864a00;background:#fff0cd}
+.pill.bookingPending,.pill.draft{color:#6446a5;background:#f1ecff}
+.pill.missing{color:#a32d2e;background:#ffebea}
 .pill.transit{background:#e8f1ff;color:#1059b3}
 .pill.delivered{color:var(--green);background:#dcf6ec}
 .pill.cancelled,.pill.returning,.pill.returned{background:#ffebea;color:#a32d2e}
+.all-orders{width:100%;min-height:38px;border-color:var(--line);margin:5px 0 12px;font-size:13px}
 .history-status{font-size:12px;color:var(--sub);padding:10px 0 0}
 .bucket{padding-top:5px}
 .bucket>summary{cursor:pointer;padding:8px 10px;margin-bottom:4px;line-height:1.6;font-size:14px;background:var(--wash);border-radius:8px;color:var(--ink)}

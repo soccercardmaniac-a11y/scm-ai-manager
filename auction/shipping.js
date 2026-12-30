@@ -2,6 +2,9 @@
 const css=__SHIPPING_CSS__;
 const endpoint='https://scm-ai-manager.onrender.com/scm/auction/shipping';
 const icons={
+ list:'M8 5h13M8 12h13M8 19h13M3 5h.5M3 12h.5M3 19h.5',
+ sheet:'M6 3h8l5 5v13H5V3h1ZM14 3v6h5M9 13h6M9 17h4',
+ done:'M21 12a9 9 0 1 1-18 0 9 9 0 0 1 18 0ZM8 12l3 3 5-6',
  back:'M20 12H4m7-7-7 7 7 7',
  search:'M17 10a7 7 0 1 1-14 0 7 7 0 0 1 14 0Zm-2 5 6 6',
  refresh:'M20 11A8 8 0 1 0 18 17M20 5v6h-6',
@@ -20,7 +23,9 @@ const icon=id=>'<svg viewBox="0 0 24 24" aria-hidden="true"><path d="'+icons[id]
 const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;',"'":'&#39;'}[c]));
 const vn=t=>t?new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
 const searchKey=s=>String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').trim();
-const stateNames={booked:'Chờ bàn giao',bookingPending:'Chờ mã vận đơn',draft:'Đang soạn',ready:'Sẵn sàng',waiting:'Chờ hàng',review:'Cần kiểm tra',sent:'Đã gửi',held:'Đang giữ',unpaid:'Chờ thanh toán',pickup:'Nhận tại kho',collected:'Đã nhận'};
+const deliveryNames={transit:'Đang vận chuyển',delivered:'Đã giao cho khách',returning:'Đang chuyển hoàn',returned:'Đã hoàn hàng',cancelled:'Đã hủy vận đơn'};
+const stateNames={ready:'Sẵn sàng',draft:'Phiếu nháp',bookingPending:'Chờ cấp mã',booked:'Đang soạn',...deliveryNames,
+ held:'Đang giữ',unpaid:'Chờ thanh toán',waiting:'Chờ hàng',pickup:'Nhận tại kho',collected:'Đã nhận tại kho',missing:'Thiếu mã vận đơn',review:'Cần kiểm tra'};
 // Payment and warehouse eligibility are independent. Only the server may clear a hold.
 const reviewReasons={
  discount:'Đối chiếu khoản giảm giá và tổng tiền trên Sapo.',
@@ -42,27 +47,57 @@ function orderNote(r){
    note='<p><small>Chủ shop đã duyệt giảm riêng'+discount+' cho cả đơn.</small></p>'
   }
  }
- if(r.state==='review'){
-  const why=typeof r.reviewReason==='string'&&Object.hasOwn(reviewReasons,r.reviewReason)?r.reviewReason:'order';
+ if(phase(r)==='review'){
+  const why=r.shipmentPhase==='review'?'fulfillment':typeof r.reviewReason==='string'&&Object.hasOwn(reviewReasons,r.reviewReason)?r.reviewReason:'order';
   return note+'<p class="review-reason">'+reviewReasons[why]+'</p>'
  }
  if(r.state==='unpaid'&&r.paid!==true&&Number.isSafeInteger(r.paymentDue)&&r.paymentDue>0&&r.paymentDue<1e10)
   return '<p class="payment-due">Hạn thanh toán (15 phút) · '+esc(vn(r.paymentDue))+' (giờ VN)</p>';
  return note
 }
-const filters={all:'Tất cả',ready:'Sẵn sàng',stack:'Keep Stack',packing:'Đang soạn',waiting:'Chờ hàng',review:'Cần kiểm tra',sent:'Đã gửi',sync:'Chưa đồng bộ',missing:'Thiếu mã'};
-const deliveryNames={transit:'Đang vận chuyển',delivered:'Đã giao cho khách',returning:'Đang chuyển hoàn',returned:'Đã hoàn hàng',cancelled:'Đã hủy vận đơn'};
+const steps={all:['Tất cả','list'],ready:['Sẵn sàng','ok'],draft:['Phiếu chưa có mã','sheet'],packing:['Đang soạn','box'],sent:['Đang vận chuyển','truck'],delivered:['Đã giao','done']};
+const filters={stack:'Keep Stack',held:'Đang giữ tại kho',waiting:'Chờ hàng',unpaid:'Chờ thanh toán',pickup:'Nhận tại kho',returns:'Hoàn / hủy',review:'Cần kiểm tra',missing:'Thiếu mã',sync:'Chưa đồng bộ'};
+const hints={
+ all:'Đang soạn · Có mã, chờ bàn giao. Đang vận chuyển · Đã bàn giao cho hãng.',
+ ready:'Chọn các đơn cùng khách để gộp vào một kiện và tạo phiếu giao hàng.',
+ draft:'Phiếu nháp hoặc đang chờ cấp mã. Mở lại phiếu cũ để tiếp tục xử lý.',
+ packing:'Đã có mã vận đơn, chưa ghi nhận bàn giao. Chỉ xác nhận đã gửi sau khi giao kiện cho hãng.',
+ sent:'SCM đã xác nhận gửi hoặc hãng đã nhận kiện. Bấm mã SPX để xem hành trình.',
+ delivered:'Hãng vận chuyển đã xác nhận giao thành công cho khách.',
+ held:'Các đơn Keep Stack còn giữ tại kho, chưa lập phiếu giao hàng.',
+ stack:'Đơn Keep Stack được nhóm theo khách và tách riêng các kiện đã gửi.',
+ waiting:'Kiểm tra hàng chưa về kho trước khi soạn.',
+ review:'Mở đơn để xem thông tin cần đối chiếu.',
+ missing:'Đơn đã xử lý nhưng chưa có mã vận đơn. Đối chiếu phiếu gốc, không tạo lại vận đơn.',
+ sync:'Kiểm tra tiến độ đồng bộ vận đơn về Sapo. Không tạo thêm vận đơn.',
+ returns:'Kiện đang chuyển hoàn, đã hoàn hàng hoặc đã hủy vận đơn.',
+ unpaid:'Các đơn đang chờ xác nhận thanh toán.',
+ pickup:'Đơn chờ nhận hoặc đã nhận tại kho.'
+};
 const reserved=r=>r.state!=='sent'&&r.state!=='collected'&&(r.booked===true||r.bookingPending===true||r.draft===true);
-const phase=r=>reserved(r)?r.booked?'booked':r.bookingPending?'bookingPending':'draft':r.state;
+const hasCode=r=>!!String(r.tracking||'').trim();
+// Display a single milestone. Workflow flags still own locks and dispatch permissions.
+function phase(r){
+ if(r.state==='collected')return 'collected';
+ if(hasCode(r)){
+  const stage=r.shipmentPhase||r.deliveryStage;
+  if(stage==='packing')return 'booked';
+  if(stage==='review'||Object.hasOwn(deliveryNames,stage))return stage;
+  if(r.state==='sent')return 'transit';
+  return r.state==='review'?'review':'booked'
+ }
+ if(r.state==='sent')return 'missing';
+ return reserved(r)?r.bookingPending?'bookingPending':'draft':r.state
+}
 const reportOf=r=>r.direct?.sync||r.sync;
 // A completed legacy record without carrier evidence is not a failed
 // sync task. Never pair it by buyer, address or timestamp.
-const missingCode=r=>r.state==='sent'&&!String(r.tracking||'').trim();
+const missingCode=r=>phase(r)==='missing';
 const incomplete=r=>{const sync=reportOf(r);return !!sync&&(sync.pending>0||sync.review>0)};
-const bucket=r=>r.state==='collected'?'pickup':(r.kind==='stack'?'stack':'ship')+(r.state==='sent'?'Sent':'Open');
+const bucket=r=>r.state==='collected'?'pickup':(r.kind==='stack'?'stack':'ship')+(['transit','delivered','returning','returned','missing'].includes(phase(r))?'Sent':'Open');
 const buckets={shipOpen:'Giao ngay',stackOpen:'Keep Stack · Chưa gửi',stackSent:'Keep Stack · Đã gửi',shipSent:'Giao ngay · Đã gửi',pickup:'Đã nhận tại kho'};
-const canResume=r=>reserved(r)&&tokenOK(r.binding)&&Array.isArray(r.resumeIds)&&r.resumeIds.length>0&&r.resumeIds.length<=40&&r.resumeIds.every(id=>typeof id==='string'&&/^(?:[oh][1-9][0-9]{0,18}|s[a-f0-9]{32})$/.test(id));
-const deliveryBadge=r=>Object.hasOwn(deliveryNames,r.deliveryStage)?'<span class="pill '+esc(r.deliveryStage)+'">'+deliveryNames[r.deliveryStage]+'</span>':'';
+const activePack=r=>reserved(r)&&!['cancelled','returned','returning','review'].includes(phase(r));
+const canResume=r=>activePack(r)&&tokenOK(r.binding)&&Array.isArray(r.resumeIds)&&r.resumeIds.length>0&&r.resumeIds.length<=40&&r.resumeIds.every(id=>typeof id==='string'&&/^(?:[oh][1-9][0-9]{0,18}|s[a-f0-9]{32})$/.test(id));
 const affected=r=>r.kind==='stack'?'Keep Stack':'Giao ngay';
 const errors={
  forbidden:'Tài khoản này chưa được cấp quyền giao hàng.',session:'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.',
@@ -111,10 +146,10 @@ const reason=e=>Object.hasOwn(errors,e.message)?errors[e.message]:errors.service
 const qty=lines=>lines.reduce((n,l)=>n+Number(l.quantity),0);
 const orderNumbers=r=>r.orders?.length?r.orders:[r.number];
 const uniqueOrders=rows=>new Set(rows.flatMap(orderNumbers)).size;
-const heldStack=r=>!!r&&!reserved(r)&&r.kind==='stack'&&r.state==='held'&&r.canPack===true&&/^h[1-9][0-9]{0,18}$/.test(r.stackId);
+const heldStack=r=>!!r&&!hasCode(r)&&!reserved(r)&&r.kind==='stack'&&r.state==='held'&&r.canPack===true&&/^h[1-9][0-9]{0,18}$/.test(r.stackId);
 // A single receipt can span several auction lots. Submit its ID only once.
 const shipKey=r=>heldStack(r)?r.stackId:r.id;
-const selectable=r=>!reserved(r)&&(r.state==='ready'||heldStack(r));
+const selectable=r=>!hasCode(r)&&!reserved(r)&&(r.state==='ready'||heldStack(r));
 // Build the public carrier URL from the code. Never follow an arbitrary URL on a receipt.
 function trackingHTML(row){
  const code=String(row.tracking||'').trim(),carrier=String(row.carrier||'').trim();
@@ -126,9 +161,10 @@ function trackingHTML(row){
 }
 function sentSummary(rows){
  const packages=new Map();
- for(const r of rows)if(r.state==='sent'&&r.tracking&&!packages.has(r.tracking))packages.set(r.tracking,r);
+ for(const r of rows)if(hasCode(r)&&!packages.has(r.tracking))packages.set(r.tracking,r);
  if(!packages.size)return '';
- return '<div class="sent-summary"><small>Vận đơn</small>'+[...packages.values()].slice(0,2).map(trackingHTML).join('')+
+ const mixed=new Set(rows.map(phase)).size>1;
+ return '<div class="sent-summary"><small>Vận đơn</small>'+[...packages.values()].slice(0,2).map(r=>'<span class="waybill">'+trackingHTML(r)+(mixed?'<small>'+esc(stateNames[phase(r)])+'</small>':'')+'</span>').join('')+
   (packages.size>2?'<small>+ '+(packages.size-2)+' mã khác</small>':'')+'</div>'
 }
 // Only accept public product photos on our own media route or our Sapo store's path.
@@ -316,7 +352,20 @@ async function jpeg(file){
  }finally{canvas.width=canvas.height=0;URL.revokeObjectURL(url)}
 }
 const pill=(s,n='')=>'<span class="pill '+esc(s)+'">'+(n?n+' ':'')+esc(stateNames[s]||stateNames.review)+'</span>';
-const matches=(r,tab)=>tab==='all'||phase(r)===tab||tab==='stack'&&r.kind==='stack'||tab==='packing'&&reserved(r)||tab==='sync'&&incomplete(r)||tab==='missing'&&missingCode(r);
+function matches(r,tab){
+ const stage=phase(r);
+ switch(tab){
+  case 'all':return true;
+  case 'draft':return stage==='draft'||stage==='bookingPending';
+  case 'packing':return stage==='booked';
+  case 'sent':return stage==='transit';
+  case 'stack':return r.kind==='stack';
+  case 'sync':return incomplete(r);
+  case 'pickup':return stage==='pickup'||stage==='collected';
+  case 'returns':return ['returning','returned','cancelled'].includes(stage);
+  default:return stage===tab
+ }
+}
 function groups(rows){
  const byId=new Map();
  for(const row of rows){
@@ -332,7 +381,7 @@ function groups(rows){
   for(const number of orderNumbers(row))g.counts[state].add(number);
   g.keys.push(row.number,...orderNumbers(row),row.tracking,row.carrier,row.label,...row.lines.flatMap(l=>[l.name,l.variant]));
  }
- const rank=row=>heldStack(row)?4:['booked','bookingPending','draft','ready','packable','waiting','review','held','pickup','unpaid','sent','collected'].indexOf(phase(row));
+ const rank=row=>heldStack(row)?4:['booked','bookingPending','draft','ready','packable','waiting','review','held','pickup','unpaid','missing','transit','delivered','returning','returned','cancelled','collected'].indexOf(phase(row));
  for(const g of byId.values()){
   g.rows.sort((a,b)=>rank(a)-rank(b)||b.created-a.created);
   g.search=searchKey([g.id,...g.keys].join(' '));
@@ -346,7 +395,7 @@ function groups(rows){
 export async function mount(host,ticket){
  const root=host.attachShadow({mode:'open'});
  const find=s=>root.querySelector(s);
- let all=[],page=0,more=false,limited=false,tab='all',open=null,pending=false,disposed=false,controller,prepared=null,expire,quoteExpiry,cleanupPrint;
+ let all=[],shown=[],page=0,more=false,limited=false,tab='all',open=null,pending=false,disposed=false,controller,prepared=null,expire,quoteExpiry,cleanupPrint;
  const data=new Map(),selected=new Set(),pages=new Map(),priorRows=new Map();
  let watch=null,watchTimer=null,liveQueue=false,manualStack=false,history=null,noticeFor=null;
  let inProgress=null;
@@ -435,7 +484,7 @@ export async function mount(host,ticket){
   dlg.replaceChildren();schedule(500)
  }
  function revoke(){
-  liveQueue=false;stopWatch();history=noticeFor=null;pages.clear();priorRows.clear();clear();open=null;data.clear();selected.clear();all=[];work.hidden=true;
+  liveQueue=false;stopWatch();history=noticeFor=null;pages.clear();priorRows.clear();clear();open=null;data.clear();selected.clear();all=[];shown=[];work.hidden=true;
   find('#spxSettings').replaceChildren();
   find('#list').replaceChildren();find('#query').value='';find('#time').textContent='';show()
  }
@@ -512,7 +561,7 @@ export async function mount(host,ticket){
   const changed=new Set();
   for(const [id,old] of prior){
    const row=data.get(id);
-   if(!row||String(row.customer)!==open||!selectable(row)||shipKey(row)!==shipKey(old)||
+   if(!row||String(row.customer)!==open||!selectable(row)||!matches(row,tab)||shipKey(row)!==shipKey(old)||
       JSON.stringify(orderNumbers(row))!==JSON.stringify(orderNumbers(old))||qty(row.lines)!==qty(old.lines))changed.add(shipKey(old))
   }
   for(const row of all.find(g=>g.id===open)?.ready||[])if(!selected.has(row.id))changed.add(shipKey(row));
@@ -632,11 +681,11 @@ export async function mount(host,ticket){
  }
  const shipBinding=r=>r?.direct?.binding||r?.binding;
 
- const resumeButton=(r,index)=>'<button class="resume primary" data-row="'+index+'">'+icon('box')+' '+(r.draft?'Soạn tiếp':'Mở phiếu')+'</button>';
+ const resumeButton=(r,index)=>'<button class="resume primary" data-row="'+index+'">'+icon('box')+' '+(phase(r)==='draft'?'Soạn tiếp':'Mở phiếu')+'</button>';
  function rowHTML(r,index,firstSync,linkedLots){
   const sku=orderNumbers(r).join(', ');
   const pending=r.spxRecovery;
-  const recovery=pending&&tokenOK(pending.binding)&&Array.isArray(pending.ids)&&pending.ids.length&&/^[1-9][0-9]{0,18}$/.test(pending.anchorId)?
+  const recovery=!hasCode(r)&&pending&&tokenOK(pending.binding)&&Array.isArray(pending.ids)&&pending.ids.length&&/^[1-9][0-9]{0,18}$/.test(pending.anchorId)?
    '<details class="recovery"><summary>Kiểm tra vận đơn SPX đang chờ</summary>'+
     '<a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="https://scmgroup.mysapo.net/admin/orders/'+esc(pending.anchorId)+'">Mở đơn trên Sapo '+icon('external')+'</a>'+
     '<label class="check"><input type="checkbox">Tôi đã kiểm tra Sapo và SPX, chưa có vận đơn.</label>'+
@@ -644,11 +693,11 @@ export async function mount(host,ticket){
   const progress=reportOf(r);
   const source=missingCode(r)&&/^o[1-9][0-9]{0,18}$/.test(r.id)?
    ' · <a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="https://scmgroup.mysapo.net/admin/orders/'+esc(r.id.slice(1))+'">Xem đơn trên Sapo '+icon('external')+'</a>':'';
-  const active=reserved(r)&&(firstSync||!shipBinding(r))?(canResume(r)?resumeButton(r,index):'<small>Nhân viên khác đang xử lý kiện này.</small>'):'';
-  const main='<span class="meta"><b>'+esc(sku)+'</b>'+(r.paid===true&&r.state!=='unpaid'?paidBadge:'')+pill(phase(r))+deliveryBadge(r)+
+  const active=activePack(r)&&(firstSync||!shipBinding(r))?(canResume(r)?resumeButton(r,index):'<small>Nhân viên khác đang xử lý kiện này.</small>'):'';
+  const main='<span class="meta"><b>'+esc(sku)+'</b>'+(r.paid===true&&r.state!=='unpaid'?paidBadge:'')+pill(phase(r))+
    '<small>'+affected(r)+(linkedLots?' · Tích một lần cho cả đơn':heldStack(r)?' · Có thể gộp':'')+' · '+esc(vn(r.created))+'</small></span>'+orderNote(r)+
    '<ul>'+products(r.lines)+'</ul>'+
-   '<div class="row-tools">'+(r.tracking?'<small>Vận đơn '+esc(r.carrier)+' '+trackingHTML(r)+'</small>':missingCode(r)?'<small class="sync-help">Chưa có mã vận đơn'+source+'</small>':'')+
+   '<div class="row-tools">'+(hasCode(r)?'<small>Vận đơn '+esc(r.carrier)+' '+trackingHTML(r)+'</small>':missingCode(r)?'<small class="sync-help">Chưa có mã vận đơn'+source+'</small>':'')+
    (r.state==='sent'&&tokenOK(r.parcelBinding)?'<button type="button" class="sent-picture" data-row="'+index+'">'+icon('picture')+' Xem ảnh kiện</button>':'')+
    active+'</div>'+recovery+
    (firstSync&&r.state==='sent'&&tokenOK(shipBinding(r))?(r.direct&&!r.direct.manual?labelControl(index):'')+syncPanel(progress,index):
@@ -657,12 +706,10 @@ export async function mount(host,ticket){
   return selectable(r)?'<div class="item selectable"'+key+'><input type="checkbox" value="'+esc(r.id)+'" aria-label="Chọn '+esc(sku)+(heldStack(r)?' · Keep Stack':'')+'"><div>'+main+'</div></div>':'<div class="item locked"'+key+'><div>'+main+'</div></div>'
  }
  function sectionsHTML(g){
-  const showMissing=tab==='missing';
   const rendered=new Set(),hasStack=g.sections.some(s=>s.key.startsWith('stack'));
   const lotCounts=new Map();
   for(const r of g.ready)if(heldStack(r))lotCounts.set(r.stackId,(lotCounts.get(r.stackId)||0)+1);
   return g.sections.map(({rows,key,label})=>{
-   if(showMissing){rows=rows.filter(missingCode);if(!rows.length)return ''}
    const content=rows.map(r=>{
     const binding=shipBinding(r),first=!!binding&&!rendered.has(binding);
     if(binding)rendered.add(binding);
@@ -673,34 +720,36 @@ export async function mount(host,ticket){
   }).join('')
  }
  function groupHTML(g,index){
-  const count=tab==='missing'?0:g.ready.length,readyOrders=uniqueOrders(g.ready),expanded=g.id===open;
-  const displayed=tab==='missing'?g.rows.filter(missingCode):g.rows;
-  const numbers=[...new Set(displayed.flatMap(orderNumbers))];
+  const count=g.ready.length,readyOrders=uniqueOrders(g.ready),expanded=g.id===open;
+  const numbers=[...new Set(g.rows.flatMap(orderNumbers))];
+  const other=expanded&&tab!=='all'&&all.find(c=>c.id===g.id);
+  const seeAll=other&&other.rows.length>g.rows.length?'<button type="button" class="all-orders">Xem tất cả '+uniqueOrders(other.rows)+' đơn của khách</button>':'';
   const paidReview=g.counts.review&&!g.counts.unpaid&&g.rows.every(r=>r.paid===true);
-  const trouble=g.rows.find(incomplete),missing=uniqueOrders(g.rows.filter(missingCode));
-  const summary=tab==='missing'?'<span class="pill waiting">'+missing+' thiếu mã</span>':(paidReview?paidBadge:'')+Object.keys(stateNames).filter(s=>g.counts[s]).map(s=>pill(s,g.counts[s].size)).join('')+
-   (trouble?syncBadge(reportOf(trouble)):'')+(missing?'<span class="pill waiting">'+missing+' thiếu mã</span>':'');
+  const trouble=g.rows.find(incomplete);
+  const summary=(paidReview?paidBadge:'')+Object.keys(stateNames).filter(s=>g.counts[s]).map(s=>pill(s,g.counts[s].size)).join('')+
+   (trouble?syncBadge(reportOf(trouble)):'');
   const label=g.label?esc(g.label)+'<small>Khách #'+esc(g.id)+'</small>':'Khách #'+esc(g.id);
-  const previews=!expanded?samples(g.rows.filter(r=>matches(r,tab))):'';
+  const previews=!expanded?samples(g.rows):'';
   const unsent=g.sections.find(s=>s.key==='stackOpen'),sent=g.sections.find(s=>s.key==='stackSent');
   const breakdown=tab!=='missing'&&(unsent||sent)?'<span class="stack-count">Keep Stack · <b>'+uniqueOrders(unsent?.rows||[])+' chưa gửi</b> · '+uniqueOrders(sent?.rows||[])+' đã gửi</span>':'';
-  const only=g.resumable.length===1?g.resumable[0]:null;
-  const quick=tab==='missing'?'':only?resumeButton(only,g.rows.indexOf(only)):g.resumable.length>1?'<button class="see-packs primary">Xem '+g.resumable.length+' kiện</button>':
+  const actionable=g.resumable.filter(r=>['booked','draft','bookingPending'].includes(phase(r)));
+  const only=actionable.length===1?actionable[0]:null;
+  const quick=tab==='missing'?'':only?resumeButton(only,g.rows.indexOf(only)):actionable.length>1?'<button class="see-packs primary">Xem '+actionable.length+' kiện</button>':
    count?'<button class="pack primary">'+icon('truck')+' '+(g.ready.every(r=>r.kind==='stack')?'Soạn Keep Stack':g.ready.some(r=>r.kind==='stack')?'Chọn đơn':readyOrders===1?'Giao hàng':'Gộp '+readyOrders+' đơn')+'</button>':'';
   return '<article data-index="'+index+'"'+(expanded?' class="expanded"':'')+'>'+
    '<div class="summary"><button class="toggle" aria-expanded="'+expanded+'">'+icon('down')+
-    '<span class="customer"><strong>'+label+'</strong><small>'+numbers.length+' đơn · '+displayed.reduce((n,r)=>n+qty(r.lines),0)+' món</small></span>'+
+    '<span class="customer"><strong>'+label+'</strong><small>'+numbers.length+' đơn · '+g.n+' món</small></span>'+
     '<span class="orders">'+esc(numbers.slice(0,4).join(', '))+(numbers.length>4?' +'+(numbers.length-4):'')+breakdown+'</span>'+
     '<span class="states">'+summary+'</span></button>'+
     (previews?'<div class="samples">'+previews+'</div>':'')+(!expanded?quick:'')+
    '</div>'+(expanded?'<section class="details">'+(liveQueue?'<div class="history-status" role="status"></div>':'')+
     (count?'<div class="selection"><label><input type="checkbox" id="everything">Chọn tất cả ('+readyOrders+' đơn có thể soạn)</label><button class="primary preview"></button><p id="stackHint" role="status" hidden></p></div>':'')+
-   '<p class="error" role="alert"></p>'+sectionsHTML(g)+'</section>':(tab==='sent'||tab==='all'||tab==='sync'?sentSummary(g.rows):''))+'</article>'
+   '<p class="error" role="alert"></p>'+sectionsHTML(g)+seeAll+'</section>':sentSummary(g.rows))+'</article>'
  }
  function selection(){
   const checkbox=find('#everything');
   if(!checkbox)return;
-  const ready=all.find(g=>g.id===open).ready;
+  const ready=shown.find(g=>g.id===open).ready;
   const picked=ready.filter(r=>selected.has(r.id));
   for(const input of root.querySelectorAll('.item.selectable>input'))input.checked=selected.has(input.value);
   checkbox.checked=picked.length===ready.length;
@@ -717,15 +766,28 @@ export async function mount(host,ticket){
  function render(){
   const keys=searchKey(find('#query').value).split(/\s+/);
   const found=all.filter(g=>keys.every(key=>g.search.includes(key)));
-  const filtered=k=>found.filter(g=>g.rows.some(r=>matches(r,k)));
-  const visible=filtered(tab);
-  if(open&&!visible.some(g=>g.id===open)){open=history=null;selected.clear()}
-  find('nav').innerHTML=Object.entries(filters).map(([k,label])=>'<button data-tab="'+k+'" aria-pressed="'+(tab===k)+'">'+label+' <b>'+filtered(k).length+'</b></button>').join('');
-  find('#total').textContent=visible.length+' khách · '+visible.reduce((n,g)=>n+uniqueOrders(tab==='missing'?g.rows.filter(missingCode):g.rows),0)+(tab==='missing'?' đơn thiếu mã':' đơn');
-  find('#scope').textContent=(limited?'Danh sách Sapo chưa đầy đủ. ':'')+(more?'Tải thêm để tìm khách cũ. ':'')+
-   (tab==='missing'?'Đơn đã xử lý nhưng chưa có mã vận đơn. Đối chiếu phiếu gốc, không tạo lại vận đơn.':liveQueue?'Mở tên khách để xem toàn bộ đơn. Chọn các đơn cần gửi rồi bấm Giao hàng.':'Mở từng dòng để xem tất cả đơn đã tải của khách đó.');
+  // Project before grouping. Everything from badges to the bulk action
+  // uses the same displayed rows, even after a customer history refresh.
+  const count=k=>found.reduce((n,g)=>n+uniqueOrders(g.rows.filter(r=>matches(r,k))),0);
+  shown=found.flatMap(g=>{
+   if(tab==='all')return [g];
+   const [filtered]=groups(g.rows.filter(r=>matches(r,tab)));
+   return filtered?[{...filtered,label:g.label}]:[]
+  }).map((g,index)=>({...g,index}));
+  if(open&&!shown.some(g=>g.id===open)){open=history=null;selected.clear()}
+  const button=k=>'<button type="button" data-tab="'+k+'" aria-pressed="'+(tab===k)+'">';
+  const stages=Object.entries(steps).map(([k,[label,symbol]])=>button(k)+
+   '<span>'+icon(symbol)+'<b>'+count(k)+'</b> đơn</span>'+label+'</button>').join('');
+  const details=Object.entries(filters).map(([k,label])=>{
+   const n=count(k);
+   if(!n&&tab!==k&&['held','unpaid','pickup','returns'].includes(k))return '';
+   return button(k)+label+' <b>'+n+'</b></button>'
+  }).join('');
+  find('nav').innerHTML='<div class="stages">'+stages+'</div><div class="extras">'+details+'</div>';
+  find('#total').textContent=shown.length+' khách · '+shown.reduce((n,g)=>n+uniqueOrders(g.rows),0)+(tab==='missing'?' đơn thiếu mã':' đơn');
+  find('#scope').textContent=(limited?'Danh sách Sapo chưa đầy đủ. ':'')+(more?'Tải thêm để tìm khách cũ. ':'')+hints[tab];
   find('#more').hidden=!more;
-  find('#list').innerHTML=visible.map(g=>groupHTML(g,g.index)).join('')||
+  find('#list').innerHTML=shown.map(g=>groupHTML(g,g.index)).join('')||
    '<div class="empty">'+icon('box')+'<b>'+(all.length?'Không có khách phù hợp':'Chưa có đơn hàng')+'</b>'+(all.length?'<button class="reset">Bỏ bộ lọc</button>':'')+'</div>';
   selection();historyStatus()
  }
@@ -758,7 +820,7 @@ export async function mount(host,ticket){
    }
   }else if(heldStack(data.get(b.value))){
    const key=shipKey(data.get(b.value));
-   for(const r of all.find(g=>g.id===open).ready.filter(r=>shipKey(r)===key)){
+   for(const r of shown.find(g=>g.id===open).ready.filter(r=>shipKey(r)===key)){
     if(b.checked)selected.add(r.id);else selected.delete(r.id)
    }
   }else if(b.checked)selected.add(b.value);else selected.delete(b.value);
@@ -773,7 +835,13 @@ export async function mount(host,ticket){
    return
   }
   if(b.classList.contains('reset')){find('#query').value='';tab='all';reset();return}
-  const index=b.closest('article').dataset.index,g=all[index];
+  const index=b.closest('article').dataset.index,g=shown[index];
+  if(b.classList.contains('all-orders')){
+   tab='all';selected.clear();render();
+   const toggle=find('.expanded .toggle');
+   toggle.focus({preventScroll:true});toggle.scrollIntoView({block:'nearest'});
+   return
+  }
   if(b.classList.contains('spx-label')){
    const row=g.rows[Number(b.dataset.row)];
    if(e.isTrusted&&row?.state==='sent'&&tokenOK(row.direct?.binding))printLabel(row.direct.binding,b);
@@ -1258,7 +1326,7 @@ export async function mount(host,ticket){
     (liveQueue?'<p id="handoffSync"></p>':'')+
     '<button class="primary" id="send" disabled>'+icon('ok')+' Xác nhận đã gửi</button></section>':'')+
    '<p class="error" role="alert"></p></div>'+
-   '<div class="release-pane"><p class="lease">'+(existing?'Đã giữ kiện có vận đơn trong 48 giờ.':spxPending||isPending?'Kiện đang chờ xác minh vận đơn.':'Giữ kiện '+Math.max(1,Math.ceil((plan.remaining||900)/60))+' phút. Đóng phiếu vẫn giữ kiện.')+(liveQueue?' Vào Đang soạn để mở lại phiếu.':' Chọn lại đúng các đơn để mở phiếu.')+' Nếu đã có mã, không tạo thêm vận đơn.</p>'+
+   '<div class="release-pane"><p class="lease">'+(existing?'Đã giữ kiện có vận đơn trong 48 giờ.':spxPending||isPending?'Kiện đang chờ xác minh vận đơn.':'Giữ kiện '+Math.max(1,Math.ceil((plan.remaining||900)/60))+' phút. Đóng phiếu vẫn giữ kiện.')+(liveQueue?' Vào '+(existing?'Đang soạn':'Phiếu chưa có mã')+' để mở lại phiếu.':' Chọn lại đúng các đơn để mở phiếu.')+' Nếu đã có mã, không tạo thêm vận đơn.</p>'+
    (existing||spxPending||isPending?'':'<button id="release">Bỏ giữ kiện</button><div id="checkRelease" hidden><p>Chỉ bỏ giữ nếu chưa tạo vận đơn. Các đơn sẽ được mở cho nhân viên khác soạn hàng. Ảnh gắn với phiếu soạn, bỏ giữ kiện sẽ gỡ ảnh.</p><div class="spread"><button id="cancelRelease">Quay lại</button><button id="doRelease">Chưa tạo vận đơn, bỏ giữ</button></div></div>')+
    '</div></div>';
   const carrier=find('#carrier'),tracking=find('#tracking'),handed=find('#handed'),consent=find('#confirmStack');
