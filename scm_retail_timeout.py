@@ -10,6 +10,7 @@ import time
 from math import ceil
 
 import scm_offer_receipts
+import scm_notices
 import scm_desk
 import scm_retail_mail as mail
 from scm_bank import GATEWAY, METHOD, norm
@@ -156,6 +157,7 @@ def _verify(engine,c,oid):
     except Exception:
         _finish(db,r,'verify' if r['checks']<9 else 'review',45)
         return
+    scm_notices.observe(engine,[o])
     if not _no_funds(o,rows,True):
         _finish(db,r,'review')
         return
@@ -218,6 +220,7 @@ def sweep(engine):
         for _ in range(5):
             batch=api.read(c,'orders.json',limit=100,page=page)['orders']
             if not isinstance(batch,list) or len(batch)>100:raise ValueError('order feed')
+            scm_notices.observe(engine,batch)
             try:
                 scm_offer_receipts.observe(db,batch,api,c)
             except Exception:

@@ -14,6 +14,7 @@ import time
 import httpx
 from scm_partner_orders import _delivery, _needs_time, _qr_time
 import scm_partner_stack as stack
+import scm_notices
 import scm_shipping_orders as feed
 from scm_evidence import canonical_id, instant, vnd
 from scm_identity import ADMIN, Stop, require
@@ -173,7 +174,7 @@ def enqueue(tx, pack, customer, orders, tracking, now, *, integrated_anchor=None
     return status(tx,pack)
 
 
-def _observed(api, client, row, *, anchor=False):
+def _observed(api, client, row, *, anchor=False, engine=None):
     oid, code = row['oid'], row['tracking']
     o = api.read(client, 'orders/'+oid+'.json')['order']
     if _needs_time(o):
@@ -182,6 +183,8 @@ def _observed(api, client, row, *, anchor=False):
     if o.get('fulfillments') is None or (o.get('fulfillments')==[] and o.get('fulfillment_status')=='fulfilled'):
         o['fulfillments'] = api.read(client,'orders/'+oid+'/fulfillments.json')['fulfillments']
     require(type(o['fulfillments']) is list, 'changed')
+    if engine is not None:
+        scm_notices.observe(engine,[o])
     if not o['fulfillments']:
         require(not anchor, 'wrong_tracking')
         _open(o)
@@ -242,13 +245,13 @@ def _process(engine, row):
             # unavailable or cancelled carrier label into an external number.
             source=row.get('source')
             if source and source['oid']==oid:
-                _observed(api,c,row,anchor=True)
+                _observed(api,c,row,anchor=True,engine=engine)
                 return 'synced',''
-            o = _observed(api,c,row)
+            o = _observed(api,c,row,engine=engine)
             if o and row['state']!='pending':
                 return 'review',row['reason'] or 'wrong_tracking'
             if source and (not o or not row['attempted']):
-                _observed(api,c,source,anchor=True)
+                _observed(api,c,source,anchor=True,engine=engine)
             if not o:
                 return 'synced',''
             if not row['attempted']:
@@ -261,7 +264,7 @@ def _process(engine, row):
                         oid,row['pack'],row['tracking'],row['fingerprint'],check).rowcount == 1, 'changed')
                 reason = 'sapo_unknown'
                 reason = _post(c,oid,o,row['tracking'])
-                if not _observed(api,c,row):
+                if not _observed(api,c,row,engine=engine):
                     return 'synced',''
     except Stop as exc:
         return 'review',exc.reason

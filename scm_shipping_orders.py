@@ -8,6 +8,7 @@ from urllib.parse import quote
 import httpx
 import scm_offer_receipts as offers
 import scm_direct
+import scm_notices
 import scm_intake
 import scm_partner_orders as orders
 import scm_partner_stack as stack
@@ -293,6 +294,7 @@ def customer_history(engine,customer):
                     params={}
                     batch=api.read(c,'orders.json',limit=PAGE,page=page)['orders']
                 require(type(batch) is list and len(batch)<=PAGE,'orders_unavailable')
+                scm_notices.observe(engine,batch)
                 fresh=set()
                 for o in batch:
                     require(type(o) is dict and canonical_id(o.get('id')),'orders_unavailable')
@@ -372,6 +374,7 @@ def recent(engine,page=1,*,diagnostics=None):
                     measure('plain',plain)
                     if plain and (complete(plain) or not rows):rows=plain
         require(type(rows) is list and len(rows)<=PAGE and all(type(o) is dict for o in rows))
+        scm_notices.observe(engine,rows)
         result={}
         for row in rows:
             oid=canonical_id(row.get('id'))
