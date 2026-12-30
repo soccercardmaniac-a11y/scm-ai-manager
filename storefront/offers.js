@@ -42,7 +42,7 @@ const labels={ordered:t('Chờ thanh toán','Awaiting payment'),cancelled:t('Đ�
  accepted:t('Đã chốt giá','Accepted'),declined:t('Đã từ chối','Declined'),withdrawn:t('Đã rút','Withdrawn'),
  expired:t('Đã hết hạn','Expired'),paid:t('Đã thanh toán','Paid'),review:t('Đang kiểm tra','Under review')
 };
-const actions={accept:t('Chấp nhận','Accept'),decline:t('Từ chối','Decline'),withdraw:t('Rút đề nghị','Withdraw offer'),
+const actions={accept:t('Chấp nhận','Accept'),decline:t('Từ chối','Decline'),
  counter:t('Đề xuất giá khác','Counteroffer'),create:t('Trả giá','Make an offer'),pay:t('Thanh toán','Checkout')};
 function node(tag,txt,css){
  const n=document.createElement(tag);
@@ -285,7 +285,7 @@ function form(i,op,back){
  go.type='submit';
  const cancel=btn(t('Quay lại','Back'),back);
  box.append(summary(i,!create),field);
- const terms=t('Mỗi đề nghị có hiệu lực 24 giờ. Giá đã chốt có hiệu lực 12 giờ. Khi đặt đơn, thanh toán QR trong 15 phút và trước khi giá hết hạn.','Each offer lasts 24 hours. The agreed price lasts 12 hours. Pay by QR within 15 minutes of ordering and before the price expires.');
+ const terms=t('Bạn không thể rút lại đề nghị sau khi gửi. Mỗi đề nghị có hiệu lực 24 giờ. Giá đã chốt có hiệu lực 12 giờ. Khi đặt đơn, thanh toán QR trong 15 phút và trước khi giá hết hạn.','You cannot withdraw an offer once sent. Each offer lasts 24 hours. The agreed price lasts 12 hours. Pay by QR within 15 minutes of ordering and before the price expires.');
  box.append(node('p',inbox?t('Khách có 24 giờ để phản hồi.','The buyer has 24 hours to respond.'):terms,'note'));
  if(!inbox)box.append(node('small',stockNote));
  if(!create){
@@ -305,7 +305,7 @@ function confirm(i,op){
  if(expired(i))return load(inbox);
  show(actions[op]);
  content.append(summary(i));
- const note=op==='accept'?(inbox?t('Khách có 12 giờ để thanh toán sau khi bạn chốt giá.','The buyer will have 12 hours to pay.'):t('Bạn có 12 giờ để thanh toán sau khi chốt giá.','You will have 12 hours to pay.')):op==='withdraw'?t('Sau khi rút, SCM sẽ không thể chấp nhận đề nghị này.','SCM cannot accept this offer once withdrawn.'):t('Đề nghị này sẽ kết thúc ngay khi bạn xác nhận.','Declining ends this negotiation.');
+ const note=op==='accept'?(inbox?t('Khách có 12 giờ để thanh toán sau khi bạn chốt giá.','The buyer will have 12 hours to pay.'):t('Bạn có 12 giờ để thanh toán sau khi chốt giá.','You will have 12 hours to pay.')):t('Đề nghị này sẽ kết thúc ngay khi bạn xác nhận.','Declining ends this negotiation.');
  content.append(node('p',note,'note'));if(op==='accept')content.append(node('small',stockNote));
  const ok=btn(t('Xác nhận','Confirm'),()=>run(op,{id:i.id,rev:i.rev},applied),op==='accept'?'main':'main danger');
  const update=count(i,content,()=>{ok.disabled=true});timer=setInterval(update,1000);
@@ -326,8 +326,7 @@ function card(i,ticks){
   controls.append(btn(actions.accept,()=>confirm(i,'accept'),'main'));
   if(inbox?i.price+1<i.listed:i.price>1)controls.append(btn(actions.counter,()=>form(i,'counter',()=>list())));
   controls.append(btn(actions.decline,()=>confirm(i,'decline'),'danger'))
- }else if(!inbox&&i.state==='pending')controls.append(btn(actions.withdraw,()=>confirm(i,'withdraw'),'link danger'));
- else if(i.state==='accepted'&&owner&&inbox&&i.manual&&validCode(i.suggested))controls.append(btn(t('Nhập mã ưu đãi Sapo','Enter Sapo coupon'),()=>attach(i),'main'));
+ }else if(i.state==='accepted'&&owner&&inbox&&i.manual&&validCode(i.suggested))controls.append(btn(t('Nhập mã ưu đãi Sapo','Enter Sapo coupon'),()=>attach(i),'main'));
  else if(i.state==='accepted'&&!inbox)controls.append(btn(actions.pay,()=>pay(i),'main'));
  const update=count(i,el,()=>{pill.textContent=labels.expired;pill.className='pill';controls.remove()});
  if(update)ticks.push(update);

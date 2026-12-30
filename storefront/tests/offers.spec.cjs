@@ -63,7 +63,7 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
    const first=policy.incoming?.find(o=>o.id===d.id)||items[0]||entry;
    if(d.op==='pay')return ok({now,offer:{...first,state:'accepted',rev:d.rev},...(manual?{manual:true}:{coupon:code})});
    const asShop=admin||policy.reviewer&&policy.incoming?.some(o=>o.id===d.id);
-   const state={counter:asShop?'counter':'pending',accept:'accepted',decline:'declined',withdraw:'withdrawn',attach:'accepted'}[d.op];
+   const state={counter:asShop?'counter':'pending',accept:'accepted',decline:'declined',attach:'accepted'}[d.op];
    return ok({now,offer:{...first,state,rev:first.rev+1,price:d.price||first.price,manual:false,suggested:null}})
   }
   if(url.pathname==='/cart.js')return ok(current==='empty'||current==='null'?{item_count:0,total_price:0,items:current==='null'?null:[]}:{item_count:1,total_price:35000,items:[{product_id:100656459,variant_id:current==='other'?999:222,quantity:1,line_price:35000}]});
@@ -93,14 +93,25 @@ test('Buy now stays separate. Validate amount, signed variant, confirmation, XSS
  await price.fill('29e3');assert.equal(await button('Gửi trả giá').isEnabled(),false);
  await price.fill('');await price.pressSequentially('28500');
  assert.equal(await price.inputValue(),'28.500');assert.equal(await fits(),true);
+ await page.getByText(/Bạn không thể rút lại đề nghị sau khi gửi/).waitFor();
  await button('Gửi trả giá').click();
  await text('<img src=x> Safe as text').waitFor();
  assert.equal(await page.locator('dialog img').count(),0);
  assert.deepEqual(calls.map(({op,product,variant,price})=>[op,product,variant,price]),[['create','100656459','222',28500]]);
- await button('Rút đề nghị').click();
- assert.equal(calls.length,1);await button('Xác nhận').click();
- await page.getByRole('heading',{name:'Đã rút'}).waitFor();
- assert.deepEqual(calls.map(c=>c.op),['create','withdraw']);assert.deepEqual(adds,[])
+ await text('Chờ SCM phản hồi').waitFor();
+ assert.equal(await page.locator('article button').count(),0);
+ assert.deepEqual(adds,[])
+});
+test('Buyer can respond to a shop counter but cannot retract the revised price',async t=>{
+ const {page,button,text,calls}=await start(t,{account:true,en:true,items:[{...entry,state:'counter',side:'shop'}]});
+ await button('Decline').waitFor();
+ await button('Counteroffer').click();
+ await page.getByText(/You cannot withdraw an offer once sent/).waitFor();
+ await page.getByLabel('Your counteroffer').fill('26000');
+ await button('Send counteroffer').click();
+ await text('Waiting for SCM').waitFor();
+ assert.equal(await page.locator('article button').count(),0);
+ assert.deepEqual(calls.map(c=>c.op),['mine','counter'])
 });
 test('Guest sign-in returns to the selected variant. Unavailable items have no CTA',async t=>{
  const {page,calls}=await start(t,{guest:true,en:true});
@@ -191,7 +202,8 @@ test('Disabled products keep Buy Now and existing offers. Guests see no offer li
  const request=member.page.waitForResponse(r=>r.url().includes('/offers/availability'));
  release();await request;
  await member.button('Trả giá của tôi').click();
- await member.button('Rút đề nghị').waitFor();
+ await member.text('Chờ SCM phản hồi').waitFor();
+ assert.equal(await member.button('Rút đề nghị').count(),0);
  assert.equal(await member.button('Cài đặt trả giá').count(),0);
  assert.deepEqual(member.calls.map(c=>c.op),['mine']);
  await member.button('Đóng').click();
@@ -269,7 +281,8 @@ test('Authorized partner switches from personal offers to warehouse replies with
  const incoming=[{...entry,customer:'55555'},{...entry,id:'B124',state:'accepted',manual:true,suggested:code}];
  const {page,button,calls,fits,text}=await start(t,{account:true,width:320,items:[{...entry,id:'M1',title:'My purchase'}],
    policy:{reviewer:true,incoming}});
- await button('Rút đề nghị').waitFor();
+ await text('My purchase').waitFor();
+ assert.equal(await button('Rút đề nghị').count(),0);
  assert.equal(await page.locator('a[href="#scm-offers-inbox"]').count(),0);
  assert.equal(await page.getByText(/phản hồi đầu tiên/).count(),0);
  await button('Quản lý trả giá').click();
@@ -291,7 +304,7 @@ test('Authorized partner switches from personal offers to warehouse replies with
  assert.deepEqual(action,{op:'counter',id:'B123',rev:1,price:31500});
  await button('Trả giá của tôi').click();
  await text('My purchase').waitFor();
- assert.equal(await button('Rút đề nghị').count(),1);
+ assert.equal(await button('Rút đề nghị').count(),0);
  assert.equal(await page.getByText(/phản hồi đầu tiên/).count(),0)
 });
 

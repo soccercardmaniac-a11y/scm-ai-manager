@@ -145,9 +145,25 @@ class Offers(unittest.TestCase):
         r=self.accept()
         self.t+=43200
         with self.assertRaises(Stop):self.call(self.actor,'pay',r)
-        r=self.new()
-        self.assertEqual(self.call(self.actor,'withdraw',r)['offer']['state'],'withdrawn')
+        self.assertEqual(self.new()['state'],'pending')
         self.assertEqual(self.api.posts,[])
+
+    def test_buyer_cannot_retract_pending_offer_or_counteroffer(self):
+        def blocked(op):
+            before=self.call(self.actor,'mine')['items'][0]
+            with self.assertRaises(Stop) as err:self.call(self.actor,op,before)
+            if op=='withdraw':self.assertEqual(err.exception.status,400)
+            self.assertEqual(self.call(self.actor,'mine')['items'][0],before)
+
+        first=self.new()
+        blocked('withdraw')
+        blocked('decline')
+        counter=self.call(OWNER,'counter',first,price=31000)['offer']
+        blocked('withdraw')
+        revised=self.call(self.actor,'counter',counter,price=29000)['offer']
+        blocked('withdraw')
+        blocked('decline')
+        self.assertEqual(self.call(OWNER,'accept',revised)['offer']['price'],29000)
 
     def test_manual_private_code_restricted_to_owner_and_then_buyer(self):
         self.engine.offers_auto=False

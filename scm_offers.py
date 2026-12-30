@@ -45,7 +45,7 @@ CREATE TABLE IF NOT EXISTS scma_buy_event(
  action TEXT NOT NULL, price INTEGER NOT NULL, PRIMARY KEY(offer,rev),
  FOREIGN KEY(offer) REFERENCES scma_buy_offer(id))
 """
-FEATURES = {'mine','inbox','create','accept','decline','withdraw','counter','pay','attach','settings','configure'}
+FEATURES = {'mine','inbox','create','accept','decline','counter','pay','attach','settings','configure'}
 
 ORDER_ID = re.compile(r'[a-f0-9]{24}')
 
@@ -283,8 +283,6 @@ def _check(tx,actor,owner,data,now):
     if op in ('pay','attach'):
         require(state=='accepted' and owner==(op=='attach'),'forbidden',403)
         require(row['issue']!='creating','pending')
-    elif op=='withdraw':
-        require(not owner and state in ('pending','counter'),'forbidden',403)
     else:
         require(state==('pending' if shop else 'counter'),'forbidden',403)
     return row,shop
@@ -297,7 +295,7 @@ def _act(engine,actor,owner,data):
     with db.tx() as tx:
         row,shop=_check(tx,actor,owner,data,db.now())
     info=None
-    if op not in ('withdraw','decline'):
+    if op!='decline':
         info=_listing(engine,row['product'],row['variant'],row['cid'])
         require((info['title'],info['option'],info['listed'])==(row['title'],row['option'],row['listed']),'changed')
     with db.tx() as tx:
@@ -332,9 +330,8 @@ def _act(engine,actor,owner,data):
                 require(row['issue']=='manual' and row['code'] and data['coupon']==row['code'],'invalid')
                 tx.do("UPDATE scma_buy_offer SET issue='ready',issued=? WHERE id=?",now,oid)
             else:
-                require(op in ('decline','withdraw'))
-                tx.do('UPDATE scma_buy_offer SET state=? WHERE id=?',
-                      'declined' if op=='decline' else 'withdrawn',oid)
+                require(op=='decline')
+                tx.do("UPDATE scma_buy_offer SET state='declined' WHERE id=?",oid)
             tx.do('UPDATE scma_buy_offer SET rev=rev+1,updated=? WHERE id=?',now,oid)
             return dict(now=now,offer=_public(_event(tx,actor,op,oid),owner,reviewer=shop and not owner))
     return _issue(engine,actor,row,now)

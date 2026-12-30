@@ -154,15 +154,19 @@ class Offers(Feed, unittest.TestCase):
         self.assertEqual(self.read(self.alt), [])
         self.assertEqual(self.read(desk.OWNER,owner=True), [])
 
-    def test_decline_and_withdrawal_differentiate_sides(self):
+    def test_decline_differentiates_sides(self):
         self.call(desk.OWNER, 'decline', self.new())
         self.assertEqual(self.titles(self.actor)[0], 'Shop đã từ chối đề nghị')
         self.t += 1
         counter = self.call(desk.OWNER, 'counter', self.new(), price=33000)['offer']
         self.call(self.actor, 'decline', counter)
         self.assertEqual(self.titles(self.actor)[0], 'Bạn đã từ chối giá của shop')
-        self.t += 1
-        self.call(self.actor, 'withdraw', self.new())
+
+    def test_historical_withdrawal_remains_visible(self):
+        oid = self.new()['id']
+        with self.db.tx() as tx:
+            tx.do("UPDATE scma_buy_offer SET state='withdrawn',rev=rev+1 WHERE id=?", oid)
+            scm_offers._event(tx, self.actor, 'withdraw', oid)
         self.assertEqual(self.titles(self.actor)[0], 'Bạn đã rút đề nghị')
 
     def test_expiration_before_and_after_lazy_cleanup(self):

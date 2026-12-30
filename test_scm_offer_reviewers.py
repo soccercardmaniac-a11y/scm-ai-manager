@@ -210,7 +210,8 @@ class Reviewers(unittest.TestCase):
         self.assertEqual(self.call(SINGLE,'inbox')['items'],[])
         for op,args in [('accept',{}),('decline',{}),('counter',dict(price=29000))]:
             with self.assertRaises(Stop):self.call(SINGLE,op,row,**args)
-        self.assertEqual(self.call(SINGLE,'withdraw',row)['offer']['state'],'withdrawn')
+        with self.assertRaises(Stop):self.call(SINGLE,'withdraw',row)
+        self.assertEqual(self.call(SINGLE,'mine')['items'][0]['state'],'pending')
 
     def test_warehouse_regrant_does_not_restore_review_power(self):
         self.permission()
