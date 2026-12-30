@@ -917,6 +917,15 @@ def install(mcp,secret,engine,info):
     async def script(request):
         return Response(bundle,headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
 
+    @mcp.custom_route('/scm/auction/import-photo/{ticket}/{key}.jpg',methods=['GET','HEAD'])
+    async def import_photo(request):
+        from scm_partner_catalog import transfer_photo
+        raw=transfer_photo(request.path_params['ticket'],request.path_params['key'])
+        if raw is None:
+            return Response(status_code=404,headers=common)
+        return Response(raw,media_type='image/jpeg',headers={
+            **common,'Content-Security-Policy':"default-src 'none'",'X-Robots-Tag':'noindex, nofollow, noarchive'})
+
     @mcp.custom_route('/scm/auction/media/{lot}/{key}.jpg',methods=['GET'])
     async def image(request):
         try:

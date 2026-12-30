@@ -61,7 +61,8 @@ class Catalog:
                 httpx.Response(self.reject.pop(0),request=httpx.Request('POST','https://fake.invalid/')).raise_for_status()
             position=len(self.images)+1
             if 'src' in img:
-                assert set(img)=={'src'} and img['src'].startswith(scm_desk.SERVICE+'/media/SCM-')
+                assert set(img)=={'src'} and img['src'].startswith(
+                    (scm_desk.SERVICE+'/media/SCM-',scm_desk.SERVICE+'/import-photo/'))
                 filename=img['src'].rsplit('/',1)[1]
             else:
                 assert img['attachment'] and img['position']==position

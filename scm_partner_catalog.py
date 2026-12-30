@@ -341,8 +341,38 @@ def _write(db,row,c,method,path,body):
     return response
 
 
+_transfers = {}
+_transfer_lock = threading.Lock()
+
+
+def transfer_photo(ticket,key):
+    """Read a single in-flight JPEG. There is no lookup by draft, seller, or product."""
+    if not re.fullmatch('[a-f0-9]{64}',ticket) or not re.fullmatch('[a-f0-9]{64}',key):
+        return None
+    with _transfer_lock:
+        entry = _transfers.get(ticket)
+        if entry and entry[0] > time.monotonic() and entry[1] == key:
+            return entry[2]
+    return None
+
+
+def _send_private_photo(db,row,c,path,key,photo):
+    """Give Sapo a short-lived source for just the requested side, never a public archive."""
+    from scm_desk import SERVICE
+    require(hashlib.sha256(photo).hexdigest()==key,'catalog_image')
+    ticket = secrets.token_hex(32)
+    src = SERVICE+'/import-photo/'+ticket+'/'+key+'.jpg'
+    with _transfer_lock:
+        _transfers[ticket] = (time.monotonic()+90,key,photo)
+    try:
+        return _write(db,row,c,'POST',path,dict(image=dict(src=src)))
+    finally:
+        with _transfer_lock:
+            _transfers.pop(ticket,None)
+
+
 def _slab_images(db,row,images):
-    """Only an attested imported lot can supply public media URLs to Sapo."""
+    """Only validated stored photos can be used as a source for Sapo."""
     from scm_desk import photo_bytes,photo_url
     from scm_stock_drafts import by_key
     with db.tx() as tx:
@@ -353,10 +383,11 @@ def _slab_images(db,row,images):
             and keys==[hashlib.sha256(raw).hexdigest() for raw in images]
             and len(set(keys))==len(keys),'catalog_image')
     if d['manual']:
-        # Private cards have no auction or public image URL. Send their two
-        # authenticated bytestrings only as attachments to the seller's product.
-        require(len(images)==2,'catalog_image')
-        return []
+        from scm_stock_drafts import _private_images
+        with db.tx() as tx:
+            require(len(images)==2 and _private_images(tx,d)==images,'catalog_image')
+        # No permanent URL. Create a short-lived transfer only at the actual POST.
+        return [(key,None) for key in keys]
     sources=[]
     for raw,key in zip(images,keys):
         require(raw.startswith(b'\xff\xd8') and photo_bytes(db,d['source'],key,True)==raw,'catalog_image')
@@ -381,6 +412,7 @@ def _publish_images(db,provider,c,row,product,images,sources):
     pid=row['pid']
     path='products/'+pid+'/images.json'
     receipts=json.loads(row['receipts'])
+    private=bool(sources and sources[0][1] is None)
 
     def save_receipts(updates):
         if updates!=receipts:
@@ -419,37 +451,46 @@ def _publish_images(db,provider,c,row,product,images,sources):
         src_marker='src-'+suffix
         attachment_marker='attachment-'+suffix
         rejected='rejected-'+suffix
-        legacy=bool(sources and row['pending']==suffix)
+        # The previous private uploader recorded a definitive failed attachment
+        # as rejected-image-N. Never repeat a POST whose outcome is uncertain.
+        legacy=bool(sources and row['pending']==(rejected if private else suffix))
+        source_rejected='rejected-src-'+suffix
         if count<n and legacy:
             # The legacy uploader only used attachments. Require two GETs
             # showing an empty slot before a single switch to URL import.
             require(row['stage']=='uploading' and count==n-1 and not receipts.get(str(n)),'image_pending')
             count=image_count()
         if count<n:
-            require(row['pending']!=rejected,'catalog_image')
+            require(row['pending']!=source_rejected and (legacy or row['pending']!=rejected),'catalog_image')
             require(row['stage']=='uploading' and count==n-1 and not receipts.get(str(n))
                     and (not row['pending'] or legacy),'image_pending')
             methods=[]
-            if sources:methods.append((src_marker,dict(src=sources[n-1][1])))
-            if not legacy:
+            if private:
+                methods.append((src_marker,None))
+            elif sources:
+                methods.append((src_marker,dict(src=sources[n-1][1])))
+            if not legacy and not private:
                 methods.append((attachment_marker,dict(attachment=base64.b64encode(photo).decode('ascii'),
                                 filename=product['alias']+'-'+str(n)+'.jpg',position=n)))
             for marker,payload in methods:
                 _advance(db,row,pending=marker)
                 operation='src' if marker==src_marker else 'attachment'
-                response=_image_io(operation,lambda:_write(db,row,c,'POST',path,dict(image=payload)))
+                if private:
+                    response=_image_io('private-src',lambda:_send_private_photo(db,row,c,path,sources[n-1][0],photo))
+                else:
+                    response=_image_io(operation,lambda:_write(db,row,c,'POST',path,dict(image=payload)))
                 if type(response) is int:
                     if response==429:
                         # The request was explicitly rate-limited. Keep the legacy
                         # guard intact, and require fresh readback on a later call.
-                        _advance(db,row,pending=suffix if legacy else None)
+                        _advance(db,row,pending=suffix if legacy and not private else None)
                         raise Stop('image_pending')
                     count=image_count()
                     if count==n:break
                     require(count==n-1 and not receipts.get(str(n)),'image_pending')
                     # Never try a second transport after an ambiguous write.
-                    if response==422 and marker==src_marker and not legacy:continue
-                    _advance(db,row,pending=rejected)
+                    if response==422 and marker==src_marker and not legacy and not private:continue
+                    _advance(db,row,pending=source_rejected if private else rejected)
                     raise Stop('catalog_image')
                 try:uploaded=response.json().get('image') or {}
                 except (ValueError,AttributeError):uploaded={}
@@ -462,7 +503,7 @@ def _publish_images(db,provider,c,row,product,images,sources):
                 count=image_count()
                 require(count==n,'image_pending')
                 break
-        if row['pending'] in (suffix,src_marker,attachment_marker,rejected):
+        if row['pending'] in (suffix,src_marker,attachment_marker,rejected,source_rejected):
             require(count>=n and receipts.get(str(n)),'image_pending')
             _advance(db,row,pending=None)
     return image_count

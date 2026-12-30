@@ -105,8 +105,16 @@ class ImportTests(TestCase):
         with self.assertRaises(auth.Stop):self.f.call('showDraft',fixtures.OTHER,**record)
         self.assertTrue(self.f.call('showDraft',**record)['published'])
         self.assertEqual(len(self.pending()),7)
-        self.assertEqual([p[2]['image']['attachment'] for p in self.api.writes if 'image' in p[2]],
-                         self.cmd['items'][0]['photos'])
+        import hashlib
+        import scm_partner_catalog as catalogue
+        urls=[p[2]['image']['src'] for p in self.api.writes if 'image' in p[2]]
+        self.assertEqual(len(urls),2)
+        for url,encoded in zip(urls,self.cmd['items'][0]['photos']):
+            self.assertTrue(url.startswith(desk.SERVICE+'/import-photo/'))
+            ticket,name=url.rsplit('/',2)[-2:]
+            key=hashlib.sha256(base64.b64decode(encoded)).hexdigest()
+            self.assertEqual(name,key+'.jpg')
+            self.assertIsNone(catalogue.transfer_photo(ticket,key))
         self.assertEqual(self.api.products[0]['variants'][0]['inventory_quantity'],1)
         self.assertEqual(self.api.products[0]['variants'][0]['price'],112000)
         self.assertEqual(self.f.call('view')['products'][0]['thumb'],d['thumb'])
