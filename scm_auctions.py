@@ -164,8 +164,8 @@ def publish(tx, item, t):
     require(isinstance(photos, list) and 1 <= len(photos) <= 4 and
             all(isinstance(p, str) and re.fullmatch('[a-f0-9]{64}', p) for p in photos), 'photo_required')
     require(not tx.one('SELECT lot FROM scma_sale WHERE lot=?', key), 'duplicate')
-    # A fresh listing must not reuse a unique slab already in the retail queue.
-    for draft in tx.do('SELECT photos FROM scma_stock_draft'):
+    # A fresh listing must not reuse a unique card already in the retail queue.
+    for draft in tx.do('SELECT photos FROM scma_catalog_draft'):
         require(not set(photos).intersection(json.loads(draft['photos'])),'stock_conflict')
     # scma_item keeps the advertised opening. The sale ledger stores the
     # first payable price, which must be positive even for a zero start.

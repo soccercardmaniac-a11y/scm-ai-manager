@@ -67,7 +67,7 @@ def _check(tx,cid,value,title,photos,*,token=None,lot=None):
     fingerprints=sorted(photos)
     # Imported stock is held before first publication and while hidden. Only
     # the exact server-generated publication key for that draft can claim it.
-    for r in tx.rows("""SELECT d.cid,d.code,d.name,d.photos,p.token FROM scma_stock_draft d
+    for r in tx.rows("""SELECT d.cid,d.code,d.name,d.photos,p.token FROM scma_catalog_draft d
                      LEFT JOIN scma_partner_product p ON p.cid=d.cid AND p.opkey=d.opkey"""):
         if token and token==r['token']:continue
         require(not set(photos).intersection(json.loads(r['photos'])),'stock_conflict')
@@ -93,6 +93,18 @@ def _check(tx,cid,value,title,photos,*,token=None,lot=None):
                         WHERE b.cid=? AND a.lot IS NULL""",cid):
         if r['lot']!=lot and (_key(r['title'])==name or set(photos).intersection(json.loads(r['photos']))):
             require(not _held(tx,r['lot']),'stock_conflict')
+
+
+def check_single_import(tx,cid,raw,title,photos):
+    """Reject reuse of either physical card photo even under a different seller or code."""
+    _check(tx,cid,code(raw),title,photos)
+    keys=set(photos)
+    require(len(photos)==len(keys)==2,'photo_count')
+    for row in tx.do('SELECT photos FROM scma_partner_stock WHERE token IS NOT NULL'):
+        require(not keys.intersection(json.loads(row['photos'])),'stock_conflict')
+    for row in tx.do('SELECT id,photos FROM scma_item'):
+        if keys.intersection(json.loads(row['photos'])):
+            require(not _held(tx,row['id']),'stock_conflict')
 
 
 def _claim(tx,cid,raw,title,photos,*,token=None,lot=None):

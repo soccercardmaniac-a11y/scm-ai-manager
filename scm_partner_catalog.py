@@ -59,16 +59,17 @@ def _url(row):
 def list_products(tx,cid):
     from scm_shipping_orders import Pictures
     rows=tx.rows("""SELECT p.pid,p.name,p.price,p.stage,p.token,a.code,o.rev,o.enabled,h.state AS hidden,
-                           d.source AS lot,d.photos FROM scma_partner_product p
+                           d.source AS lot,d.photos,d.manual,d.thumb FROM scma_partner_product p
                     LEFT JOIN scma_partner_stock a ON a.token=p.token AND a.cid=p.cid
-                    LEFT JOIN scma_stock_draft d ON d.opkey=p.opkey AND d.cid=p.cid
+                    LEFT JOIN scma_catalog_draft d ON d.opkey=p.opkey AND d.cid=p.cid
                     LEFT JOIN scma_retail_hidden h ON h.pid=p.pid
                     LEFT JOIN scma_buy_preference o ON o.rev=(SELECT rev FROM scma_buy_preference
                         WHERE scope='product' AND reference=p.pid ORDER BY rev DESC LIMIT 1)
                     WHERE p.cid=? AND (p.stage='published' OR d.source IS NULL)
                     ORDER BY p.created DESC,p.token LIMIT 200""",cid)
     return [dict(id=r['pid'],name=r['name'],price=r['price'],stage=r['stage'],url=None if r['hidden'] else _url(r),
-                 photo=Pictures._cover(r) if r['lot'] else '',
+                 photo=Pictures._cover(r) if r['lot'] and not r['manual'] else '',
+                 **({'thumb':r['thumb']} if r['manual'] else {}),
                  visible=bool(r['stage']=='published' and r['hidden'] in (None,'hiding')),
                  visibilityPending=r['hidden'] in ('showing','hiding'),
                  **(dict(allowOffers=r['enabled']!=0,offerVersion=r['rev'] or 0)
@@ -83,7 +84,7 @@ def attach_covers(api,products):
     in batches from Sapo. A failed image lookup must never block the catalogue.
     """
     from scm_shipping_orders import PAGE,_batch,_photo
-    missing={p['id']:p for p in products if p['stage']=='published' and not p['photo']
+    missing={p['id']:p for p in products if p['stage']=='published' and not p['photo'] and not p.get('thumb')
              and canonical_id(p['id'])}
     if not missing or not getattr(api,'client',None):return
     now=time.monotonic()
@@ -273,15 +274,18 @@ def preflight(provider):
 
 
 def _reserve(db,cid,key,values,digest,kind,hashes,*,draft_version=None):
+    import scm_stock_drafts as drafts
     with db.tx() as tx:
         _role(tx,cid,kind)
-        draft=tx.one('SELECT * FROM scma_stock_draft WHERE opkey=?',key)
+        draft=drafts.by_key(tx,key)
         if draft or draft_version is not None:
-            from scm_stock_drafts import _evidence
-            require(draft and draft['cid']==cid and draft['rev']==draft_version
+            require(draft and kind=='single' and draft['cid']==cid and draft['rev']==draft_version
                     and draft['price']==values['price'] and draft['code']==values['stockCode']
                     and json.loads(draft['photos'])==hashes,'changed')
-            _evidence(tx,draft['source'])
+            if draft['manual']:
+                require(draft['price'] and values==drafts._values(draft) and digest==_digest(values,hashes),'changed')
+                drafts._private_images(tx,draft)
+            else:drafts._evidence(tx,draft['source'])
         row=tx.one('SELECT * FROM scma_partner_product WHERE cid=? AND opkey=?',cid,key)
         if row:
             require(_kind(row['token'])==kind,'forbidden',403)
@@ -313,10 +317,8 @@ def _advance(db,row,*,disable_offers_by=None,**changes):
         if changes.get('stage')=='creating' and _kind(row['token'])=='single':
             stock.check_product(tx,row)
         if changes.get('stage')=='publishing':
-            draft=tx.one('SELECT source FROM scma_stock_draft WHERE opkey=? AND cid=?',row['opkey'],row['cid'])
-            if draft:
-                from scm_stock_drafts import _evidence
-                _evidence(tx,draft['source'])
+            from scm_stock_drafts import product_checks
+            product_checks(tx,row)
         nextrow=dict(row,**changes)
         tx.do("""UPDATE scma_partner_product SET stage=?,pid=?,variants=?,receipts=?,pending=?
                  WHERE token=?""",nextrow['stage'],nextrow['pid'],nextrow['variants'],
@@ -342,14 +344,19 @@ def _write(db,row,c,method,path,body):
 def _slab_images(db,row,images):
     """Only an attested imported lot can supply public media URLs to Sapo."""
     from scm_desk import photo_bytes,photo_url
+    from scm_stock_drafts import by_key
     with db.tx() as tx:
-        d=tx.one('SELECT source,photos FROM scma_stock_draft WHERE cid=? AND opkey=?',
-                 row['cid'],row['opkey'])
+        d=by_key(tx,row['opkey'])
     if not d:return []
     keys=json.loads(d['photos'])
-    require(_kind(row['token'])=='single' and 1<=len(images)<=4
+    require(d['cid']==row['cid'] and _kind(row['token'])=='single' and 1<=len(images)<=4
             and keys==[hashlib.sha256(raw).hexdigest() for raw in images]
             and len(set(keys))==len(keys),'catalog_image')
+    if d['manual']:
+        # Private cards have no auction or public image URL. Send their two
+        # authenticated bytestrings only as attachments to the seller's product.
+        require(len(images)==2,'catalog_image')
+        return []
     sources=[]
     for raw,key in zip(images,keys):
         require(raw.startswith(b'\xff\xd8') and photo_bytes(db,d['source'],key,True)==raw,'catalog_image')

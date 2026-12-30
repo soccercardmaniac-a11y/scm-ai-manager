@@ -87,9 +87,19 @@ const paths={
   const media=endpoint.slice(0,endpoint.lastIndexOf('/'))+'/media/';
   return raw.startsWith(media)&&/^SCM-[A-F0-9]{12}\/[0-9a-f]{64}\.jpg$/.test(raw.slice(media.length))?raw:''
  }
+ // Private previews are returned only in the authenticated catalogue.
+ // Never substitute a remote URL when an inline thumbnail is invalid.
+ function privateThumb(raw){
+  if(typeof raw!=='string'||raw.length>131072||raw.length%4||!raw.startsWith('/9j/'))return '';
+  try{
+   const bytes=atob(raw);
+   if(bytes.endsWith('\xff\xd9')&&btoa(bytes)===raw)return 'data:image/jpeg;base64,'+raw
+  }catch{}
+  return ''
+ }
  function productSummary(i,badge=''){
   const href=i.stage==='published'&&i.visible!==false&&!i.visibilityPending&&productURL(i.url);
-  const photo=productPhoto(i.photo);
+  const photo=Object.hasOwn(i,'thumb')?privateThumb(i.thumb):href&&productPhoto(i.photo);
   const cover='<span class="product-cover" aria-hidden="true">'+icon('photo')+
    (photo?'<img src="'+esc(photo)+'" alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer">':'')+'</span>';
   const title=cover+esc(i.name);
@@ -107,7 +117,7 @@ const paths={
   root.innerHTML='<style></style><main tabindex="-1"><p>Đang kiểm tra quyền truy cập…</p></main><dialog aria-labelledby="prompt"></dialog><div role="status" id="notice" hidden></div>';
   $('style').textContent=css;
   root.addEventListener('error',e=>{
-   if(e.target.matches?.('.product-cover img'))e.target.remove()
+   if(e.target.matches?.('.product-cover img,.draft-card img'))e.target.remove()
   },true);
   const main=$('main'),dialog=$('dialog'),notice=$('#notice');
   let data,tab='orders',page=1,photos=[],pending,dirty=false,ended=false,busy=false,polling=false,rows=[],noticeTimer,refreshTimer,serial=0;
@@ -342,7 +352,7 @@ const paths={
      ${i.email?`<small><bdi dir="ltr">${esc(i.email)}</bdi></small>`:''}
      <small>${rating(i.rating)} · Hoa hồng SCM · ${percent(i.finance?.rate)} · Cần trả ${money(i.finance?.totals.due)}</small>
      ${reviewControl(i)}
-     <div class="row">${btn('finance','Doanh thu & hoa hồng','',i.id)}${i.active?btn('delegate','Đăng sản phẩm hộ','',i.id):''}${i.active&&i.kind==='single'?btn('inspectDrafts','Xem slab ẩn','',i.id)+btn('gradeStock','Ghép ảnh Grading','',i.id):''}</div></div>${i.active?btn('revoke','Thu hồi quyền','danger',i.id):''}</article>`).join(''):empty('shop','Chưa có đối tác','Tra cứu email tài khoản SCM để cấp quyền quản lý kho.')}</section>
+     <div class="row">${btn('finance','Doanh thu & hoa hồng','',i.id)}${i.active?btn('delegate','Đăng sản phẩm hộ','',i.id):''}${i.active&&i.kind==='single'?btn('inspectDrafts','Xem thẻ ẩn','',i.id)+btn('gradeStock','Ghép ảnh Grading','',i.id):''}</div></div>${i.active?btn('revoke','Thu hồi quyền','danger',i.id):''}</article>`).join(''):empty('shop','Chưa có đối tác','Tra cứu email tài khoản SCM để cấp quyền quản lý kho.')}</section>
     <section class="panel stack"><h2>Đơn của đối tác</h2><p>Mở Nhập kho & giao hàng để kiểm nhận và theo dõi các đơn cần xử lý.</p>
     ${(data.assignments||[]).map(a=>`<div class="rule spread"><div class="tight detail"><b>${esc(a.number||a.id)} · ${esc(names.get(String(a.cid))||'Kho đối tác')}</b><small>Tài khoản #${esc(a.cid)} · ${vn(a.at)}${a.route==='direct'?' · Giao thẳng cho khách':a.route==='review'?' · Cần kiểm tra':a.mixed?' · Đơn nhiều kho':' · Chuyển về kho SCM'}</small>${trackingLine(a)}</div>${dispatchState(a,a.state)}</div>`).join('')||'<small>Chưa có đơn được phân công.</small>'}</section></div>
     </div>`);
@@ -641,12 +651,8 @@ const paths={
    else if(e.target.matches('input[data-offer]'))run(()=>changeOffers(e.target))
   });
   function draftCard(d){
-   let image='';
-   if(d.photo)try{
-    const u=new URL(d.photo,endpoint);
-    if(u.origin===new URL(endpoint).origin&&u.pathname.startsWith('/scm/auction/media/')&&!u.username&&!u.password)
-     image='<img alt="" loading="lazy" referrerpolicy="no-referrer" src="'+esc(u.href)+'">'
-   }catch{}
+   const src=Object.hasOwn(d,'thumb')?privateThumb(d.thumb):d.photo&&slabURL(d.photo);
+   const image=src?'<img alt="" loading="lazy" decoding="async" referrerpolicy="no-referrer" src="'+esc(src)+'">':'';
    return image+'<span class="tight detail"><b>'+esc(d.name)+'</b><small>'+esc(d.stockCode)+(d.locked?' · Đang xử lý, có thể thử đăng lại':'')+'</small></span>'
   }
   async function inspectDrafts(id,result=''){
@@ -658,11 +664,11 @@ const paths={
    const stage=d=>!d.locked?'':d.awaitingImage?'Sapo chưa xác nhận đủ ảnh':d.hasProduct?'Đã có sản phẩm trên Sapo, chờ xác nhận':states[d.stage]||'Đang kiểm tra';
    const explain='Giá do đối tác nhập. SCM có thể tiếp tục đăng các thẻ đã có giá. Hệ thống kiểm tra từng thẻ để tránh đăng trùng.';
    paint(btn('refresh','Quay lại danh sách đối tác','back','','back')+
-    header('Slab chờ đăng ('+p.drafts.length+')',p.name+' · #'+p.id)+result+
+    header('Thẻ chờ đăng ('+p.drafts.length+')',p.name+' · #'+p.id)+result+
     '<section class="panel stack"><p class="info">'+explain+'</p><p id="publish-progress" role="status"></p>'+
     (priced.length?'<div class="row"><button id="post-one" type="button">Đăng thẻ đầu tiên</button><button id="post-priced" class="primary" type="button">Đăng '+priced.length+' thẻ đã có giá</button></div>':'')+
-    (p.drafts.map(d=>'<article class="draft-card row rule">'+draftCard(d)+'<div class="tight"><strong>'+(d.price?vnd(d.price):'Chưa đặt giá')+'</strong><small>'+esc(stage(d))+'</small></div></article>').join('')||'<p>Kho này không có slab chờ đăng.</p>')+'</section>'+
-    (live.length?'<section class="panel stack"><h2>Slab đã đăng bán ('+live.length+')</h2>'+live.map(v=>'<article class="rule">'+productSummary({...v,stage:'published'})+'</article>').join('')+'</section>':''));
+    (p.drafts.map(d=>'<article class="draft-card row rule">'+draftCard(d)+'<div class="tight"><strong>'+(d.price?vnd(d.price):'Chưa đặt giá')+'</strong><small>'+esc(stage(d))+'</small></div></article>').join('')||'<p>Kho này không có thẻ chờ đăng.</p>')+'</section>'+
+    (live.length?'<section class="panel stack"><h2>Thẻ đã đăng bán ('+live.length+')</h2>'+live.map(v=>'<article class="rule">'+productSummary({...v,stage:'published'})+'</article>').join('')+'</section>':''));
    if(!priced.length)return;
    const publish=async pick=>{
     const detail=pick.map(d=>'<li>'+esc(d.name)+'<br>'+esc(d.stockCode)+' · <b>'+vnd(d.price)+'</b> · '+(d.allowOffers&&p.warehouseOffers!==false?'Cho phép trả giá':'Chỉ mua ngay')+'</li>').join('');
@@ -838,7 +844,7 @@ const paths={
   }
   function draftPanel(drafts){
    if(!drafts?.length)return '';
-   return '<section class="panel stack" id="drafts"><div class="spread"><h2>Slab chờ đăng ('+drafts.length+')</h2>'+pill('Đang ẩn','amber')+'</div>'+
+   return '<section class="panel stack" id="drafts"><div class="spread"><h2>Thẻ chờ đăng ('+drafts.length+')</h2>'+pill('Đang ẩn','amber')+'</div>'+
     '<p>Đặt giá từng thẻ hoặc chọn nhiều thẻ để nhập cùng lúc. Lưu giá xong, chọn “Hiện đã chọn” để khách có thể mua.</p>'+
     '<div class="draft-tools tight"><div class="spread"><label class="check"><input type="checkbox" id="select-drafts"> Chọn '+(drafts.length>100?'100 thẻ đầu':'tất cả')+'</label><b id="draft-count" aria-live="polite"></b></div>'+
     '<label>Giá chung hoặc danh sách giá (₫)<textarea id="price-list" rows="2" placeholder="Nhập một giá chung hoặc dán mỗi dòng một giá theo thứ tự thẻ đã chọn"></textarea></label>'+
@@ -913,7 +919,7 @@ const paths={
   async function showDrafts(pick){
    if(data.role!=='partner'||tab!=='products'||!pick.length||pick.length>100||dirty||pick.some(d=>!d.price))throw Error('changed');
    const review=pick.map(d=>'<li><b>'+esc(d.name)+'</b><br>'+esc(d.stockCode)+' · '+vnd(d.price)+' · '+(d.allowOffers&&data.warehouseOffers!==false&&data.shopOffers!==false?'Cho phép trả giá':'Chỉ mua ngay')+'</li>').join('');
-   if(!await ask('Hiện '+pick.length+' sản phẩm?', '<p>Khách có thể xem và mua ngay khi từng thẻ được đăng. Giữ trang mở cho đến khi hoàn tất.</p><p>Khối lượng ước tính 100 g mỗi slab. Nhân viên có thể chỉnh khối lượng thực tế khi gửi hàng.</p><ol class="draft-review">'+review+'</ol>','Xác nhận đăng bán'))return;
+   if(!await ask('Hiện '+pick.length+' sản phẩm?', '<p>Khách có thể xem và mua ngay khi từng thẻ được đăng. Giữ trang mở cho đến khi hoàn tất.</p><p>Khối lượng ước tính 100 g mỗi thẻ. Nhân viên có thể chỉnh khối lượng thực tế khi gửi hàng.</p><ol class="draft-review">'+review+'</ol>','Xác nhận đăng bán'))return;
    const failed=[],confirmed=new Set();
    for(const [k,d] of pick.entries()){
     const message='Đang đăng thẻ '+(k+1)+'/'+pick.length+' · '+d.stockCode;

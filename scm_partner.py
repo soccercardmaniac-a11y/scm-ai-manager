@@ -132,7 +132,7 @@ def _supplies_history(tx,who):
         SELECT 'product' AS reason FROM scma_partner_product,target WHERE cid=who
         UNION ALL SELECT 'auction' FROM scma_partner_lot,target WHERE cid=who
         UNION ALL SELECT 'stock' FROM scma_partner_stock,target WHERE cid=who
-        UNION ALL SELECT 'stock' FROM scma_stock_draft,target WHERE cid=who
+        UNION ALL SELECT 'stock' FROM scma_catalog_draft,target WHERE cid=who
         UNION ALL SELECT 'order' FROM scma_partner_dispatch,target WHERE cid=who
         UNION ALL SELECT 'commission' FROM scma_commission,target WHERE cid=who
         UNION ALL SELECT 'stack' FROM scma_partner_stack,target WHERE seller=who

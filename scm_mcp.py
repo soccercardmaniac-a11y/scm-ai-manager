@@ -24,6 +24,7 @@ from scm_identity import require, Stop
 import scm_mcp_catalog as catalog
 import scm_mcp_orders as orders
 import scm_mcp_team as team
+import scm_single_import as singles
 
 TTL = 600
 CAPACITY = 64
@@ -83,7 +84,7 @@ def _error(exc):
 def _registry():
     reads, writes = {'health':health}, {}
     help_text = {'health':'Internal service, storage, checkout and reconciliation counters.'}
-    for module in (catalog, orders, team):
+    for module in (catalog, orders, team, singles):
         names = set(module.READS) | set(module.WRITES)
         if names.intersection(help_text) or set(module.HELP)!=names or set(module.READS)&set(module.WRITES):
             raise RuntimeError('Check SCM operation registry')
@@ -167,7 +168,10 @@ class Gateway:
 
     def _new(self, calls, local=False):
         require(type(calls) is list and 1<=len(calls)<=6)
-        _bounded(calls,49152)
+        upload = len(calls)==1 and type(calls[0]) is dict and calls[0].get('op')==singles.OP
+        _bounded(calls,singles.MAX_CALL if upload else 49152)
+        if upload:
+            singles.inspect(calls[0])
         seen=set()
         for command in calls:
             require(type(command) is dict and type(command.get('op')) is str and
@@ -183,6 +187,10 @@ class Gateway:
         with self.lock:
             self._sweep()
             require(len(self.jobs)<CAPACITY+(8 if local else 0),'slow',429)
+            if upload:
+                # Do not let photo batches consume the general queue's memory budget.
+                require(sum(1 for j in self.jobs.values() if j.commands and
+                            j.commands[0]['op']==singles.OP) < 3, 'slow',429)
             self.jobs[ref]=job
             self._schedule_cleanup()
         return job,receipt
@@ -212,7 +220,10 @@ class Gateway:
         return job
 
     def _inspect(self,j):
-        return dict(ref=j.ref,calls=j.commands,write=j.write,external=bool(j.receipt_hash),
+        commands=j.commands
+        if commands and commands[0]['op']==singles.OP:
+            commands=[singles.inspect(commands[0],j.phase=='review')]
+        return dict(ref=j.ref,calls=commands,write=j.write,external=bool(j.receipt_hash),
                     seconds=max(0,int(j.expires-self.clock())),phase=j.phase)
 
     def _preview(self,job,actor):

@@ -1,4 +1,4 @@
-"""One physical slab -> one private, unpriced Buy Now draft -> one Sapo product.
+"""One physical card -> one private, unpriced Buy Now draft -> one Sapo product.
 
 Never bind a draft to a buyer, price from a bid, or a client-supplied Sapo ID.
 Only an explicit show action can reserve or publish a product in Sapo.
@@ -24,6 +24,23 @@ CREATE TABLE IF NOT EXISTS scma_stock_draft(
  rev INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL, UNIQUE(cid,code)
 );
 CREATE INDEX IF NOT EXISTS scma_stock_drafts_by_seller ON scma_stock_draft(cid,created);
+CREATE TABLE IF NOT EXISTS scma_single_draft(
+ source TEXT PRIMARY KEY NOT NULL CHECK(length(source)=40 AND substr(source,1,8)='private-'
+                                      AND substr(source,9) NOT GLOB '*[^0-9a-f]*'),
+ cid TEXT NOT NULL REFERENCES scma_partner_single(cid),
+ draft TEXT UNIQUE NOT NULL, opkey TEXT UNIQUE NOT NULL, code TEXT NOT NULL,
+ name TEXT NOT NULL, description TEXT NOT NULL, photos TEXT NOT NULL,
+ price INTEGER CHECK(price BETWEEN 1 AND 1000000000), offers INTEGER NOT NULL DEFAULT 1 CHECK(offers IN (0,1)),
+ rev INTEGER NOT NULL DEFAULT 1, created INTEGER NOT NULL,
+ front BLOB NOT NULL, back BLOB NOT NULL, thumb TEXT NOT NULL, UNIQUE(cid,code)
+);
+CREATE INDEX IF NOT EXISTS scma_single_drafts_by_seller ON scma_single_draft(cid,created);
+CREATE VIEW IF NOT EXISTS scma_catalog_draft AS
+ SELECT source,cid,draft,opkey,code,name,description,photos,price,offers,rev,created,
+        rowid AS seq,0 AS manual,NULL AS thumb FROM scma_stock_draft
+ UNION ALL
+ SELECT source,cid,draft,opkey,code,name,description,photos,price,offers,rev,created,
+        rowid AS seq,1 AS manual,thumb FROM scma_single_draft;
 CREATE TABLE IF NOT EXISTS scma_retail_hidden(
  pid TEXT PRIMARY KEY REFERENCES scma_partner_product(pid), at INTEGER NOT NULL,
  state TEXT NOT NULL CHECK(state IN ('showing','hiding','hidden'))
@@ -41,6 +58,44 @@ def _evidence(tx,lot):
         'SELECT 1 FROM scma_relist WHERE source=?',lot),'review')
     unpaid.check_source(tx,lot)
     return [r['lot'] for r in (source,*unpaid._sources(tx,lot)) if r['evidence']=='closed_checkout']
+
+
+def by_key(tx,key):
+    """Both sources share publication keys. Reject a collision across the two tables."""
+    rows=tx.rows('SELECT * FROM scma_catalog_draft WHERE opkey=?',key)
+    require(len(rows)<=1,'review')
+    return rows[0] if rows else None
+
+
+def _values(row):
+    values=dict(name=row['name'],description=row['description'],price=row['price'],
+                stockCode=row['code'],compare=None,grams=100,variants=[dict(stock=1,label='')],
+                category='single-cards')
+    if not row['offers']:values['allowOffers']=False
+    return values
+
+
+def _private_images(tx,row):
+    """Read the authenticated warehouse's pair in order, never from the public media route."""
+    pair=tx.one("""SELECT front,back FROM scma_single_draft WHERE cid=? AND source=? AND draft=?
+                   AND opkey=? AND rev=?""",row['cid'],row['source'],row['draft'],row['opkey'],row['rev'])
+    require(pair,'changed')
+    images=[pair['front'],pair['back']]
+    require(all(type(raw) is bytes and raw.startswith(b'\xff\xd8') and raw.endswith(b'\xff\xd9')
+                for raw in images) and images[0]!=images[1] and
+            [hashlib.sha256(raw).hexdigest() for raw in images]==json.loads(row['photos']),'photo_required')
+    return images
+
+
+def product_checks(tx,product):
+    """Check the source and ownership again before making a product visible."""
+    draft=by_key(tx,product['opkey'])
+    if not draft:return []
+    require(draft['cid']==product['cid'] and catalog._kind(product['token'])=='single','review')
+    if not draft['manual']:return _evidence(tx,draft['source'])
+    require(product['digest']==catalog._digest(_values(draft),json.loads(draft['photos'])),'changed')
+    _private_images(tx,draft)
+    return []
 
 
 def import_slab(tx,cid,item,stock_code,now):
@@ -64,29 +119,34 @@ def import_slab(tx,cid,item,stock_code,now):
 
 def list_drafts(tx,cid):
     from scm_desk import photo_url
-    rows=tx.rows("""SELECT d.*,p.stage,p.pending,p.pid FROM scma_stock_draft d LEFT JOIN scma_partner_product p
+    rows=tx.rows("""SELECT d.*,p.stage,p.pending,p.pid FROM scma_catalog_draft d LEFT JOIN scma_partner_product p
                     ON p.opkey=d.opkey AND p.cid=d.cid WHERE d.cid=?
-                    AND (p.stage IS NULL OR p.stage<>'published') ORDER BY d.created,d.rowid""",cid)
+                    AND (p.stage IS NULL OR p.stage<>'published') ORDER BY d.created,d.manual,d.seq""",cid)
     return [dict(id=r['draft'],stockCode=r['code'],name=r['name'],price=r['price'],
-                 allowOffers=bool(r['offers']),photo=photo_url(r['source'],json.loads(r['photos'])[0]),
+                 allowOffers=bool(r['offers']),
+                 photo='' if r['manual'] else photo_url(r['source'],json.loads(r['photos'])[0]),
+                 **({'thumb':r['thumb']} if r['manual'] else {}),
                  version=r['rev'],locked=bool(r['stage']),stage=r['stage'],hasProduct=bool(r['pid']),
                  awaitingImage='image' in (r['pending'] or '')) for r in rows]
 
 
 def published_drafts(tx,cid):
     from scm_shipping_orders import Pictures
-    return [dict(stockCode=r['code'],name=r['name'],price=r['price'],url=catalog._url(r),photo=Pictures._cover(r))
-            for r in tx.rows("""SELECT d.code,d.source AS lot,d.photos,p.name,p.stage,p.price,p.token FROM scma_stock_draft d
+    return [dict(stockCode=r['code'],name=r['name'],price=r['price'],url=catalog._url(r),
+                 photo='' if r['manual'] else Pictures._cover(r),**({'thumb':r['thumb']} if r['manual'] else {}))
+            for r in tx.rows("""SELECT d.code,d.source AS lot,d.photos,d.manual,d.thumb,p.name,p.stage,p.price,p.token
+             FROM scma_catalog_draft d
              JOIN scma_partner_product p ON p.cid=d.cid AND p.opkey=d.opkey WHERE d.cid=?
              AND p.stage='published' AND NOT EXISTS (SELECT 1 FROM scma_retail_hidden WHERE pid=p.pid)
-             ORDER BY d.created DESC,d.rowid LIMIT 200""",cid)]
+             ORDER BY d.created DESC,d.manual,d.seq LIMIT 200""",cid)]
 
 
 def _draft(tx,cid,item):
     require(type(item) is dict and type(item.get('id')) is str and type(item.get('version')) is int,'invalid')
-    row=tx.one("""SELECT d.*,p.stage,p.pid FROM scma_stock_draft d LEFT JOIN scma_partner_product p
+    rows=tx.rows("""SELECT d.*,p.stage,p.pid FROM scma_catalog_draft d LEFT JOIN scma_partner_product p
                   ON p.opkey=d.opkey AND p.cid=d.cid WHERE d.cid=? AND d.draft=?""",cid,item['id'])
-    require(row,'forbidden',403)
+    require(len(rows)==1,'forbidden',403)
+    row=rows[0]
     require(row['rev']==item['version'],'changed')
     return row
 
@@ -102,9 +162,10 @@ def _prices(tx,cid,rows):
         seen.add(item['id'])
         require(item.keys()=={'id','version','price','allowOffers'} and type(item['allowOffers']) is bool,'invalid')
         require(not row['stage'],'changed')
-        _evidence(tx,row['source'])
+        if not row['manual']:_evidence(tx,row['source'])
         price=integer(item['price'],1,10**9)
-        tx.do('UPDATE scma_stock_draft SET price=?,offers=?,rev=rev+1 WHERE draft=? AND cid=?',
+        table='scma_single_draft' if row['manual'] else 'scma_stock_draft'
+        tx.do(f'UPDATE {table} SET price=?,offers=?,rev=rev+1 WHERE draft=? AND cid=?',
               price,int(item['allowOffers']),row['draft'],cid)
     return dict(saved=True,count=len(rows))
 
@@ -127,15 +188,14 @@ def _show(engine,cid,data,*,actor=None):
                     and data['allowOffers'] is bool(row['offers']),'changed')
         if row['stage']=='published':
             return dict(saved=True,published=True,id=row['pid'])
-        checks=_evidence(tx,row['source'])
-    _check_remote(engine,checks)
+        if row['manual']:images=_private_images(tx,row)
+        else:checks=_evidence(tx,row['source'])
     keys=json.loads(row['photos'])
-    images=[photo_bytes(db,row['source'],key,False) for key in keys]
-    require([hashlib.sha256(raw).hexdigest() for raw in images]==keys,'photo_required')
-    values=dict(name=row['name'],description=row['description'],price=row['price'],
-                stockCode=row['code'],compare=None,grams=100,variants=[dict(stock=1,label='')],
-                category='single-cards')
-    if not row['offers']:values['allowOffers']=False
+    if not row['manual']:
+        _check_remote(engine,checks)
+        images=[photo_bytes(db,row['source'],key,False) for key in keys]
+        require([hashlib.sha256(raw).hexdigest() for raw in images]==keys,'photo_required')
+    values=_values(row)
     digest=catalog._digest(values,keys)
     # _reserve checks draft ownership, version and evidence under the write
     # lock. After reservation, retries must reuse exactly this snapshot.
@@ -168,14 +228,13 @@ def _visibility(engine,cid,pid,visible):
         kind=catalog._role(tx,cid)
         row=tx.one("SELECT * FROM scma_partner_product WHERE pid=? AND cid=? AND stage='published'",pid,cid)
         require(row and catalog._kind(row['token'])==kind,'forbidden',403)
-        draft=tx.one('SELECT source FROM scma_stock_draft WHERE opkey=? AND cid=?',row['opkey'],cid)
-        checks=_evidence(tx,draft['source']) if visible and draft else []
+        checks=product_checks(tx,row) if visible else []
     _check_remote(engine,checks)
     with engine.provider.client() as c:
         current=_inspect(engine.provider,c,row,visible)
         with db.tx() as tx:
             catalog._role(tx,cid,kind)
-            if draft and visible:_evidence(tx,draft['source'])
+            if visible:require(checks==product_checks(tx,row),'changed')
             if not visible:
                 scm_offers._expire(tx,db.now())
                 require(not tx.one("""SELECT 1 FROM scma_buy_offer WHERE product=?

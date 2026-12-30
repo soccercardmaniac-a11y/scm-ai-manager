@@ -80,7 +80,7 @@ test('Partner enters one price, pastes prices in order, overrides one, saves pri
  assert.deepEqual(calls.at(-2),{op:'saveDraftPrices',confirm:'saveDraftPrices',proof,rows:[
   {id:'d1',version:1,price:80000,allowOffers:true},{id:'d2',version:1,price:250000,allowOffers:false}]});
  assert.ok(await all.isChecked());assert.ok(await show.isEnabled());
- await show.click();await page.getByText(/Chỉ mua ngay/).waitFor();await page.getByText(/100 g mỗi slab/).waitFor();await button('Quay lại').click();
+ await show.click();await page.getByText(/Chỉ mua ngay/).waitFor();await page.getByText(/100 g mỗi thẻ/).waitFor();await button('Quay lại').click();
  assert.ok(!calls.some(r=>r.op==='showDraft'));
  await publish();await page.getByText('Đã đăng bán 2 thẻ.').waitFor();
  assert.deepEqual(calls.filter(r=>r.op==='showDraft'),['d1','d2'].map(id=>({id,version:2,op:'showDraft',confirm:'showDraft',proof})));
@@ -137,7 +137,7 @@ test('Pending visibility offers only the previous action again and suppresses th
 test('Owner can inspect unpriced drafts but cannot price or publish them',async t=>{
  const state={role:'owner',partners:[{id:'25',active:true,name:'Kho',kind:'single'}],staff:[],gradingReady:true,lookupReady:true};
  const {page,calls,button}=await portal(t,state,{drafts:[draft(1),{...draft(2),photo:'https://untrusted.test/x'}]});
- await button('Xem slab ẩn').click();await page.getByText('Slab chờ đăng (2)').waitFor();
+ await button('Xem thẻ ẩn').click();await page.getByText('Thẻ chờ đăng (2)').waitFor();
  assert.deepEqual(calls.at(-1),{op:'catalogFor',id:'25',proof});
  assert.match(await page.locator('main').innerText(),/S2/);
  assert.equal(await page.locator('input,textarea,img,#hack').count(),0);
@@ -146,13 +146,13 @@ test('Owner can inspect unpriced drafts but cannot price or publish them',async 
 test('Owner recovery shows stage and keeps exact partner prices, offer flag and revision',async t=>{
  const state={role:'owner',partners:[{id:'25',active:true,name:'Kho',kind:'single'}],staff:[],gradingReady:true,lookupReady:true};
  const {page,calls,button}=await portal(t,state,{live:[],drafts:[draft(1),{...draft(2),price:94000,version:5,allowOffers:false,locked:true,awaitingImage:true}]});
- await button('Xem slab ẩn').click();
+ await button('Xem thẻ ẩn').click();
  await page.getByText('Sapo chưa xác nhận đủ ảnh').waitFor();
  await button('Đăng 1 thẻ đã có giá').click();
  assert.equal(calls.filter(r=>r.op==='showDraftFor').length,0);
  await page.getByText(/Chỉ mua ngay/).waitFor();
  await button('Xác nhận đăng bán').click();
- await page.getByText('Slab đã đăng bán (1)').waitFor();
+ await page.getByText('Thẻ đã đăng bán (1)').waitFor();
  assert.deepEqual(calls.filter(r=>r.op==='showDraftFor'),[{op:'showDraftFor',partnerId:'25',id:'d2',price:94000,version:5,allowOffers:false,confirm:'showDraftFor',proof}]);
  assert.equal(await button('Đăng thẻ đầu tiên').count(),0);
 });
@@ -169,6 +169,50 @@ test('The maximum selection is 100 and auction view never exposes retail actions
 const media='https://scm-ai-manager.onrender.com/scm/auction/media/SCM-123456ABCDEF/'+'c'.repeat(64)+'.jpg';
 const sapoPhoto='https://bizweb.dktcdn.net/100/731/089/products/scm-supplies.png?v=100';
 const makeItem=(props={})=>({id:'71',name:'Senny Mayulu – 2024/25 Topps Chrome UCL Wonderkids RC #WK-15 | SCM 9.5',stockCode:'SCM-A15DC8D3094C',stage:'published',visible:true,price:40000,offerVersion:1,allowOffers:true,photo:media,url:'/scm-single-1234567890abcdef',...props});
+async function jpegThumb(){
+ const page=await browser.newPage();
+ try{
+  return await page.evaluate(()=>{
+   const canvas=document.createElement('canvas');
+   canvas.width=36;canvas.height=52;
+   return canvas.toDataURL('image/jpeg').split(',')[1]
+  })
+ }finally{await page.close()}
+}
+test('Partner sees a private JPEG thumbnail, saves a price without publishing or sending image bytes',async t=>{
+ const thumb=await jpegThumb(),state=partner();
+ state.drafts=[{...draft(1),thumb}];
+ const {page,calls,save,show}=await portal(t,state);
+ await page.getByText('Thẻ chờ đăng (1)').waitFor();
+ const image=page.locator('.draft-card img');
+ assert.equal(await image.getAttribute('src'),'data:image/jpeg;base64,'+thumb);
+ assert.equal(await image.evaluate(async im=>{await im.decode();return im.naturalWidth}),36);
+ assert.equal(await page.locator('.draft-card a').count(),0);
+ await page.getByLabel('Chọn S1').check();assert.ok(await show.isDisabled());
+ await page.getByLabel('Giá bán · S1').fill('34000');await save.click();
+ await page.getByText(/Đã lưu giá cho 1 thẻ/).waitFor();
+ assert.ok(await show.isEnabled());
+ assert.equal(await image.getAttribute('src'),'data:image/jpeg;base64,'+thumb);
+ assert.ok(!calls.some(c=>c.op==='showDraft'||JSON.stringify(c).includes(thumb)))
+});
+test('Invalid private previews never fetch a fallback photo or become markup',async t=>{
+ const thumb=await jpegThumb(),state=partner();
+ state.drafts=[media,'data:image/jpeg;base64,'+thumb,null,[thumb],thumb.slice(0,-4),
+  thumb+'    ','/9j/'+'A'.repeat(131072)+'/9k=',thumb+'"><b id="hack">',btoa('<svg/>')].map(
+   (value,k)=>({...draft(k+1),thumb:value,photo:media}));
+ state.products=[makeItem({thumb:'bad',photo:media}),makeItem({id:'72',visible:false})];
+ const {page}=await portal(t,state);
+ assert.equal(await page.locator('.draft-card img,.product-cover img,#hack').count(),0)
+});
+test('Owner sees private draft and published card previews alongside existing slab covers',async t=>{
+ const thumb=await jpegThumb();
+ const state={role:'owner',partners:[{id:'25',active:true,name:'Kho',kind:'single'}],staff:[],gradingReady:true,lookupReady:true};
+ const {page,button}=await portal(t,state,{drafts:[{...draft(1),thumb},{...draft(2),photo:media}],live:[makeItem({thumb,photo:''})],photos:[media]});
+ await button('Xem thẻ ẩn').click();await page.getByText('Thẻ chờ đăng (2)').waitFor();
+ assert.deepEqual(await page.locator('.draft-card img').evaluateAll(els=>els.map(im=>im.src)),['data:image/jpeg;base64,'+thumb,media]);
+ assert.equal(await page.locator('.draft-card a').count(),0);
+ assert.equal(await page.locator('.product-title img').getAttribute('src'),'data:image/jpeg;base64,'+thumb)
+});
 test('One clickable name and full slab thumbnail per product, separate from price and controls',async t=>{
  const p=makeItem(),q=makeItem({id:'72',name:'Phụ kiện & hộp <b id="hack">',stockCode:'',url:'/scm-supplies-22',photo:sapoPhoto});
  const {page}=await portal(t,{...partner(),drafts:[],products:[p,q]},{photos:[media,sapoPhoto]});
@@ -208,7 +252,7 @@ test('Hidden, uncertain and unsafe URLs stay unlinked and lost covers fall back 
 test('Owner sees the same clickable cover and name for published slabs only',async t=>{
  const p=makeItem(),state={role:'owner',partners:[{id:'25',active:true,name:'Kho',kind:'single'}],staff:[],gradingReady:true,lookupReady:true};
  const {page,button}=await portal(t,state,{live:[p],drafts:[],photos:[media]});
- await button('Xem slab ẩn').click();
+ await button('Xem thẻ ẩn').click();
  const link=page.getByRole('link',{name:p.name,exact:true});
  assert.equal(await link.locator('img').getAttribute('src'),media);
  assert.equal(await link.getAttribute('href'),'https://scmhobbystore.com'+p.url);

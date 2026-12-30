@@ -1,11 +1,13 @@
 // Owner dashboard. Nothing in the URL authorizes a request or retrieves a result.
 const titles={
+ single_drafts:'Nhập thẻ lẻ vào kho ẩn',
  health:'Tình trạng hệ thống',sales:'Doanh thu bán hàng',orders:'Đơn hàng',payments:'Đối soát thanh toán',shipping:'Giao hàng',stack:'Keep Stack',
  auctions:'Phiên đấu giá',products:'Sản phẩm và tồn kho',team:'Nhân viên và đối tác',partner_tasks:'Việc cần xử lý',partner_balance:'Đối soát đối tác',
  draft_batch:'Tạo bản nháp',auction_batch:'Đăng phiên đấu giá',product_update:'Cập nhật giá hoặc tồn kho',sync_parcel:'Đồng bộ lại vận đơn',
  team_role:'Thay đổi quyền truy cập',partner_commission:'Cập nhật hoa hồng'
 };
 const notice={
+ single_drafts:'Mỗi thẻ có một bản, chưa đặt giá và chỉ lưu trong kho đối tác. Không mở bán hay tạo phiên đấu giá. Đối tác cần lưu giá rồi bấm “Hiện đã chọn”.',
  draft_batch:'Tạo bản nháp riêng tư. Hàng chưa được trừ tồn. Kiểm tra ảnh và giữ đủ hàng trước khi mở phiên.',
  auction_batch:'Phiên sẽ công khai theo lịch bên dưới. Kiểm tra ảnh, giá khởi điểm và giờ chốt theo giờ Việt Nam. Hãy giữ đủ hàng riêng vì việc mở phiên không trừ tồn trên Sapo.',
  product_update:'Thay đổi trực tiếp một phân loại trên Sapo. Hãy kiểm tra đúng mã hàng và giá trị mới.',
@@ -14,9 +16,16 @@ const notice={
  partner_commission:'Mức mới áp dụng cho các giao dịch sau khi cập nhật.'
 };
 const labels={
+ op:'Tác vụ',warehouse:'Kho',code:'Mã kho',codes:'Mã thẻ',hidden:'Đang ẩn',priced:'Đã có giá',
  id:'Mã',title:'Tên',q:'Tìm',count:'Số lượng',ids:'Danh sách mã',category:'Nhóm hàng',action:'Thao tác',batch:'Mã lô',items:'Mặt hàng',lots:'Phiên',drafts:'Bản nháp',stock_reserved:'Đã giữ hàng',product:'Sản phẩm',variant:'Phân loại',option:'Lựa chọn',sku:'SKU',description:'Mô tả',opening:'Giá khởi điểm',start:'Mở',end:'Chốt',first:'Chốt đầu',last:'Chốt cuối',gap:'Khoảng cách (giây)',limit:'Số dòng',offset:'Bỏ qua',stock:'Tồn kho',expect_price:'Giá cần khớp',expect_stock:'Tồn cần khớp',price:'Giá',delta:'Điều chỉnh tồn',estimated_stock:'Tồn dự kiến',before:'Hiện tại',change:'Thay đổi',partner:'Chủ hàng',role:'Quyền',email:'Email',version:'Phiên bản',rate_bps:'Hoa hồng mới',previous_bps:'Mức cũ',retroactive:'Hồi tố',checked_payment:'Đã đối soát tiền',kind:'Loại',name:'Tên',scope:'Phạm vi',from:'Từ ngày',to:'Đến ngày',rows:'Chi tiết',more:'Còn trang sau',page:'Trang',pages:'Số trang',matched:'Khớp',partial:'Số liệu chưa đầy đủ',paid_goods:'Đơn hàng đã thu',fee_only:'Đơn chỉ thu phí',gross_vnd:'Giá trị hàng trước giảm',discounts_vnd:'Đã giảm',goods_net_vnd:'Tiền hàng sau giảm',shipping_vnd:'Phí giao hàng',paid_vnd:'Tổng đã thu',excluded:'Loại khỏi tổng',source:'Nguồn',payment:'Thanh toán',state:'Trạng thái',states:'Trạng thái đồng bộ',synced:'Đã đồng bộ',tracking:'Có mã vận đơn',missing_tracking:'Thiếu mã',ready:'Sẵn sàng',held:'Đang giữ',sent:'Đã gửi',waiting:'Đang chờ',review:'Cần kiểm tra',paid:'Đã thanh toán',unpaid:'Chưa thanh toán',pending:'Chờ xác nhận',members:'Tài khoản',counts:'Số lượng',overdue:'Quá hạn',freeMiB:'Trống (MiB)',totalMiB:'Tổng (MiB)',storage:'Dung lượng',error:'Lỗi',reason:'Lý do',saved:'Đã lưu',published:'Đã mở hoặc lên lịch',created:'Đã tạo',verified:'Đã kiểm tra',needs_photo:'Thiếu ảnh',...titles
 };
 const err={
+ stock_conflict:'Có thẻ trùng mã, tên hoặc ảnh trong kho. Hãy kiểm tra thẻ chờ đăng và sản phẩm đã có.',
+ wrong_warehouse:'Tên kho và tài khoản đối tác thẻ lẻ không khớp. Hãy kiểm tra lại trước khi nhập.',
+ photo:'Ảnh JPEG không hợp lệ.',duplicate_photo:'Có ảnh bị lặp trong lô.',photo_bytes:'Ảnh vượt giới hạn dung lượng.',
+ photo_count:'Mỗi thẻ cần đủ ảnh mặt trước và mặt sau.',disk:'Không đủ dung lượng để lưu an toàn cả lô.',
+ email_not_found:'Không tìm thấy tài khoản đối tác.',email_inactive:'Tài khoản đối tác chưa hoạt động.',
+ email_invalid:'Email đối tác không hợp lệ.',stock_code:'Kiểm tra lại mã kho.',
  active_offer:'Đang có giá đã chốt cho phân loại này. Vui lòng chờ hết hạn trước khi đổi giá.',
  expired:'Yêu cầu đã hết hạn hoặc đã được xử lý. Kiểm tra kết quả trước khi tạo yêu cầu khác.',
  forbidden:'Chỉ chủ shop mới có thể duyệt yêu cầu.',session:'Phiên đăng nhập đã hết. Vui lòng tải lại trang.',
@@ -101,6 +110,26 @@ function render(obj,depth=0){
  }
  return wrap
 }
+function reviewCards(plan,pairs){
+ const wrap=el('section',null,'m-record');
+ const {items,batch,...info}=plan;
+ if(!Array.isArray(items)||!Array.isArray(pairs)||pairs.length!==items.length||!items.length||items.length>8)throw Error('invalid');
+ wrap.append(render(info));
+ items.forEach((card,n)=>{
+  const row=el('article',null,'m-single');
+  row.append(el('b',(n+1)+'. '+card.name),el('small',card.code));
+  const pictures=el('div');
+  if(!Array.isArray(pairs[n])||pairs[n].length!==2)throw Error('invalid');
+  pairs[n].forEach((data,i)=>{
+   if(typeof data!=='string'||data.length>765000||!data.startsWith('/9j/')||/[^A-Za-z0-9+/=]/.test(data))throw Error('invalid');
+   const img=el('img');
+   img.alt=(i?'Mặt sau':'Mặt trước')+' · '+card.code;
+   img.src='data:image/jpeg;base64,'+data;pictures.append(img)
+  });
+  row.append(pictures,el('span',card.description));wrap.append(row)
+ });
+ return wrap
+}
 const quick=[
  ['Hôm nay','Tiền hàng và đối soát',['sales','payments']],
  ['Kho vận','Đơn giao ngay và Keep Stack',['shipping','stack']],
@@ -113,6 +142,10 @@ export async function mount(main,ticket,endpoint){
  const ref=location.hash.slice(1);
  const base='/dau-gia?quan-tri=1&muc=mcp';
  main.innerHTML=`<style>
+ .m-single{display:grid;gap:6px;padding:14px 0;border-top:1px solid var(--border);min-width:0}
+ .m-single>div{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:8px}
+ .m-single img{width:100%;max-height:320px;object-fit:contain;background:#fff}
+ .m-single span{white-space:pre-line;font-size:14px}
  .m-work{max-width:900px;margin:auto;display:grid;gap:16px}.m-work header{margin-bottom:0}
  .m-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(236px,100%),1fr));gap:12px}
  .m-grid button{align-items:flex-start;flex-direction:column;padding:16px;background:#fff;gap:5px;white-space:normal;text-align:left}
@@ -190,7 +223,8 @@ export async function mount(main,ticket,endpoint){
   if(d.write)panel.append(el('p',notice[op],'m-alert'));
   if(d.phase==='waiting'||d.write){
    const box=el('details');box.open=d.phase==='waiting'||op==='team_role';
-   box.append(el('summary','Nội dung yêu cầu'),render(d.calls));panel.append(box)
+   const summary=op==='single_drafts'?d.calls.map(({pairs,...info})=>info):d.calls;
+   box.append(el('summary','Nội dung yêu cầu'),render(summary));panel.append(box)
   }
   const buttons=el('div',null,'bar');
   const reject=button('Từ chối',()=>request('deny',{ref:d.ref}),'danger');
@@ -198,7 +232,7 @@ export async function mount(main,ticket,endpoint){
    panel.append(el('p','Xem trước chưa thay đổi dữ liệu và chưa gửi kết quả cho bên yêu cầu.','muted'));
    buttons.append(reject,button('Xem trước',()=>request('preview',{ref:d.ref}),'primary'))
   }else{
-   panel.append(el('b',d.write?'Kiểm tra trước khi áp dụng':'Báo cáo chưa chia sẻ'),render(d.preview));
+   panel.append(el('b',d.write?'Kiểm tra trước khi áp dụng':'Báo cáo chưa chia sẻ'),op==='single_drafts'?reviewCards(d.preview.single_drafts,d.calls[0].pairs):render(d.preview));
    const label=el('label',null,'m-confirm'),check=el('input');check.type='checkbox';
    label.append(check,el('span',d.external?'Tôi đã kiểm tra yêu cầu của mình và đồng ý gửi kết quả về bên tạo liên kết.':'Tôi đã kiểm tra nội dung và đồng ý áp dụng thay đổi.'));
    panel.append(label);
@@ -218,6 +252,10 @@ export async function mount(main,ticket,endpoint){
  }
  pick.innerHTML=`<section class="stack"><p>Chọn báo cáo để xem riêng trên trang này. Kết quả không tự gửi về cuộc trò chuyện.</p><div class="m-grid"></div>
  <details class="panel"><summary>Mở yêu cầu từ cuộc trò chuyện</summary><div class="m-panel"><label>Mã yêu cầu gồm 24 ký tự<input type="text" maxlength="24" autocomplete="off" placeholder="Phần sau dấu # trong liên kết duyệt"></label><button type="button">Mở yêu cầu</button></div></details>
+ <details class="panel"><summary>Nhập thẻ lẻ vào kho ẩn</summary><div class="m-panel">
+ <label>Chọn tệp nhập của SCM (.json)<input type="file" accept=".json,application/json" id="m-cards"></label>
+ <small>Tối đa 8 thẻ, mỗi thẻ có ảnh hai mặt. Kiểm tra kho và ảnh trước khi xác nhận.</small>
+ <button id="m-upload" type="button">Xem trước lô thẻ</button></div></details>
  <details class="panel"><summary>Lệnh nâng cao</summary><div class="m-panel"><p class="muted">Dùng tối đa 6 báo cáo cùng lúc hoặc một loại thay đổi. Tất cả thay đổi cần xem trước và xác nhận. Không nhập mật khẩu hay khóa API.</p><textarea spellcheck="false" aria-label="Lệnh SCM" maxlength="49000">[{"op":"orders"},{"op":"stack"}]</textarea><button type="button">Xem trước trên SCM</button></div></details></section>`;
  for(const [title,detail,commands] of quick){
   const calls=commands.map(v=>typeof v==='string'?{op:v}:v);
@@ -228,6 +266,16 @@ export async function mount(main,ticket,endpoint){
   const code=$('input').value.trim();
   if(/^[a-f0-9]{24}$/.test(code))location.href=base+'#'+code;
   else msg.textContent=err.expired
+ };
+ $('#m-upload').onclick=async()=>{
+  const file=$('#m-cards').files[0];
+  pane.replaceChildren();
+  if(!file||file.size>3100000){msg.textContent='Chọn tệp JSON tối đa 3,1 MB.';return}
+  try{
+   const calls=JSON.parse(await file.text());
+   if(!Array.isArray(calls)||calls.length!==1||calls[0]?.op!=='single_drafts')throw Error('invalid');
+   await request('local',{calls})
+  }catch{msg.textContent='Tệp nhập thẻ không hợp lệ.'}
  };
  $('details:last-of-type button').onclick=()=>{
   try{const calls=JSON.parse($('textarea').value);pane.replaceChildren();request('local',{calls})}
