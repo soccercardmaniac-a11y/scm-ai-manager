@@ -481,17 +481,17 @@ def _queue(engine,actor,page,*,owner=False,customer=None):
         # Archived Sapo receipts can retain old fulfillment records with
         # non-terminal or missing carrier status. Keep them visible for audit,
         # but never present a fully cancelled receipt as work to resume.
-        cancelled={(o['customer_id'],str(o['id'])) for o in remote
-                   if o.get('cancelled_on') and o.get('financial_status')=='refunded'
-                   and not o.get('test') and not o.get('_tracking')}
+        refunds={(o['customer_id'],str(o['id'])):('orderCancelled' if o.get('cancelled_on') else 'orderRefunded')
+                 for o in remote if o.get('financial_status')=='refunded' and not o.get('test')
+                 and not o.get('_tracking')}
         # Use receipt IDs, not names or order numbers. Historical selections
         # may also contain an old Stack ticket instead of a receipt key.
         sources={}
-        if cancelled:
+        if refunds:
             for r in _rows(tx,customer):
                 key='s'+r['shipment'] if r['shipment'] else 'k'+r['token']
                 if key in current:
-                    sources.setdefault(current[key]['id'],set()).add((r['customer'],provider_id(r['oid'])))
+                    sources.setdefault(key,set()).add((r['customer'],provider_id(r['oid'])))
         for row in result.values():
             reservation=current.get(row['id'])
             if reservation and reservation['actor']!=actor and row['state'] in ('ready','held'):
@@ -510,15 +510,17 @@ def _queue(engine,actor,page,*,owner=False,customer=None):
                 row['canPack']=True
             else:row.pop('stackId',None)
             _decorate_reservation(tx,row,reservation,actor,reservations,bookings)
-            if row.get('draft') and not row['tracking'] and row['kind']=='stack' and cancelled:
-                ids=json.loads(reservation['selection'])
-                receipts=sources.get(reservation['id'],set())
-                if (len(ids)==1 and len(receipts)==1 and receipts<=cancelled and not ids[0].startswith('o')
+            if row.get('draft') and not row['tracking'] and row['kind']=='stack' and refunds:
+                # A fully refunded line cannot be resumed, regardless of the
+                # original selection syntax or the presence of a cancellation date.
+                receipts=sources.get(row['id'],set())
+                if row['id'].startswith('o'):receipts={(row['customer'],row['id'][1:])}
+                if (len(receipts)==1 and next(iter(receipts)) in refunds
                         and not reservation['tracking'] and reservation['id'] not in direct_keys
                         and not tx.one('SELECT 1 FROM scma_sapo_ship_sync WHERE pack=?',reservation['id'])):
                     for field in ('draft','binding','resumeIds','canPack','stackId','reviewReason'):
                         row.pop(field,None)
-                    row.update(state='orderCancelled',paid=False)
+                    row.update(state=refunds[next(iter(receipts))],paid=False)
             if row['tracking']:
                 row['trackingUrl']=feed.tracking_url(row['tracking'],row.get('carrier'))
         pictures.prepare(tx)

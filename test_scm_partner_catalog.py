@@ -129,7 +129,9 @@ class Catalog(TestCase):
             self.assertEqual({c['collection_id'] for c in self.api.collects if c['product_id']==pid},{91,92})
             with self.db.tx() as tx:
                 self.assertEqual(catalog.list_products(tx,cid),[dict(id=str(pid),name=p['name'],price=price,
-                                                                     stage='published',url=answer['url'],stockCode='A1')])
+                                                                     stage='published',url=answer['url'],stockCode='A1',
+                                                                     photo='',visible=True,visibilityPending=False,
+                                                                     allowOffers=True,offerVersion=0)])
                 self.assertEqual(catalog.list_products(tx,'18'),[])
         self.assertRaisesRegex(Stop,'stock_conflict',self.create,'25',key=str(uuid.uuid4()))
         self.assertEqual(len(self.api.products),3)
@@ -166,7 +168,7 @@ class Catalog(TestCase):
         self.assertRaisesRegex(Stop,'forbidden',catalog.create,self.engine,'25',request)
         with self.db.tx() as tx:tx.do("INSERT INTO scma_partner_single(cid) VALUES('25')")
         self.api.interrupt='products/2/images.json'
-        self.assertRaisesRegex(Stop,'service',self.create,'25')
+        self.assertRaisesRegex(Stop,'image_pending',self.create,'25')
         self.assertTrue(self.create('25')['published'])
         self.assertEqual(len(self.api.requests),5)
         self.assertEqual(len(self.api.images[2]),1)
@@ -207,7 +209,8 @@ class Catalog(TestCase):
         self.assertEqual(self.api.requests[-1],('PUT','products/2.json'))
         with self.db.tx() as tx:
             self.assertEqual(catalog.list_products(tx,'19'),[])
-            self.assertEqual(catalog.list_products(tx,'18'),[dict(id='2',name=p['name'],price=35000,stage='published',url=r['url'])])
+            self.assertEqual(catalog.list_products(tx,'18'),[dict(id='2',name=p['name'],price=35000,stage='published',url=r['url'],
+                    photo='',visible=True,visibilityPending=False,allowOffers=True,offerVersion=0)])
             row=tx.one('SELECT variants FROM scma_partner_product WHERE cid=?','18')
             self.assertEqual(json.loads(row['variants']),{str(v['id']):v['sku'] for v in p['variants']})
         self.assertEqual(self.create(),r)
@@ -236,7 +239,7 @@ class Catalog(TestCase):
     def test_recovery_without_replaying_sapo_writes(self):
         for step in ('products.json','products/2/images.json','collects.json','products/2.json'):
             self.api.interrupt=step
-            self.assertRaisesRegex(Stop,'service',self.create)
+            self.assertRaisesRegex(Stop,'image_pending' if step.endswith('/images.json') else 'service',self.create)
         self.assertTrue(self.create()['published'])
         self.assertEqual(len(self.api.requests),5)
         self.assertEqual(len(self.api.images[2]),1)
@@ -251,7 +254,7 @@ class Catalog(TestCase):
 
     def test_changed_draft_not_published_or_repaired(self):
         self.api.interrupt='products/2/images.json'
-        self.assertRaisesRegex(Stop,'service',self.create)
+        self.assertRaisesRegex(Stop,'image_pending',self.create)
         self.api.products[2]['variants'][0]['inventory_quantity']=0
         self.assertRaisesRegex(Stop,'review',self.create)
         self.assertIsNone(self.api.products[2]['published_on'])
@@ -280,7 +283,7 @@ class Catalog(TestCase):
             if path=='products/2/images.json':
                 self.api.images[2][0]['id']=987
         self.api.after=mismatch
-        self.assertRaisesRegex(Stop,'review',self.create)
+        self.assertRaisesRegex(Stop,'catalog_image',self.create)
         self.assertIsNone(self.api.products[2]['published_on'])
 
     def test_preflight_readonly_public_aliases_only(self):

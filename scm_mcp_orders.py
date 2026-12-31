@@ -25,7 +25,7 @@ _LABEL = re.compile(r'[A-Za-z_-]{0,8}[0-9]{1,19}')
 _PAY = ('paid','pending','unpaid','authorized','partially_paid','partially_refunded',
         'refunded','voided','cancelled','review')
 _SHIP = ('ready','waiting','sent','held','unpaid','review','draft','booked','booking',
-         'pickup','collected','split','requested','shipping_paid','direct','other')
+         'pickup','collected','split','requested','shipping_paid','direct','other','cancelled','refunded')
 
 
 def _int(p, name, default, low, high):
@@ -204,6 +204,10 @@ def _shipping(tx, order, now):
     if order.get('_stage'): result['carrier']=order['_stage']
     if order.get('_tracking') or local or tracked or (entry and entry.get('tracking')): result['tracking']=True
     elif state=='sent': result['tracking']=False
+    if (_payment(order)=='refunded' and not result.get('tracking') and not local
+            and not (pack and (pack['direct'] or pack['created'])) and state not in ('sent','collected')):
+        result['shipping']='cancelled' if order.get('cancelled_on') else 'refunded'
+        if pack:result['archived_draft']=True
     return result
 
 

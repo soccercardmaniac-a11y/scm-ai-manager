@@ -242,7 +242,7 @@ class Gateway:
                 except Exception as exc:outputs[name]=dict(error=_error(exc))
         return _bounded(outputs,40000 if job.write else MAX_OUT)
 
-    def _execute(self,job,actor):
+    def _execute(self,job,actor,photo_edits=None):
         # Never hold the SQLite writer lock across a network request. A durable
         # nonce prevents duplicate submission even if a provider times out.
         require(scm_desk.ready(self.engine),'offline')
@@ -265,7 +265,8 @@ class Gateway:
                 tx.do('INSERT INTO scma_mcp_run VALUES(?,?,?,?,?,?)',job.ref,name,digest,actor,now,'pending')
             status='review'
             try:
-                out=self.writes[name](self.engine,actor,params,apply=True,expected=deepcopy(job.preview[name]))
+                options={'photo_edits':photo_edits} if photo_edits is not None else {}
+                out=self.writes[name](self.engine,actor,params,apply=True,expected=deepcopy(job.preview[name]),**options)
                 status='done'
                 if len(_json(out).encode())>MAX_OUT:out={'done':True,'details':'owner_desk'}
                 return {name:out}
@@ -280,9 +281,22 @@ class Gateway:
         require(type(data.get('proof')) is dict,'session',401)
         require(self.engine.db.bid_mode,'offline')
         mode=data.get('mode')
+        if mode=='photo':
+            require(set(data)=={'op','mode','proof','ref','index','side'},'invalid')
+            auth.throttle('mcp:photos:'+actor,64)
+            with self.lock:
+                job=self._lookup(data['ref'],actor)
+                require(job.phase=='review' and job.actor==actor and job.commands[0]['op']==priced.OP,'expired')
+                items=job.preview[priced.OP]['items']
+                index,side=data['index'],data['side']
+                require(type(index) is int and 0<=index<len(items) and type(side) is int and side in (0,1),'photo')
+                src=items[index]['photos'][side]
+            return priced.preview_photo(src)
+        photo_edits=None
         require(mode in ('inspect','local','preview','approve','deny'))
         allowed={'op','mode','proof'} | ({'calls'} if mode=='local' else {'ref'})
         if mode=='approve':allowed|={'approval','confirm'}
+        if mode=='approve' and 'photoEdits' in data:allowed.add('photoEdits')
         require(set(data)==allowed,'invalid')
         auth.throttle('mcp:owner:'+actor,48)
         with self.lock:
@@ -306,6 +320,9 @@ class Gateway:
                 require(job.phase=='review' and job.actor==actor and data['confirm']==('apply' if job.write else 'share')
                         and job.approval and type(data['approval']) is str and
                         hmac.compare_digest(data['approval'].encode(),job.approval.encode()),'confirm')
+                if 'photoEdits' in data:
+                    require(job.commands[0]['op']==priced.OP,'invalid')
+                    photo_edits=priced.reviewed_images(data['photoEdits'],job.preview[priced.OP]['count'])
                 job.phase='applying'
                 job.approval=''
             else:
@@ -327,7 +344,7 @@ class Gateway:
                     return dict(external=False,write=False,phase='done',result=preview)
                 job.approval=secrets.token_hex(20)
                 return dict(**self._inspect(job),approval=job.approval,preview=preview)
-        try:result=self._execute(job,actor) if job.write else job.preview
+        try:result=self._execute(job,actor,photo_edits) if job.write else job.preview
         except Exception as exc:
             result={'status':'review','reason':_error(exc),'retry':False}
         with self.lock:

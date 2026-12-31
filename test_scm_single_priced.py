@@ -1,4 +1,5 @@
 """SCM's own singles, a disposable ledger, signed owner requests and an offline Sapo double."""
+import base64
 from collections import OrderedDict
 from contextlib import nullcontext
 from copy import deepcopy
@@ -106,6 +107,68 @@ class SCMPriced(TestCase):
     def approve(self,plan):
         result=self.owner('approve',ref=plan['ref'],confirm='apply',approval=plan['approval'])
         return result['result']
+
+    def test_only_owner_can_review_current_pair_and_source_is_locked(self):
+        ref=self.g.request([self.cmd])['review'].split('#')[-1]
+        with patch.object(singles,'preview_photo',return_value={'src':'data:image/jpeg;base64,...'}) as read:
+            with self.assertRaises(auth.Stop):self.owner('photo',ref=ref,index=0,side=0)
+            self.owner('preview',ref=ref)
+            with self.assertRaises(auth.Stop):self.owner('photo','7234',ref=ref,index=1,side=0)
+            for change in (dict(index=2,side=0),dict(index=-1,side=0),dict(index=0,side=True),
+                           dict(index=0,side=0,url=BACK)):
+                with self.assertRaises(auth.Stop):self.owner('photo',ref=ref,**change)
+            read.assert_not_called()
+            self.owner('photo',ref=ref,index=1,side=0)
+            read.assert_called_once_with(card(2)['photos'][0])
+        self.assertFalse(self.api.writes)
+
+    def test_crop_transport_does_not_replace_other_side_or_expose_images(self):
+        job=self.g.request([self.cmd])
+        plan=self.owner('preview',ref=job['review'].split('#')[-1])
+        args=dict(ref=plan['ref'],confirm='apply',approval=plan['approval'])
+        for invalid in ([],[[None,None]],[[None,None],[None,'bad']],
+                        [[fixtures.PHOTO,fixtures.PHOTO],[None,None]]):
+            with self.assertRaises(auth.Stop):self.owner('approve',**args,photoEdits=invalid)
+        self.assertFalse(self.api.writes)
+        transfer=[]
+        original=self.api.request
+        def inspect(method,url,json):
+            if '/images.json' in url and '/import-photo/' in json['image']['src']:
+                ticket,name=json['image']['src'].split('/')[-2:]
+                key=name[:-4]
+                self.assertEqual(singles.partner.transfer_photo(ticket,key),desk.safe_jpeg(fixtures.PHOTO))
+                transfer.append((ticket,key))
+            return original(method,url,json)
+        with patch.object(self.api,'request',side_effect=inspect):
+            result=self.owner('approve',**args,photoEdits=[[fixtures.PHOTO,None],[None,None]])
+        self.assertTrue(result['result'][singles.OP]['verified'])
+        self.assertEqual(len(transfer),1)
+        self.assertIsNone(singles.partner.transfer_photo(*transfer[0]))
+        data=str(self.g.result(job['receipt']))
+        self.assertNotIn(transfer[0][0],data)
+        self.assertNotIn(fixtures.PHOTO,data)
+        images=[j['image']['src'] for _,path,j in self.api.writes if path.endswith('/images.json')]
+        self.assertEqual(images[1:],[card()['photos'][1],*card(2)['photos']])
+        with self.assertRaises(auth.Stop):self.owner('approve',**args)
+
+    def test_cdn_fallback_no_redirect_or_unapproved_origin(self):
+        with patch.object(singles.httpx,'stream') as stream:
+            for url in ('https://other.example/1.jpg',FRONT+'?redirect=bad'):
+                with self.assertRaises(auth.Stop):singles.preview_photo(url)
+            stream.assert_not_called()
+            response=stream.return_value.__enter__.return_value
+            response.headers={}
+            response.status_code=302
+            with self.assertRaises(auth.Stop):singles.preview_photo(FRONT)
+            self.assertFalse(stream.call_args.kwargs['follow_redirects'])
+            response.status_code=200
+            response.iter_raw.return_value=[b'<html>']
+            with self.assertRaises(auth.Stop):singles.preview_photo(FRONT)
+            response.headers={'content-length':str(7*1024**2)}
+            with self.assertRaises(auth.Stop):singles.preview_photo(FRONT)
+            response.headers={}
+            response.iter_raw.return_value=[base64.b64decode(fixtures.PHOTO)]
+            self.assertEqual(singles.preview_photo(FRONT)['src'],'data:image/jpeg;base64,'+fixtures.PHOTO)
 
     def test_web_collections_and_description(self):
         groups = ['graded-cards','base','insert','parallel','case-hit']

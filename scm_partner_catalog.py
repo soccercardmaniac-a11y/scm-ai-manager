@@ -1,5 +1,6 @@
 """Create isolated Sapo retail listings. No external product selector or price/stock resets."""
 import base64
+from contextlib import contextmanager
 from datetime import datetime, timezone
 import hashlib
 from html import escape
@@ -356,7 +357,8 @@ def transfer_photo(ticket,key):
     return None
 
 
-def _send_private_photo(db,row,c,path,key,photo):
+@contextmanager
+def transfer_source(key,photo):
     """Give Sapo a short-lived source for just the requested side, never a public archive."""
     from scm_desk import SERVICE
     require(hashlib.sha256(photo).hexdigest()==key,'catalog_image')
@@ -365,10 +367,15 @@ def _send_private_photo(db,row,c,path,key,photo):
     with _transfer_lock:
         _transfers[ticket] = (time.monotonic()+90,key,photo)
     try:
-        return _write(db,row,c,'POST',path,dict(image=dict(src=src)))
+        yield src
     finally:
         with _transfer_lock:
             _transfers.pop(ticket,None)
+
+
+def _send_private_photo(db,row,c,path,key,photo):
+    with transfer_source(key,photo) as src:
+        return _write(db,row,c,'POST',path,dict(image=dict(src=src)))
 
 
 def _slab_images(db,row,images):

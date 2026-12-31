@@ -1,5 +1,9 @@
 """Owner-approved new SCM singles only. Never edit stock or adopt an existing product."""
+import base64
+from contextlib import nullcontext
 from datetime import datetime, timezone
+import hashlib
+import httpx
 from html import escape, unescape
 import re
 import time
@@ -11,7 +15,7 @@ import scm_partner_catalog as partner
 from scm_partner_stock import _key
 import scm_retail_filter as retail
 from scm_single_import import _text
-from scm_identity import ADMIN, HOST, require
+from scm_identity import ADMIN, HOST, require, Stop
 from scm_evidence import canonical_id
 
 OP = 'single_priced'
@@ -30,6 +34,47 @@ ALI = re.compile(r'(https://img\.alicdn\.com/(?:bao/uploaded|imgextra)/i[1-4]/(?
                  r'(?:_(?:[0-9]{1,5}x[0-9]{1,5})?(?:[qQ][0-9]{1,3})?\.jpg)?(?:_\.webp)?')
 SAPO = re.compile(r'https://bizweb\.dktcdn\.net/100/731/089/products/'
                   r'[A-Za-z0-9][A-Za-z0-9_.-]{0,238}\.(?:jpe?g|png|webp)(?:\?v=[0-9]{1,20})?')
+
+
+def preview_photo(src):
+    """Read only a reviewed public product image when browser canvas needs CORS."""
+    require(type(src) is str and (ALI.fullmatch(src) or SAPO.fullmatch(src)), 'photo')
+    # No Sapo client, cookies, authorization, redirects, or arbitrary destinations.
+    cap=6*1024*1024
+    raw=bytearray()
+    try:
+        deadline=time.monotonic()+14
+        with httpx.stream('GET',src,headers={'Accept-Encoding':'identity'},
+                          follow_redirects=False,timeout=7.0,trust_env=False) as res:
+            require(res.status_code==200 and res.headers.get('content-encoding','identity')=='identity','photo')
+            require(int(res.headers.get('content-length','0'))<=cap,'photo_bytes')
+            for chunk in res.iter_raw(65536):
+                require(len(raw)+len(chunk)<=cap and time.monotonic()<=deadline,'photo_bytes')
+                raw.extend(chunk)
+    except Stop:
+        raise
+    except Exception:
+        raise Stop('photo') from None
+    if raw.startswith(b'\xff\xd8\xff'):fmt='jpeg'
+    elif raw.startswith(b'\x89PNG\r\n\x1a\n'):fmt='png'
+    elif raw[:4]==b'RIFF' and raw[8:12]==b'WEBP':fmt='webp'
+    else:raise Stop('photo')
+    return dict(src='data:image/'+fmt+';base64,'+base64.b64encode(raw).decode('ascii'))
+
+
+def reviewed_images(pairs,count):
+    """Only the signed owner can add canvas output at approval. Never mutate the source plan."""
+    require(type(pairs) is list and len(pairs)==count and 1<=count<=MAX_BATCH,'photo_count')
+    result=[]
+    total=0
+    for pair in pairs:
+        require(type(pair) is list and len(pair)==2,'photo_count')
+        images=[desk.safe_jpeg(value) if value is not None else None for value in pair]
+        require(images[0] is None or images[0]!=images[1],'duplicate_photo')
+        total+=sum(len(raw) for raw in images if raw)
+        require(total<=2220000,'photo_bytes')
+        result.append(images)
+    return result
 
 
 def _alias(title, sku):
@@ -135,7 +180,7 @@ def _write(client, method, path, body):
     return response.json()
 
 
-def _create(engine, client, actor, item, plan, existing):
+def _create(engine, client, actor, item, plan, existing, edits=None):
     db, api = engine.db, engine.provider
     product = _payload(item)
     with db.tx() as tx:
@@ -176,7 +221,12 @@ def _create(engine, client, actor, item, plan, existing):
             stored.add(url)
     check_images()
     for pos, src in enumerate(item['photos'],1):
-        image = _write(client,'POST',images,dict(image=dict(src=src)))['image']
+        photo=edits[pos-1] if edits else None
+        # Use the same transient, single-image transport as the private inventory.
+        # A failed upload stops the batch. Never silently substitute the uncropped original.
+        source=partner.transfer_source(hashlib.sha256(photo).hexdigest(),photo) if photo else nullcontext(src)
+        with source as approved_src:
+            image = _write(client,'POST',images,dict(image=dict(src=approved_src)))['image']
         iid = canonical_id(image.get('id'))
         require(iid and iid not in receipts and canonical_id(image.get('product_id',pid))==pid
                 and str(image.get('position',pos))==str(pos), 'catalog_image')
@@ -204,7 +254,7 @@ def _create(engine, client, actor, item, plan, existing):
     return result
 
 
-def single_priced(engine, actor, p, apply=False, *, expected=None):
+def single_priced(engine, actor, p, apply=False, *, expected=None, photo_edits=None):
     catalog._active(engine,actor,apply)
     require(not engine.db.pg,'offline')
     items = prepare(p)
@@ -217,9 +267,11 @@ def single_priced(engine, actor, p, apply=False, *, expected=None):
             return plan
         catalog._check(plan,expected)
         results = []
-        for item in items:
+        for index,item in enumerate(items):
             try:
-                results.append(_create(engine,client,actor,item,plan,existing))
+                result=_create(engine,client,actor,item,plan,existing,
+                               photo_edits[index] if photo_edits else None)
+                results.append(result)
             except Exception:
                 # A preceding item may already have gone live. Never re-submit
                 # an uncertain mutation or keep creating the rest of this batch.
@@ -230,4 +282,4 @@ def single_priced(engine, actor, p, apply=False, *, expected=None):
 
 READS = {}
 WRITES = {OP:single_priced}
-HELP = {OP:'Create new SCM singles. published=true|false required. items[1..8] {sku:SCM-M4-0001 or SCM-R7-0001, name, description:card details, price:integer VND in multiples of 10000, tags:[up to 6 of autograph,patch-relic,insert,numbered,case-hit,parallel,graded-cards,base], photos:[front URL,back URL], optional brand}. HTTPS img.alicdn.com or SCM Bizweb product CDN only. Owner preview. Adds single-cards, Pre-order tag, delivery text and stock 1.'}
+HELP = {OP:'Create new SCM singles. published=true|false required. items[1..8] {sku:SCM-M4-0001 or SCM-R7-0001, name, description:card details, price:integer VND in multiples of 10000, tags:[up to 6 of autograph,patch-relic,insert,numbered,case-hit,parallel,graded-cards,base], photos:[front URL,back URL], optional brand}. HTTPS img.alicdn.com or SCM Bizweb product CDN only. Owner previews both sides with automatic edge detection and manual crop before approval. Adds single-cards, Pre-order tag, delivery text and stock 1.'}

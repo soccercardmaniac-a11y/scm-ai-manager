@@ -356,11 +356,21 @@ class Parcels(unittest.TestCase):
             self.assertTrue(all(r['state']=='orderCancelled' and not r['paid'] for r in rows))
             self.assertFalse(any(set(r)&{'draft','binding','resumeIds','stackId','canPack'} for r in rows))
 
+    def test_completed_refund_without_cancel_timestamp_is_not_a_draft(self):
+        self.act('preview',ids=['h501'])
+        self.f.source.update(financial_status='refunded',refunds=[dict(id=99)],cancelled_on=None)
+        rows=[r for r in self.act()['rows'] if r['kind']=='stack']
+        self.assertEqual(len(rows),4)
+        self.assertTrue(all(r['state']=='orderRefunded' and not r.get('draft') for r in rows))
+
     def test_refunded_receipt_does_not_hide_a_mixed_parcel(self):
         self.act('preview',ids=['o601','h501'])
         self.f.source.update(financial_status='refunded',cancelled_on=self.f.source['paid_on'],
                              refunds=[dict(id=99)],fulfillments=[])
-        self.assertEqual({r['number'] for r in self.act()['rows'] if r.get('draft')},{'#501','#601'})
+        rows=self.act()['rows']
+        self.assertEqual({r['number'] for r in rows},{'#501','#601'})
+        self.assertEqual({r['number'] for r in rows if r.get('draft')},{'#601'})
+        self.assertEqual({r['number'] for r in rows if r['state']=='orderCancelled'},{'#501'})
 
     def test_existing_stack_request_is_still_visible_if_source_refunded(self):
         self.f.paid()

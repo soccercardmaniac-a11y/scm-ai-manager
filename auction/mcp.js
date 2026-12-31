@@ -1,4 +1,5 @@
 // Owner dashboard. Nothing in the URL authorizes a request or retrieves a result.
+import {preparePhotos,localPhotos} from './card-crop.js?v=1';
 const titles={
  single_priced:'Tạo thẻ lẻ SCM kèm giá bán',
  single_drafts:'Nhập thẻ lẻ vào kho ẩn',
@@ -18,6 +19,7 @@ const notice={
  partner_commission:'Mức mới áp dụng cho các giao dịch sau khi cập nhật.'
 };
 const labels={
+ archived_draft:'Phiếu nháp đã ngừng xử lý',method:'Cách nhận hàng',
  brand:'Nhãn hiệu',alias:'Đường dẫn',tags:'Nhãn',grams:'Khối lượng (g)',collections:'Danh mục',check_sku:'Mã cần đối soát',retry:'Cho phép thử lại',remaining:'Số thẻ chưa xử lý',url:'Trang sản phẩm',
  op:'Tác vụ',warehouse:'Kho',code:'Mã kho',codes:'Mã thẻ',hidden:'Đang ẩn',priced:'Đã có giá',
  id:'Mã',title:'Tên',q:'Tìm',count:'Số lượng',ids:'Danh sách mã',category:'Nhóm hàng',action:'Thao tác',batch:'Mã lô',items:'Mặt hàng',lots:'Phiên',drafts:'Bản nháp',stock_reserved:'Đã giữ hàng',product:'Sản phẩm',variant:'Phân loại',option:'Lựa chọn',sku:'SKU',description:'Mô tả',opening:'Giá khởi điểm',start:'Mở',end:'Chốt',first:'Chốt đầu',last:'Chốt cuối',gap:'Khoảng cách (giây)',limit:'Số dòng',offset:'Bỏ qua',stock:'Tồn kho',expect_price:'Giá cần khớp',expect_stock:'Tồn cần khớp',price:'Giá',delta:'Điều chỉnh tồn',estimated_stock:'Tồn dự kiến',before:'Hiện tại',change:'Thay đổi',partner:'Chủ hàng',role:'Quyền',email:'Email',version:'Phiên bản',rate_bps:'Hoa hồng mới',previous_bps:'Mức cũ',retroactive:'Hồi tố',checked_payment:'Đã đối soát tiền',kind:'Loại',name:'Tên',scope:'Phạm vi',from:'Từ ngày',to:'Đến ngày',rows:'Chi tiết',more:'Còn trang sau',page:'Trang',pages:'Số trang',matched:'Khớp',partial:'Số liệu chưa đầy đủ',paid_goods:'Đơn hàng đã thu',fee_only:'Đơn chỉ thu phí',gross_vnd:'Giá trị hàng trước giảm',discounts_vnd:'Đã giảm',goods_net_vnd:'Tiền hàng sau giảm',shipping_vnd:'Phí giao hàng',paid_vnd:'Tổng đã thu',excluded:'Loại khỏi tổng',source:'Nguồn',payment:'Thanh toán',state:'Trạng thái',states:'Trạng thái đồng bộ',synced:'Đã đồng bộ',tracking:'Có mã vận đơn',missing_tracking:'Thiếu mã',ready:'Sẵn sàng',held:'Đang giữ',sent:'Đã gửi',waiting:'Đang chờ',review:'Cần kiểm tra',paid:'Đã thanh toán',unpaid:'Chưa thanh toán',pending:'Chờ xác nhận',members:'Tài khoản',counts:'Số lượng',overdue:'Quá hạn',freeMiB:'Trống (MiB)',totalMiB:'Tổng (MiB)',storage:'Dung lượng',error:'Lỗi',reason:'Lý do',saved:'Đã lưu',published:'Đã mở hoặc lên lịch',created:'Đã tạo',verified:'Đã kiểm tra',needs_photo:'Thiếu ảnh',...titles
@@ -133,7 +135,7 @@ function reviewCards(plan,pairs){
  });
  return wrap
 }
-function reviewPriced(plan){
+function reviewPriced(plan,targets){
  const wrap=el('section',null,'m-record');
  const {items,collections,published,count}=plan;
  if(!Array.isArray(items)||!items.length||items.length>8||items.length!==count||typeof published!=='boolean')throw Error('invalid');
@@ -143,14 +145,13 @@ function reviewPriced(plan){
   if(!Array.isArray(photos)||photos.length!==2||!Number.isSafeInteger(price))throw Error('invalid');
   const row=el('article',null,'m-single');
   row.append(el('b',(n+1)+'. '+name),el('strong',sku+' · '+value('price',price)));
-  const pictures=el('div');
+  const pictures=el('div',null,'mc-pair');
   photos.forEach((src,i)=>{
    const u=new URL(src);
    if(u.protocol!=='https:'||!['img.alicdn.com','bizweb.dktcdn.net'].includes(u.host)||u.username||u.password)throw Error('photo');
-   const img=el('img');
-   img.referrerPolicy='no-referrer';
-   img.alt=(i?'Mặt sau':'Mặt trước')+' · '+sku;
-   img.src=src;pictures.append(img)
+   const host=el('section');
+   targets.push({host,src,index:n,side:i,alt:(i?'Mặt sau':'Mặt trước')+' · '+sku});
+   pictures.append(host)
   });
   const extra=el('details');
   extra.append(el('summary','Thông tin trên Sapo'),render(other));
@@ -191,8 +192,8 @@ export async function mount(main,ticket,endpoint){
  .m-work textarea{min-height:106px;width:100%;font:14px/1.55 monospace}.m-work [role=alert]{color:#a72b26}.m-work .m-panel{display:grid;gap:12px;padding:18px}
  </style><div class="m-work"><header><div><a class="back" href="/dau-gia?quan-tri=1">← Quản lý đấu giá</a><h1>Trợ lý SCM</h1></div><a class="button" href="${base}">Báo cáo nhanh</a></header><div id="m-pick"></div><div id="m-msg" role="status"></div><div id="m-pane"></div></div>`;
  const $=s=>main.querySelector(s),pick=$('#m-pick'),msg=$('#m-msg'),pane=$('#m-pane');
- let disposed=false,busy=false,idle;
- const lock=()=>{disposed=true;pick.replaceChildren();pane.replaceChildren();msg.textContent=err.session};
+ let disposed=false,busy=false,idle,localTray;
+ const lock=()=>{disposed=true;localTray?.cleanup();pick.replaceChildren();pane.replaceChildren();msg.textContent=err.session};
  const touch=()=>{clearTimeout(idle);idle=setTimeout(lock,10*60*1000)};
  main.addEventListener('pointerdown',touch);main.addEventListener('keydown',touch);touch();
  window.addEventListener('pageshow',e=>{if(e.persisted)location.reload()});
@@ -201,10 +202,30 @@ export async function mount(main,ticket,endpoint){
  function button(title,fn,cls=''){
   const b=el('button',title,cls);b.type='button';b.onclick=fn;return b
  }
- async function request(mode,args){
+ async function photo(ref,index,side){
+  if(disposed)throw Error('session');
+  const proof=await ticket(true);
+  if(disposed||!proof)throw Error('session');
+  const res=await fetch(endpoint,{method:'POST',headers:{'content-type':'application/json'},credentials:'omit',
+   cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',signal:AbortSignal.timeout(20000),
+   body:JSON.stringify({op:'mcp',mode:'photo',ref,proof,index,side})});
+  if(!res.ok)throw Error('photo');
+  return (await res.json()).src
+ }
+ async function request(mode,args,exportPhotos){
   if(disposed||busy)return;
   busy=true;main.inert=true;main.setAttribute('aria-busy','true');
   msg.setAttribute('role','status');msg.textContent=mode==='approve'?'Đang xử lý. Vui lòng giữ trang này mở…':'Đang kiểm tra…';
+  if(exportPhotos){
+   msg.textContent='Đang tối ưu ảnh cho Sapo…';
+   try{args.photoEdits=await exportPhotos()}
+   catch{
+    busy=false;main.inert=false;main.removeAttribute('aria-busy');
+    msg.setAttribute('role','alert');
+    msg.textContent='Chưa gửi yêu cầu. Kiểm tra lại khung cắt hoặc chọn giữ ảnh gốc rồi xác nhận lại.';
+    return
+   }
+  }
   const ac=new AbortController(),timer=setTimeout(()=>ac.abort(),180000);
   try{
    const proof=await ticket(true);
@@ -262,18 +283,28 @@ export async function mount(main,ticket,endpoint){
    panel.append(el('p','Xem trước chưa thay đổi dữ liệu và chưa gửi kết quả cho bên yêu cầu.','muted'));
    buttons.append(reject,button('Xem trước',()=>request('preview',{ref:d.ref}),'primary'))
   }else{
+   const targets=[];
    const preview=op==='single_drafts'?reviewCards(d.preview.single_drafts,d.calls[0].pairs)
-     :op==='single_priced'?reviewPriced(d.preview.single_priced):render(d.preview);
+     :op==='single_priced'?reviewPriced(d.preview.single_priced,targets):render(d.preview);
    panel.append(el('b',d.write?'Kiểm tra trước khi áp dụng':'Báo cáo chưa chia sẻ'),preview);
    const label=el('label',null,'m-confirm'),check=el('input');check.type='checkbox';
    label.append(check,el('span',d.external?'Tôi đã kiểm tra yêu cầu của mình và đồng ý gửi kết quả về bên tạo liên kết.':'Tôi đã kiểm tra nội dung và đồng ý áp dụng thay đổi.'));
    panel.append(label);
+   let exportPhotos,ready=!targets.length;
    const approve=button(d.write?'Áp dụng thay đổi':'Cho phép nhận báo cáo',()=>{
-    if(!check.checked||approve.disabled)return;
-    approve.disabled=true;
-    request('approve',{ref:d.ref,approval:d.approval,confirm:d.write?'apply':'share'})
+    if(!ready||!check.checked||approve.disabled)return;
+    check.checked=false;approve.disabled=true;
+    request('approve',{ref:d.ref,approval:d.approval,confirm:d.write?'apply':'share'},exportPhotos)
    },'primary');
-   approve.disabled=true;check.onchange=()=>{approve.disabled=!check.checked};
+   approve.disabled=true;check.disabled=!ready;
+   check.onchange=()=>{approve.disabled=!ready||!check.checked};
+   if(targets.length){
+    const header=el('section',null,'m-record');
+    preview.firstElementChild.after(header);
+    exportPhotos=preparePhotos(header,targets,(index,side)=>photo(d.ref,index,side),ok=>{
+     ready=ok;check.disabled=!ok;check.checked=false;approve.disabled=true
+    })
+   }
    buttons.append(reject,approve)
   }
   panel.append(buttons,el('small','Còn khoảng '+Math.ceil(d.seconds/60)+' phút để duyệt.'))
@@ -299,6 +330,8 @@ export async function mount(main,ticket,endpoint){
   if(/^[a-f0-9]{24}$/.test(code))location.href=base+'#'+code;
   else msg.textContent=err.expired
  };
+ localTray=localPhotos();
+ $('#m-upload').closest('details').after(localTray);
  $('#m-upload').onclick=async()=>{
   const file=$('#m-cards').files[0];
   pane.replaceChildren();

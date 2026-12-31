@@ -42,6 +42,12 @@ class OwnerOrders(TestCase):
             for table,rows in before.items():
                 self.assertEqual(tx.rows('SELECT * FROM '+table),rows)
 
+    def test_cancelled_or_refunded_receipt_never_reported_as_pending_shipment(self):
+        self.o.update(financial_status='refunded',refunds=[dict(id=77)],cancelled_on=iso(self.db.now()))
+        self.assertEqual(self.req('shipping',id='601')['rows'][0]['shipping'],'cancelled')
+        self.o['cancelled_on']=None
+        self.assertEqual(self.req('shipping',id='601')['rows'][0]['shipping'],'refunded')
+
     def test_sale_by_local_day_and_single_receipt_per_order(self):
         today = datetime.fromtimestamp(self.db.now(),m.VN).date()
         midnight = int(datetime(today.year,today.month,today.day,tzinfo=m.VN).timestamp())
