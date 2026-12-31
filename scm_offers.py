@@ -14,6 +14,7 @@ import scm_identity as auth
 import scm_mcp_catalog as catalog
 import scm_shipping_orders as feed
 import scm_offer_codes as codes
+import scm_offer_mail as mail
 import scm_offer_policy as policy
 import scm_offer_receipts as receipts
 import scm_retail_filter as retail
@@ -45,7 +46,7 @@ CREATE TABLE IF NOT EXISTS scma_buy_event(
  action TEXT NOT NULL, price INTEGER NOT NULL, PRIMARY KEY(offer,rev),
  FOREIGN KEY(offer) REFERENCES scma_buy_offer(id))
 """
-FEATURES = {'mine','inbox','create','accept','decline','counter','pay','attach','settings','configure'}
+FEATURES = {'mine','inbox','create','accept','decline','counter','pay','attach','settings','configure','offerMail'}
 
 ORDER_ID = re.compile(r'[a-f0-9]{24}')
 
@@ -201,6 +202,7 @@ def _event(tx,actor,action,oid):
     row=tx.one('SELECT * FROM scma_buy_offer WHERE id=?',oid)
     tx.do('INSERT INTO scma_buy_event VALUES(?,?,?,?,?,?)',oid,row['rev'],actor,
           row['updated'],action,row['price'])
+    mail.enqueue(tx,row,actor,action)
     return row
 
 
@@ -229,7 +231,8 @@ def _list(db,actor,owner,inbox,offset):
            THEN 0 WHEN state IN ('accepted','pending','counter','ordered') THEN 1 ELSE 2 END,
            updated DESC,id LIMIT ? OFFSET ?""",*args,
            'pending' if inbox else 'counter',PAGE+1,offset)
-    return dict(owner=owner,partnerReviews=partner,now=now,more=len(rows)>PAGE,
+        pref=mail.preference(tx,actor)
+    return dict(owner=owner,partnerReviews=partner,now=now,more=len(rows)>PAGE,offerMail=pref,
                 items=[_public(row,inbox and owner,reviewer=inbox and partner) for row in rows[:PAGE]])
 
 
@@ -257,6 +260,7 @@ def _create(engine,actor,data):
     with db.tx() as tx:
         now=db.now()
         check(tx,now)
+        if 'lang' in data:mail.language(tx,actor,data['lang'])
         tx.do("""INSERT INTO scma_buy_offer(id,cid,product,variant,title,option,url,image,
                listed,price,state,side,rev,created,updated,expires)
                VALUES(?,?,?,?,?,?,?,?,?,?,'pending','buyer',1,?,?,?)""",
@@ -383,8 +387,11 @@ def handle(secret,engine,data):
         return _list(engine.db,actor,owner,op=='inbox',data.get('offset',0))
     require(scm_desk.ready(engine),'offline',503)
     auth.throttle('buyoffer-write:'+actor,48 if owner else 12)
+    if op=='offerMail':
+        return mail.save(engine.db,actor,data)
     if op=='create':
-        require(set(data)=={'op','proof','product','variant','price'})
+        require(set(data)-{'lang'}=={'op','proof','product','variant','price'}
+                and data.get('lang','vi') in ('vi','en'))
         require(not owner,'owner',403)
         return _create(engine,actor,data)
     extra={'price'} if op=='counter' else {'coupon'} if op=='attach' else set()

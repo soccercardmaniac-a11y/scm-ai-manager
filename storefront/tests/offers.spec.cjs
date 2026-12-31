@@ -40,8 +40,13 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
   if(url.pathname==='/scm/offers'){
    const d=req.postDataJSON();assert.equal(d.proof.responses.length,2);
    calls.push(d);
-   if(['mine','inbox'].includes(d.op))return ok({now,owner:admin,partnerReviews:!!policy.reviewer,
+   if(['mine','inbox'].includes(d.op))return ok({now,owner:admin,partnerReviews:!!policy.reviewer,offerMail:policy.offerMail,
     items:d.op==='inbox'&&policy.incoming?policy.incoming:items});
+   if(d.op==='offerMail'){
+    if(policy.mailError)return ok({error:'service'});
+    policy.offerMail.enabled=d.enabled;
+    return ok({now,offerMail:policy.offerMail})
+   }
    if(['accept','decline','counter'].includes(d.op)&&policy.reject)return ok({error:policy.reject});
    if(d.op==='settings'){
     assert.equal(admin,true);
@@ -98,9 +103,68 @@ test('Buy now stays separate. Validate amount, signed variant, confirmation, XSS
  await text('<img src=x> Safe as text').waitFor();
  assert.equal(await page.locator('dialog img').count(),0);
  assert.deepEqual(calls.map(({op,product,variant,price})=>[op,product,variant,price]),[['create','100656459','222',28500]]);
+ assert.equal(calls[0].lang,'vi');
  await text('Chờ SCM phản hồi').waitFor();
  assert.equal(await page.locator('article button').count(),0);
  assert.deepEqual(adds,[])
+});
+test('English offer records its language. Buyer email link includes closed offers and a signed switch',async t=>{
+ const product=await start(t,{en:true});
+ await product.button('Make an offer').click();
+ await product.page.getByLabel('Your offer').fill('24000');
+ await product.button('Send offer').click();
+ await product.text('Waiting for SCM').waitFor();
+ assert.equal(product.calls[0].lang,'en');
+ const policy={offerMail:{enabled:true,available:true}};
+ const {page,button,text,fits,calls}=await start(t,{en:true,account:true,width:320,policy,
+  items:[entry,{...entry,id:'D2',state:'declined'},{...entry,id:'E3',state:'expired'}]});
+ await text('Declined').waitFor();await text('Expired').waitFor();
+ const mail=page.getByRole('switch',{name:'Offer emails'});
+ assert.equal(await mail.getAttribute('aria-checked'),'true');
+ assert.equal(await fits(),true);
+ await mail.click();await text('Offer emails turned off.').waitFor();
+ assert.equal(await mail.getAttribute('aria-checked'),'false');
+ const {proof,...change}=calls.at(-1);
+ assert.deepEqual(change,{op:'offerMail',enabled:false,lang:'en'});
+ await button('Refresh').click();
+ await button('Active (1)').waitFor();
+ assert.equal(await mail.getAttribute('aria-checked'),'false');
+ assert.deepEqual(calls.map(c=>c.op),['mine','offerMail','mine'])
+});
+test('Shop and partner manage personal offer email from the inbox without changing shop settings',async t=>{
+ for(const admin of [true,false]){
+  const policy={reviewer:!admin,offerMail:{enabled:false,available:true},incoming:[entry,{...entry,id:'D2',state:'declined'}]};
+  const {page,text,button,fits,calls}=await start(t,{account:true,admin,width:320,hash:'#scm-offers-inbox',policy});
+  await text('Đã từ chối').waitFor();
+  const mail=page.getByRole('switch',{name:'Email thông báo trả giá'});
+  await mail.click();await text('Đã bật email trả giá.').waitFor();
+  assert.equal(await fits(),true);
+  const {proof,...change}=calls.at(-1);
+  assert.deepEqual(change,{op:'offerMail',enabled:true,lang:'vi'});
+  await button('Trả giá của tôi').click();
+  await text('Chưa có đề nghị nào ở mục này.').waitFor();
+  assert.equal(await mail.getAttribute('aria-checked'),'true');
+  assert.deepEqual(calls.map(c=>c.op),['inbox','offerMail','mine'])
+ }
+});
+test('Failed or unavailable offer email controls do not change the list or silently flip state',async t=>{
+ const policy={offerMail:{enabled:true,available:true},mailError:true};
+ const {page,calls,button,text}=await start(t,{account:true,items:[entry],policy});
+ const mail=page.getByRole('switch',{name:'Email thông báo trả giá'});
+ await mail.click();await page.getByText(/Chưa xác nhận được kết quả/).waitFor();
+ assert.equal(await mail.getAttribute('aria-checked'),'true');
+ policy.offerMail.available=false;
+ await button('Cập nhật').click();
+ await text('SCM đang tạm dừng gửi email.').waitFor();
+ assert.equal(await mail.isDisabled(),false);
+ policy.mailError=false;
+ await mail.click();await text('Đã tắt email trả giá.').waitFor();
+ assert.equal(await mail.isDisabled(),true);
+ delete policy.offerMail;
+ await button('Cập nhật').click();
+ await text('Chờ SCM phản hồi').waitFor();
+ assert.equal(await mail.count(),0);
+ assert.deepEqual(calls.map(c=>c.op),['mine','offerMail','mine','offerMail','mine'])
 });
 test('Buyer can respond to a shop counter but cannot retract the revised price',async t=>{
  const {page,button,text,calls}=await start(t,{account:true,en:true,items:[{...entry,state:'counter',side:'shop'}]});

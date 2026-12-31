@@ -128,7 +128,7 @@ reload.setAttribute('aria-label',t('Cập nhật','Refresh'));reload.append(icon
 heading.append(brand,head);heading.style.marginRight='auto';topbar.append(heading,reload,close);
 notice.setAttribute('role','status');dialog.append(topbar,content,notice);root.append(dialog);
 let more=false,cursor=0,busy=false,controller,owner=false,partnerReviews=false,inbox=false,timer,epoch,at,items=[],filter='open',revision=0;
-let refreshProduct;
+let refreshProduct,offerMail;
 const now=()=>Math.floor(epoch+(performance.now()-at)/1000);
 const active=i=>['pending','counter','accepted'].includes(i.state);
 const expired=i=>active(i)&&i.expires<=now();
@@ -142,7 +142,7 @@ function show(title,wide=false){
  dialog.scrollTop=0
 }
 function clear(){
- revision++;controller?.abort();clearInterval(timer);items=[];owner=partnerReviews=inbox=more=false;cursor=0;busy=false;content.replaceChildren();notice.replaceChildren();
+ revision++;controller?.abort();clearInterval(timer);items=[];offerMail=null;owner=partnerReviews=inbox=more=false;cursor=0;busy=false;content.replaceChildren();notice.replaceChildren();
  content.inert=reload.disabled=close.disabled=false;dialog.removeAttribute('aria-busy')
 }
 dialog.onclose=clear;
@@ -296,7 +296,7 @@ function form(i,op,back){
  box.onsubmit=e=>{
   e.preventDefault();
   if(!validate()||busy)return;
-  const args=create?{product,variant:i.id,price}:{id:i.id,rev:i.rev,price};
+  const args=create?{product,variant:i.id,price,lang:en?'en':'vi'}:{id:i.id,rev:i.rev,price};
   run(op,args,applied)
  };
  amount.focus({preventScroll:true})
@@ -409,6 +409,30 @@ function settings(q='',page=1,previous=[],saved='',scroll=0){
   dialog.scrollTop=scroll
  })
 }
+const validMail=p=>typeof p?.enabled==='boolean'&&typeof p.available==='boolean';
+function mailControl(){
+ const name=t('Email thông báo trả giá','Offer emails');
+ const row=node('div',null,'switch'),label=node('div'),status=node('small');
+ const toggle=btn('',async()=>{
+  const enabled=!offerMail.enabled;
+  await run('offerMail',{enabled,lang:en?'en':'vi'},result=>{
+   if(!validMail(result.offerMail)||result.offerMail.enabled!==enabled)fail('service');
+   offerMail=result.offerMail;
+   paint(true)
+  });
+  if(toggle.isConnected)toggle.focus({preventScroll:true})
+ });
+ function paint(saved=false){
+  toggle.setAttribute('aria-checked',String(offerMail.enabled));
+  toggle.disabled=!offerMail.available&&!offerMail.enabled;
+  status.textContent=!offerMail.available&&!saved?t('SCM đang tạm dừng gửi email.','Email delivery is paused.'):
+   saved?(offerMail.enabled?t('Đã bật email trả giá.','Offer emails turned on.'):t('Đã tắt email trả giá.','Offer emails turned off.')):
+   t('Nhận tin về đề nghị và phản hồi của hai bên.','Get updates on offers and replies.');
+ }
+ status.id='scm-offer-mail-status';status.setAttribute('role','status');
+ toggle.setAttribute('role','switch');toggle.setAttribute('aria-label',name);toggle.setAttribute('aria-describedby',status.id);
+ paint();label.append(node('h3',name),status);row.append(label,toggle);return row
+}
 function list(message=''){
  show(inbox?incoming:mine,true);
  if(message)content.append(node('p',message,'note'));
@@ -427,6 +451,7 @@ function list(message=''){
    t('Bạn và SCM đều có thể duyệt trả giá cho hàng của kho này. Hệ thống chỉ ghi nhận phản hồi đầu tiên.',
     'You and SCM can both respond to offers on your items. Only the first response counts.'),'note'))
  }
+ if(validMail(offerMail))content.append(mailControl());
  const open=items.filter(i=>active(i)&&!expired(i)||['review','ordered'].includes(i.state));
  const tabs=node('div',null,'tabs'),nav=node('nav'),grid=node('div',null,'grid');
  nav.setAttribute('aria-label',t('Lọc trả giá','Filter offers'));
@@ -457,11 +482,11 @@ function applied({offer}){
   const a=node('a',mine,'action');a.href='/account'+(en?'?lang=en':'')+'#scm-offers';content.append(a)
  }else list(message)
 }
-async function load(asShop=false,append=false,prefs=false){
+async function load(asShop=false,append=false,view='open'){
  if(busy)return;
  const prevScroll=dialog.scrollTop;
  if(!append){
-  inbox=asShop;filter='open';more=false;cursor=0;
+  inbox=asShop;filter=view==='all'?'all':'open';more=false;cursor=0;
   show(inbox?incoming:mine,true)
  }
  const ok=await run(inbox?'inbox':'mine',append?{offset:cursor}:{},data=>{
@@ -469,12 +494,13 @@ async function load(asShop=false,append=false,prefs=false){
   owner=data.owner===true;
   partnerReviews=!owner&&data.partnerReviews===true;
   if(inbox&&!owner&&!partnerReviews)fail('forbidden');
+  offerMail=data.offerMail;
   items=append?[...new Map([...items,...data.items].map(i=>[i.id,i])).values()]:data.items;
   cursor+=data.items.length;more=!!data.more&&data.items.length>0;
   if(!items.some(i=>active(i)&&!expired(i)||['review','ordered'].includes(i.state)))filter='all';
   list();if(append)dialog.scrollTop=prevScroll
  });
- if(ok&&owner&&prefs&&dialog.open)settings()
+ if(ok&&owner&&view==='settings'&&dialog.open)settings()
 }
 const cartError=t('Hãy để giỏ trống hoặc chỉ giữ 1 món đúng phân loại. Gỡ ưu đãi khác rồi quay lại Trả giá của tôi.','Use an empty cart or keep one of this exact item. Remove other discounts, then return to My offers.');
 const verifyCart=t('Chưa xác nhận được giỏ hàng. Kiểm tra giỏ trước khi tiếp tục.','Could not verify the cart. Check your cart before continuing.');
@@ -579,9 +605,10 @@ function pay(i){
 }
 function launch(){
  if(!logged)return;
- if(location.hash==='#scm-offers-settings')load(true,false,true);
- else if(location.hash==='#scm-offers-inbox')load(true);
- else if(location.hash==='#scm-offers')load(false)
+ if(location.hash==='#scm-offers-settings')load(true,false,'settings');
+ // Mail and account notices can also refer to a declined or expired offer.
+ else if(location.hash==='#scm-offers-inbox'||location.hash==='#scm-offers')
+  load(location.hash==='#scm-offers-inbox',false,'all')
 }
 function accountButton(){
  const list=document.querySelector('#sc89 .ca-nav .ca-list,.col-left-ac .block-account ul');

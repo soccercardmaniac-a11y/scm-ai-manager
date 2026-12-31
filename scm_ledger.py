@@ -104,7 +104,7 @@ class Ledger:
                 if cmd.strip():tx.do(cmd)
             if self.desk:
                 from scm_desk import DB_SCHEMA
-                import scm_offers,scm_stock_drafts,scm_notices,scm_notice_orders,scm_notice_bids
+                import scm_offers,scm_offer_mail,scm_stock_drafts,scm_notices,scm_notice_orders,scm_notice_bids
                 import scm_partner,scm_partner_catalog,scm_partner_orders,scm_retail_timeout
                 import scm_partner_finance,scm_partner_stack,scm_partner_stock,scm_stack_ship,scm_shipping,scm_spx
                 for cmd in DB_SCHEMA:tx.do(cmd)
@@ -113,7 +113,7 @@ class Ledger:
                                scm_partner_catalog.SCHEMA,scm_stock_drafts.SCHEMA,scm_partner_orders.SCHEMA,
                                scm_partner_finance.SCHEMA,scm_partner_stack.SCHEMA,scm_partner_stock.SCHEMA,
                                scm_stack_ship.SCHEMA,scm_outbid.SCHEMA,scm_shipping.SCHEMA,scm_spx.SCHEMA,scm_retail_timeout.SCHEMA,scm_offers.SCHEMA,
-                               scm_notices.SCHEMA,scm_notice_orders.SCHEMA,scm_notice_bids.SCHEMA):
+                               scm_offer_mail.SCHEMA,scm_notices.SCHEMA,scm_notice_orders.SCHEMA,scm_notice_bids.SCHEMA):
                     for cmd in schema.split(';'):
                         if cmd.strip():tx.do(cmd)
     @contextmanager
@@ -725,6 +725,8 @@ class Engine:
                 Thread(target=scm_winpay.catalog_worker,args=(self,),daemon=True).start()
                 Thread(target=dispatch_worker,args=(self,),daemon=True).start()
                 Thread(target=scm_outbid.worker,args=(self,),daemon=True).start()
+                from scm_offer_mail import worker as offer_mail_worker
+                Thread(target=offer_mail_worker,args=(self,),daemon=True).start()
                 from scm_retail_timeout import worker as retail_worker
                 Thread(target=retail_worker,args=(self,),daemon=True).start()
             Thread(target=worker,args=(self,),daemon=True).start()
