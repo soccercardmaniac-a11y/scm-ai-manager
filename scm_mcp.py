@@ -25,6 +25,7 @@ import scm_mcp_catalog as catalog
 import scm_mcp_orders as orders
 import scm_mcp_team as team
 import scm_single_import as singles
+import scm_single_priced as priced
 
 TTL = 600
 CAPACITY = 64
@@ -84,7 +85,7 @@ def _error(exc):
 def _registry():
     reads, writes = {'health':health}, {}
     help_text = {'health':'Internal service, storage, checkout and reconciliation counters.'}
-    for module in (catalog, orders, team, singles):
+    for module in (catalog, orders, team, singles, priced):
         names = set(module.READS) | set(module.WRITES)
         if names.intersection(help_text) or set(module.HELP)!=names or set(module.READS)&set(module.WRITES):
             raise RuntimeError('Check SCM operation registry')
@@ -172,6 +173,8 @@ class Gateway:
         _bounded(calls,singles.MAX_CALL if upload else 49152)
         if upload:
             singles.inspect(calls[0])
+        if len(calls)==1 and type(calls[0]) is dict and calls[0].get('op')==priced.OP:
+            priced.prepare({k:v for k,v in calls[0].items() if k!='op'})
         seen=set()
         for command in calls:
             require(type(command) is dict and type(command.get('op')) is str and
