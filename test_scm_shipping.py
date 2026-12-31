@@ -344,6 +344,18 @@ class Parcels(unittest.TestCase):
             tx.do('INSERT INTO scma_spx_lock VALUES(?,?)',parcel['binding'],self.f.t)
         self.assertTrue(any(r.get('bookingPending') for r in self.act()['rows']))
 
+    def test_archived_refund_with_unresolved_history_is_not_an_actionable_draft(self):
+        self.f.source['shipping_address']=deepcopy(self.now['shipping_address'])
+        self.act('preview',ids=['h501'])
+        self.f.source.update(financial_status='refunded',cancelled_on=self.f.source['paid_on'],
+                             refunds=[dict(id=99)],closed_on=self.f.source['paid_on'],
+                             fulfillments=[dict(status='success',shipment_status='cancelled')])
+        for params in ({},{'customer':USER}):
+            rows=[r for r in self.act(**params)['rows'] if r['kind']=='stack']
+            self.assertEqual(len(rows),4)
+            self.assertTrue(all(r['state']=='orderCancelled' and not r['paid'] for r in rows))
+            self.assertFalse(any(set(r)&{'draft','binding','resumeIds','stackId','canPack'} for r in rows))
+
     def test_refunded_receipt_does_not_hide_a_mixed_parcel(self):
         self.act('preview',ids=['o601','h501'])
         self.f.source.update(financial_status='refunded',cancelled_on=self.f.source['paid_on'],

@@ -46,8 +46,12 @@ def _copy(kind, manual, t):
             title = t('Khách gửi Counter Offer', 'The buyer sent a counteroffer')
         else:
             title = t('SCM gửi Counter Offer', 'SCM sent a counteroffer')
-        return (title, t('Bạn có thể chấp nhận, từ chối hoặc đề xuất giá khác trước khi hết hạn.',
-                         'You can accept, decline or suggest another price before the offer expires.'),
+        choices = (t('Bạn có thể chấp nhận hoặc từ chối mức giá của SCM trước khi hết hạn.',
+                     'You can accept or decline SCM’s price before the counteroffer expires.')
+                   if kind == 'shop_counter' else
+                   t('Bạn có thể chấp nhận, từ chối hoặc đề xuất giá khác trước khi hết hạn.',
+                     'You can accept, decline or suggest another price before the offer expires.'))
+        return (title, choices,
                 t('Xem và phản hồi', 'Review and respond'),
                 t('Bạn sẽ xác nhận lựa chọn trong tài khoản SCM.',
                   'Confirm your choice in your SCM account.'))
@@ -90,8 +94,8 @@ def _copy(kind, manual, t):
                   'If you have already paid, please do not pay again.'), view, check)
     if kind == 'expired':
         return (t('Offer đã hết hạn', 'This offer has expired'),
-                t('Thời hạn phản hồi đã qua. Bạn có thể gửi đề nghị mới nếu sản phẩm vẫn nhận trả giá.',
-                  'The response window has closed. You can make a new offer if the item still accepts offers.'),
+                t('Đã hết thời hạn phản hồi. Mỗi tài khoản chỉ được trả giá một lần cho mỗi phân loại sản phẩm.',
+                  'The response window has closed. Each account can make one offer per item option.'),
                 view, history)
     if kind == 'lapsed':
         return (t('Hết hạn thanh toán theo giá đã chốt', 'Your agreed price has expired'),

@@ -131,10 +131,10 @@ class Reviewers(unittest.TestCase):
         self.assert_private(self.call(self.actor,'mine')['items'][0])
         for actor,row in ((OWNER,pending),(OWNER,counter),(SINGLE,counter)):
             with self.assertRaises(Stop):self.call(actor,'accept',row)
-        again=self.call(self.actor,'counter',counter,price=29000)['offer']
-        accepted=self.call(SINGLE,'accept',again)['offer']
-        self.assertEqual((accepted['price'],accepted['expires']),(29000,self.t+43200))
-        self.assert_private(accepted)
+        with self.assertRaisesRegex(Stop,'duplicate'):self.call(self.actor,'counter',counter,price=29000)
+        accepted=self.call(self.actor,'accept',counter)['offer']
+        self.assertEqual((accepted['price'],accepted['expires']),(31000,self.t+43200))
+        self.assertTrue(accepted['manual'])
         self.assert_private(self.call(SINGLE,'inbox')['items'][0])
         suggested=self.call(OWNER,'inbox')['items'][0]['suggested']
         with self.assertRaises(Stop):self.call(SINGLE,'pay',accepted)
@@ -155,11 +155,10 @@ class Reviewers(unittest.TestCase):
         self.assertFalse(self.warehouse(SINGLE,'view')['warehouseOffers'])
         with self.assertRaisesRegex(Stop,'disabled'):self.new(self.alt)
         counter=self.call(SINGLE,'counter',pending,price=31000)['offer']
-        latest=self.call(self.actor,'counter',counter,price=28000)['offer']
         self.permission(enabled=False,version=saved['reviewVersion'])
         with self.assertRaises(Stop):self.call(SINGLE,'inbox')
-        with self.assertRaises(Stop):self.call(SINGLE,'accept',latest)
-        self.assertEqual(self.call(OWNER,'accept',latest)['offer']['state'],'accepted')
+        with self.assertRaises(Stop):self.call(SINGLE,'accept',counter)
+        self.assertEqual(self.call(self.actor,'accept',counter)['offer']['state'],'accepted')
         view=self.warehouse(SINGLE,'view')
         self.warehouse(SINGLE,'setWarehouseOffers',enabled=True,version=view['warehouseOfferVersion'],
                        confirm='setWarehouseOffers')

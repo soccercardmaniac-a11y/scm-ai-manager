@@ -24,7 +24,7 @@ const esc=t=>String(t??'').replace(/[&<>"']/g,c=>({'&':'&amp;','<':'&lt;','>':'&
 const vn=t=>t?new Date(t*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',day:'2-digit',month:'2-digit',year:'2-digit',hour:'2-digit',minute:'2-digit'}):'';
 const searchKey=s=>String(s).toLowerCase().normalize('NFD').replace(/[\u0300-\u036f]/g,'').replace(/đ/g,'d').trim();
 const deliveryNames={transit:'Đang vận chuyển',delivered:'Đã giao cho khách',returning:'Đang chuyển hoàn',returned:'Đã hoàn hàng',cancelled:'Đã hủy vận đơn'};
-const stateNames={ready:'Sẵn sàng',draft:'Phiếu nháp',bookingPending:'Chờ cấp mã',booked:'Đang soạn',...deliveryNames,
+const stateNames={ready:'Sẵn sàng',draft:'Phiếu nháp',bookingPending:'Chờ cấp mã',booked:'Đang soạn',...deliveryNames,orderCancelled:'Đã hủy · Đã hoàn tiền',
  held:'Đang giữ',unpaid:'Chờ thanh toán',waiting:'Chờ hàng',pickup:'Nhận tại kho',collected:'Đã nhận tại kho',missing:'Thiếu mã vận đơn',review:'Cần kiểm tra'};
 // Payment and warehouse eligibility are independent. Only the server may clear a hold.
 const reviewReasons={
@@ -70,7 +70,7 @@ const hints={
  review:'Mở đơn để xem thông tin cần đối chiếu.',
  missing:'Đơn đã xử lý nhưng chưa có mã vận đơn. Đối chiếu phiếu gốc, không tạo lại vận đơn.',
  sync:'Kiểm tra tiến độ đồng bộ vận đơn về Sapo. Không tạo thêm vận đơn.',
- returns:'Kiện đang chuyển hoàn, đã hoàn hàng hoặc đã hủy vận đơn.',
+ returns:'Đơn đã hủy và hoàn tiền, kiện chuyển hoàn hoặc vận đơn đã hủy.',
  unpaid:'Các đơn đang chờ xác nhận thanh toán.',
  pickup:'Đơn chờ nhận hoặc đã nhận tại kho.'
 };
@@ -94,8 +94,8 @@ const reportOf=r=>r.direct?.sync||r.sync;
 // sync task. Never pair it by buyer, address or timestamp.
 const missingCode=r=>phase(r)==='missing';
 const incomplete=r=>{const sync=reportOf(r);return !!sync&&(sync.pending>0||sync.review>0)};
-const bucket=r=>r.state==='collected'?'pickup':(r.kind==='stack'?'stack':'ship')+(['transit','delivered','returning','returned','missing'].includes(phase(r))?'Sent':'Open');
-const buckets={shipOpen:'Giao ngay',stackOpen:'Keep Stack · Chưa gửi',stackSent:'Keep Stack · Đã gửi',shipSent:'Giao ngay · Đã gửi',pickup:'Đã nhận tại kho'};
+const bucket=r=>r.state==='orderCancelled'?'cancelledReceipt':r.state==='collected'?'pickup':(r.kind==='stack'?'stack':'ship')+(['transit','delivered','returning','returned','missing'].includes(phase(r))?'Sent':'Open');
+const buckets={shipOpen:'Giao ngay',stackOpen:'Keep Stack · Chưa gửi',stackSent:'Keep Stack · Đã gửi',shipSent:'Giao ngay · Đã gửi',pickup:'Đã nhận tại kho',cancelledReceipt:'Đơn đã hủy'};
 const activePack=r=>reserved(r)&&!['cancelled','returned','returning','review'].includes(phase(r));
 const canResume=r=>activePack(r)&&tokenOK(r.binding)&&Array.isArray(r.resumeIds)&&r.resumeIds.length>0&&r.resumeIds.length<=40&&r.resumeIds.every(id=>typeof id==='string'&&/^(?:[oh][1-9][0-9]{0,18}|s[a-f0-9]{32})$/.test(id));
 const affected=r=>r.kind==='stack'?'Keep Stack':'Giao ngay';
@@ -362,7 +362,7 @@ function matches(r,tab){
   case 'stack':return r.kind==='stack';
   case 'sync':return incomplete(r);
   case 'pickup':return stage==='pickup'||stage==='collected';
-  case 'returns':return ['returning','returned','cancelled'].includes(stage);
+  case 'returns':return ['returning','returned','cancelled','orderCancelled'].includes(stage);
   default:return stage===tab
  }
 }
@@ -381,7 +381,7 @@ function groups(rows){
   for(const number of orderNumbers(row))g.counts[state].add(number);
   g.keys.push(row.number,...orderNumbers(row),row.tracking,row.carrier,row.label,...row.lines.flatMap(l=>[l.name,l.variant]));
  }
- const rank=row=>heldStack(row)?4:['booked','bookingPending','draft','ready','packable','waiting','review','held','pickup','unpaid','missing','transit','delivered','returning','returned','cancelled','collected'].indexOf(phase(row));
+ const rank=row=>heldStack(row)?4:['booked','bookingPending','draft','ready','packable','waiting','review','held','pickup','unpaid','missing','transit','delivered','returning','returned','cancelled','collected','orderCancelled'].indexOf(phase(row));
  for(const g of byId.values()){
   g.rows.sort((a,b)=>rank(a)-rank(b)||b.created-a.created);
   g.search=searchKey([g.id,...g.keys].join(' '));

@@ -88,14 +88,12 @@ class Offers(unittest.TestCase):
         s=self.call(OWNER,'counter',r,price=31000)['offer']
         self.assertEqual((s['customer'],s['state'],s['side']),(self.actor,'counter','shop'))
         with self.assertRaises(Stop):self.call(OWNER,'accept',r)
-        with self.assertRaises(Stop):self.call(self.actor,'counter',s,price=32000)
-        d=self.call(self.actor,'counter',s,price=29000)['offer']
-        self.assertEqual(d['state'],'pending')
+        with self.assertRaisesRegex(Stop,'duplicate'):self.call(self.actor,'counter',s,price=29000)
+        with self.assertRaisesRegex(Stop,'duplicate'):self.new(price=29000)
+        self.assertEqual(self.call(self.actor,'mine')['items'][0]['rev'],s['rev'])
         self.t+=80300
-        last=self.call(OWNER,'counter',d,price=30000)['offer']
-        self.t+=42
-        accepted=self.call(self.actor,'accept',last)['offer']
-        self.assertEqual((accepted['price'],accepted['expires']),(30000,self.t+43200))
+        accepted=self.call(self.actor,'accept',s)['offer']
+        self.assertEqual((accepted['price'],accepted['expires']),(31000,self.t+43200))
         self.assertNotIn('code',accepted)
         self.assertEqual(self.api.posts,[])
         self.assertEqual(self.v['price'],35000)
@@ -137,16 +135,66 @@ class Offers(unittest.TestCase):
         with self.assertRaises(Stop):self.call(OWNER,'accept',r)
         self.assertEqual(self.call(OWNER,'decline',r)['offer']['state'],'declined')
 
-    def test_expiry_persists_and_no_block_on_new_offer(self):
+    def test_expiry_does_not_reset_the_buyer_limit(self):
         r=self.new()
         self.t+=86400
         with self.assertRaises(Stop):self.call(OWNER,'accept',r)
         self.assertEqual(self.call(self.actor,'mine')['items'][0]['state'],'expired')
-        r=self.accept()
+        with self.assertRaisesRegex(Stop,'duplicate'):self.new()
+        r=self.call(OWNER,'accept',self.new(self.alt))['offer']
         self.t+=43200
-        with self.assertRaises(Stop):self.call(self.actor,'pay',r)
-        self.assertEqual(self.new()['state'],'pending')
+        with self.assertRaises(Stop):self.call(self.alt,'pay',r)
+        with self.assertRaisesRegex(Stop,'duplicate'):self.new(self.alt)
         self.assertEqual(self.api.posts,[])
+
+    def test_history_is_per_signed_account_and_variant_and_not_paged(self):
+        self.v.update(inventory_quantity=10)
+        self.api.product['variants'].append(dict(self.v,id=89,sku='SCM-B',title='Xanh'))
+        self.call(OWNER,'decline',self.new())
+        self.t+=60*m.DAY
+        self.call(self.actor,'create',product=92,variant=89,price=25000)
+        with patch.object(m,'PAGE',1):
+            self.assertTrue(self.call(self.actor,'mine')['more'])
+            self.assertEqual(self.call(self.actor,'eligibility',product='92'),
+                             dict(now=self.t,offered=['88','89']))
+        self.assertEqual(self.call(self.alt,'eligibility',product=92)['offered'],[])
+        self.assertEqual(self.call(self.actor,'eligibility',product=93)['offered'],[])
+        with self.assertRaises(Stop):self.call(self.alt,'eligibility',product='92',cid=self.actor)
+        with patch.object(m,'_listing',side_effect=AssertionError):
+            with self.assertRaisesRegex(Stop,'duplicate'):
+                self.call(self.actor,'create',product=92,variant=88,price=30000)
+        self.assertEqual(self.new(self.alt)['state'],'pending')
+
+    def test_all_states_and_preexisting_duplicate_history_are_preserved(self):
+        first=self.new()
+        other=self.call(OWNER,'decline',self.new(self.alt))['offer']
+        with self.db.tx() as tx:
+            tx.do('UPDATE scma_buy_offer SET cid=? WHERE id=?',self.actor,other['id'])
+            for cmd in m.SCHEMA.split(';'):
+                if cmd.strip():tx.do(cmd)
+        self.assertEqual(self.call(self.actor,'eligibility',product='92')['offered'],['88'])
+        self.assertEqual({r['id'] for r in self.call(self.actor,'mine')['items']},{first['id'],other['id']})
+        with self.assertRaisesRegex(Stop,'duplicate'):self.new()
+        with self.db.tx() as tx:
+            tx.do('UPDATE scma_buy_offer SET cid=? WHERE id=?',self.alt,other['id'])
+        for state in ('pending','counter','accepted','declined','withdrawn','expired',
+                      'ordered','cancelled','review','paid'):
+            with self.db.tx() as tx:
+                tx.do('UPDATE scma_buy_offer SET state=? WHERE cid=?',state,self.actor)
+            with self.subTest(state=state),self.assertRaisesRegex(Stop,'duplicate'):self.new()
+        self.assertEqual([r['id'] for r in self.call(self.actor,'mine')['items']],[first['id']])
+
+    def test_offer_created_and_declined_during_catalog_read_still_counts(self):
+        lookup=m._listing
+        def race(*args):
+            result=lookup(*args)
+            with patch.object(m,'_listing',lookup):
+                self.call(OWNER,'decline',self.new(price=22000))
+            return result
+        with patch.object(m,'_listing',side_effect=race),self.assertRaisesRegex(Stop,'duplicate'):
+            self.new()
+        rows=self.call(self.actor,'mine')['items']
+        self.assertEqual([(r['price'],r['state']) for r in rows],[(22000,'declined')])
 
     def test_buyer_cannot_retract_pending_offer_or_counteroffer(self):
         def blocked(op):
@@ -160,10 +208,8 @@ class Offers(unittest.TestCase):
         blocked('decline')
         counter=self.call(OWNER,'counter',first,price=31000)['offer']
         blocked('withdraw')
-        revised=self.call(self.actor,'counter',counter,price=29000)['offer']
-        blocked('withdraw')
-        blocked('decline')
-        self.assertEqual(self.call(OWNER,'accept',revised)['offer']['price'],29000)
+        self.assertEqual(self.call(self.actor,'decline',counter)['offer']['state'],'declined')
+        with self.assertRaisesRegex(Stop,'duplicate'):self.new()
 
     def test_manual_private_code_restricted_to_owner_and_then_buyer(self):
         self.engine.offers_auto=False
@@ -264,6 +310,9 @@ class Offers(unittest.TestCase):
             def req(body,origin=HOST):
                 return c.post(path,json=body,headers={'Origin':origin})
             self.assertEqual(req({'op':'mine'}).status_code,401)
+            self.assertEqual(req({'op':'eligibility','product':'92'}).status_code,401)
+            self.assertEqual(req({'op':'eligibility','proof':sign(self.actor),'product':'92'}).json(),
+                             dict(now=self.t,offered=[]))
             self.assertEqual(req({'op':'mine','proof':fixture.proof()}).status_code,401)
             self.assertEqual(req({'op':'mine','proof':sign(self.actor)},'https://other.example').status_code,403)
             self.assertEqual(req({'op':'inbox','proof':sign(self.actor)}).status_code,403)

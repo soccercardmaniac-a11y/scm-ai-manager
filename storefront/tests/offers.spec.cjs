@@ -17,7 +17,7 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
  const template=account?
   '<div id="sc89"><div class="ca-nav"><ul class="ca-list"></ul></div><div class="ca-staff"><ul>'+(admin?'<li><a href="/grading?manage=1">Manage</a></li>':sellerRole?'<li><a href="/grading?manage=1&photos=1">Photos</a></li>':'')+'</ul></div></div>'+hook+' data-account="1"></div>':
   hook+'data-product="100656459" data-title="'+title+'" data-image="https://images.example.com/wrong.png"><template>'+
-  '<span data-variant="111" data-price="46000" data-name="Trắng" data-stock="0" data-available="0" data-tracked="1"></span>'+
+  '<span data-variant="111" data-price="46000" data-name="Trắng" data-stock="'+(policy.both?1:0)+'" data-available="1" data-tracked="1"></span>'+
   '<span data-variant="222" data-price="'+price+'" data-name="Xanh" data-stock="'+(stock?3:0)+'" data-available="1" data-tracked="1"></span></template></div>'+
   '<form method="post" action="/cart/add"><select name="variantId"><option value="111">Trắng</option><option selected value="222">Xanh</option></select><button>Mua ngay</button></form>';
  await page.route('**/*',async r=>{
@@ -40,6 +40,11 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
   if(url.pathname==='/scm/offers'){
    const d=req.postDataJSON();assert.equal(d.proof.responses.length,2);
    calls.push(d);
+   if(d.op==='eligibility'){
+    const {proof,...query}=d;
+    assert.deepEqual(query,{op:'eligibility',product:entry.product});
+    return ok({now,offered:policy.offered??items.filter(i=>i.product===d.product).map(i=>i.variant)})
+   }
    if(['mine','inbox'].includes(d.op))return ok({now,owner:admin,partnerReviews:!!policy.reviewer,offerMail:policy.offerMail,
     items:d.op==='inbox'&&policy.incoming?policy.incoming:items});
    if(d.op==='offerMail'){
@@ -64,6 +69,7 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
     return ok({now,enabled:d.enabled,rev:++rev})
    }
    if(d.op==='create'&&policy.stale)return ok({error:'disabled'});
+   if(d.op==='create'&&policy.duplicate)return ok({error:'duplicate'});
    if(d.op==='create')return ok({now,offer:{...entry,price:d.price,title:'<img src=x> Safe as text'}});
    const first=policy.incoming?.find(o=>o.id===d.id)||items[0]||entry;
    if(d.op==='pay')return ok({now,offer:{...first,state:'accepted',rev:d.rev},...(manual?{manual:true}:{coupon:code})});
@@ -102,10 +108,13 @@ test('Buy now stays separate. Validate amount, signed variant, confirmation, XSS
  await button('Gửi trả giá').click();
  await text('<img src=x> Safe as text').waitFor();
  assert.equal(await page.locator('dialog img').count(),0);
- assert.deepEqual(calls.map(({op,product,variant,price})=>[op,product,variant,price]),[['create','100656459','222',28500]]);
- assert.equal(calls[0].lang,'vi');
+ assert.deepEqual(calls.map(({op,product,variant,price})=>[op,product,variant,price]),[['eligibility','100656459',undefined,undefined],['create','100656459','222',28500]]);
+ assert.equal(calls.at(-1).lang,'vi');
  await text('Chờ SCM phản hồi').waitFor();
  assert.equal(await page.locator('article button').count(),0);
+ await button('Đóng').click();
+ assert.equal(await button('Trả giá').count(),0);
+ assert.equal(await button('Mua ngay').isEnabled(),true);
  assert.deepEqual(adds,[])
 });
 test('English offer records its language. Buyer email link includes closed offers and a signed switch',async t=>{
@@ -114,7 +123,7 @@ test('English offer records its language. Buyer email link includes closed offer
  await product.page.getByLabel('Your offer').fill('24000');
  await product.button('Send offer').click();
  await product.text('Waiting for SCM').waitFor();
- assert.equal(product.calls[0].lang,'en');
+ assert.equal(product.calls.at(-1).lang,'en');
  const policy={offerMail:{enabled:true,available:true}};
  const {page,button,text,fits,calls}=await start(t,{en:true,account:true,width:320,policy,
   items:[entry,{...entry,id:'D2',state:'declined'},{...entry,id:'E3',state:'expired'}]});
@@ -166,16 +175,47 @@ test('Failed or unavailable offer email controls do not change the list or silen
  assert.equal(await mail.count(),0);
  assert.deepEqual(calls.map(c=>c.op),['mine','offerMail','mine','offerMail','mine'])
 });
-test('Buyer can respond to a shop counter but cannot retract the revised price',async t=>{
+test('Buyer can decline a shop counter but cannot make another price proposal',async t=>{
  const {page,button,text,calls}=await start(t,{account:true,en:true,items:[{...entry,state:'counter',side:'shop'}]});
  await button('Decline').waitFor();
- await button('Counteroffer').click();
- await page.getByText(/You cannot withdraw an offer once sent/).waitFor();
- await page.getByLabel('Your counteroffer').fill('26000');
- await button('Send counteroffer').click();
- await text('Waiting for SCM').waitFor();
+ assert.equal(await button('Counteroffer').count(),0);
+ await button('Decline').click();await button('Confirm').click();
+ await page.locator('article').getByText('Declined',{exact:true}).waitFor();
  assert.equal(await page.locator('article button').count(),0);
- assert.deepEqual(calls.map(c=>c.op),['mine','counter'])
+ assert.deepEqual(calls.map(c=>c.op),['mine','decline'])
+});
+test('Historical offers block the used variant, including inactive offers, but keep the other variant available',async t=>{
+ for(const state of ['expired','declined','cancelled']){
+  const {page,button,calls,fits}=await start(t,{items:[{...entry,state}],policy:{both:true},width:320});
+  await button('Trả giá').waitFor();
+  assert.deepEqual(calls,[]);
+  await button('Trả giá').click();
+  const dialog=page.locator('dialog');
+  await dialog.getByText(/Bạn đã trả giá cho thẻ này/).waitFor();
+  assert.equal(await fits(),true);
+  assert.equal(await page.getByLabel('Giá bạn đề nghị').count(),0);
+  await dialog.getByRole('button',{name:'Trả giá của tôi'}).click();
+  await dialog.locator('article').waitFor();
+  await button('Đóng').click();
+  assert.equal(await button('Trả giá').count(),0);
+  assert.equal(await button('Mua ngay').isEnabled(),true);
+  await page.locator('select').selectOption('111');
+  await button('Trả giá').click();
+  await page.getByLabel('Giá bạn đề nghị').waitFor();
+  await dialog.getByText(/Mỗi tài khoản chỉ được trả giá một lần/).waitFor();
+  assert.deepEqual(calls.map(c=>c.op),['eligibility','mine','eligibility'])
+ }
+});
+test('A duplicate reported on submit removes the stale form, even when the earlier check was clear',async t=>{
+ const {page,button,calls}=await start(t,{en:true,policy:{duplicate:true}});
+ await button('Make an offer').click();
+ await page.getByLabel('Your offer').fill('20000');
+ await button('Send offer').click();
+ await page.locator('dialog').getByText(/You have already made an offer/).waitFor();
+ assert.equal(await button('Send offer').count(),0);
+ await page.locator('header').getByRole('button',{name:'Close'}).click();
+ assert.equal(await button('Make an offer').count(),0);
+ assert.deepEqual(calls.map(c=>c.op),['eligibility','create'])
 });
 test('Guest sign-in returns to the selected variant. Unavailable items have no CTA',async t=>{
  const {page,calls}=await start(t,{guest:true,en:true});
@@ -330,7 +370,7 @@ test('Stale buyer cannot resubmit once product is disabled. Stale owner gets a f
  await button('Gửi trả giá').click();
  await page.getByText(/đã ngừng nhận đề nghị mới/).waitFor();
  assert.equal(await button('Gửi trả giá').count(),0);
- assert.deepEqual(calls.map(c=>c.op),['create']);
+ assert.deepEqual(calls.map(c=>c.op),['eligibility','create']);
  const admin=await start(t,{admin:true,account:true,hash:'#scm-offers-settings',policy:{changed:true}});
  await admin.page.getByRole('switch',{name:'Toploader'}).click();
  await admin.page.getByText(/trạng thái vừa thay đổi/).waitFor();

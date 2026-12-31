@@ -78,15 +78,16 @@ class Mail(unittest.TestCase):
         body = self.check((self.actor,'SCM gửi Counter Offer'))[0][1]['text']
         for value in ('27.000₫','32.000₫','35.000₫','Hạn phản hồi','giờ Việt Nam'):
             self.assertIn(value, body)
-        c = self.call(self.actor,'counter',b,price=29000)['offer']
-        self.check((OWNER,'Khách gửi Counter Offer'))
+        self.assertNotIn('đề xuất giá khác', body)
+        with self.assertRaisesRegex(Stop,'duplicate'):
+            self.call(self.actor,'counter',b,price=29000)
+        self.check()
         with self.assertRaises(Stop):
             self.call(OWNER,'decline',a)
-        self.call(OWNER,'decline',c)
-        self.check((self.actor,'SCM đã từ chối Offer'))
-        d = self.call(OWNER,'counter',self.new(),price=31000)['offer']
-        self.call(self.actor,'decline',d)
+        self.call(self.actor,'decline',b)
         self.check((OWNER,'Khách đã từ chối Counter Offer'))
+        self.call(OWNER,'decline',self.new(self.alt))
+        self.check((self.alt,'SCM đã từ chối Offer'))
         self.t += offers.DAY
         self.check()
 
@@ -132,21 +133,22 @@ class Mail(unittest.TestCase):
             self.call(self.actor,'pay',a)
         self.check((self.actor,'SCM đã chấp nhận Offer'),(OWNER,'Cần tạo mã cho Offer đã chốt'))
         self.t += offers.PAY_WINDOW+1
-        b = self.call(OWNER,'accept',self.new())['offer']
+        b = self.call(OWNER,'accept',self.new(self.alt))['offer']
         with patch.object(offers.codes,'issue',side_effect=TimeoutError), self.assertRaises(Stop):
-            self.call(self.actor,'pay',b)
-        self.check((self.actor,'SCM đang kiểm tra giao dịch'))
+            self.call(self.alt,'pay',b)
+        self.check((self.alt,'SCM đang kiểm tra giao dịch'))
 
     def test_expiration_before_and_after_lazy_sweep(self):
         a = self.new()
         self.t = a['expires']
-        self.check((self.actor,'Offer đã hết hạn'))
+        expired = self.check((self.actor,'Offer đã hết hạn'))[0][1]['text']
+        self.assertNotIn('gửi đề nghị mới', expired)
         self.call(self.actor,'mine')
         self.check()
-        b = self.call(OWNER,'counter',self.new(),price=30000)['offer']
+        b = self.call(OWNER,'counter',self.new(self.alt),price=30000)['offer']
         self.t = b['expires']
         self.call(OWNER,'inbox')
-        self.check((self.actor,'Offer đã hết hạn'))
+        self.check((self.alt,'Offer đã hết hạn'))
 
     def test_reviewer_grant_and_scope_rechecked_even_on_regrant(self):
         grant = self.permission()
@@ -159,10 +161,10 @@ class Mail(unittest.TestCase):
         revoked = self.permission(enabled=False,version=grant['reviewVersion'])
         self.permission(version=revoked['reviewVersion'])
         self.check((OWNER,'Khách đã từ chối Counter Offer'))
-        self.new()
+        self.new(self.alt)
         with self.db.tx() as tx:
             tx.do("UPDATE scma_partner_product SET variants='{}' WHERE cid=?",SELLER)
-        self.check((self.actor,'Bạn đã gửi Offer'),(OWNER,'Bạn có Offer mới'))
+        self.check((self.alt,'Bạn đã gửi Offer'),(OWNER,'Bạn có Offer mới'))
 
     def test_only_current_owner_and_matching_verified_sapo_login(self):
         self.new()

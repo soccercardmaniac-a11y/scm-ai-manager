@@ -37,6 +37,7 @@ CREATE TABLE IF NOT EXISTS scma_buy_offer(
  oid TEXT UNIQUE);
 CREATE UNIQUE INDEX IF NOT EXISTS scma_buy_active ON scma_buy_offer(cid,variant)
  WHERE state IN ('pending','counter','accepted','ordered');
+CREATE INDEX IF NOT EXISTS scma_buy_history ON scma_buy_offer(cid,variant);
 CREATE INDEX IF NOT EXISTS scma_buy_customer ON scma_buy_offer(cid,updated);
 CREATE INDEX IF NOT EXISTS scma_buy_expiry ON scma_buy_offer(state,expires);
 CREATE INDEX IF NOT EXISTS scma_buy_variant ON scma_buy_offer(variant,state);
@@ -46,7 +47,7 @@ CREATE TABLE IF NOT EXISTS scma_buy_event(
  action TEXT NOT NULL, price INTEGER NOT NULL, PRIMARY KEY(offer,rev),
  FOREIGN KEY(offer) REFERENCES scma_buy_offer(id))
 """
-FEATURES = {'mine','inbox','create','accept','decline','counter','pay','attach','settings','configure','offerMail'}
+FEATURES = {'mine','inbox','eligibility','create','accept','decline','counter','pay','attach','settings','configure','offerMail'}
 
 ORDER_ID = re.compile(r'[a-f0-9]{24}')
 
@@ -246,20 +247,20 @@ def _create(engine,actor,data):
     _price(data['price'],10**10)
     require(pid and vid)
     db=engine.db
-    def check(tx,now):
+    def check(tx):
         require(policy.accepting(tx,pid),'disabled')
-        _expire(tx,now)
-        require(not tx.one("""SELECT 1 FROM scma_buy_offer WHERE cid=? AND variant=?
-                AND state IN ('pending','counter','accepted','ordered','review')""",actor,vid),'duplicate')
-        require(tx.one('SELECT COUNT(*) AS n FROM scma_buy_offer WHERE cid=? AND variant=? AND created>?',
-                       actor,vid,now-DAY)['n']<3,'daily_limit',429)
-    with db.tx() as tx:check(tx,db.now())
+        # Any previous offer counts, including duplicates allowed under the old policy.
+        require(not tx.one('SELECT 1 FROM scma_buy_offer WHERE cid=? AND variant=? LIMIT 1',
+                           actor,vid),'duplicate')
+    with db.tx() as tx:check(tx)
     info=_listing(engine,pid,vid,actor)
     price=_price(data['price'],info['listed'])
     oid=secrets.token_hex(12)
     with db.tx() as tx:
         now=db.now()
-        check(tx,now)
+        # Ledger transactions serialize this final check and insert across workers.
+        check(tx)
+        _expire(tx,now)
         if 'lang' in data:mail.language(tx,actor,data['lang'])
         tx.do("""INSERT INTO scma_buy_offer(id,cid,product,variant,title,option,url,image,
                listed,price,state,side,rev,created,updated,expires)
@@ -289,6 +290,7 @@ def _check(tx,actor,owner,data,now):
         require(row['issue']!='creating','pending')
     else:
         require(state==('pending' if shop else 'counter'),'forbidden',403)
+        require(shop or op!='counter','duplicate')
     return row,shop
 
 
@@ -316,10 +318,10 @@ def _act(engine,actor,owner,data):
             tx.do("UPDATE scma_buy_offer SET issue='creating',issued=? WHERE id=?",now,oid)
         else:
             if op=='counter':
-                price=_price(data['price'],row['listed'] if shop else row['price'])
-                require(not shop or price>row['price'],'price')
-                tx.do("""UPDATE scma_buy_offer SET state=?,price=?,side=?,expires=? WHERE id=?""",
-                      'counter' if shop else 'pending',price,'shop' if shop else 'buyer',now+DAY,oid)
+                price=_price(data['price'],row['listed'])
+                require(price>row['price'],'price')
+                tx.do("""UPDATE scma_buy_offer SET state='counter',price=?,side='shop',expires=? WHERE id=?""",
+                      price,now+DAY,oid)
             elif op=='accept':
                 # Do not commit more live offers than the current physical stock.
                 # This is not an inventory adjustment; the native order deducts it once.
@@ -385,6 +387,13 @@ def handle(secret,engine,data):
     if op in ('mine','inbox'):
         require(data.keys()<={'op','proof','offset'})
         return _list(engine.db,actor,owner,op=='inbox',data.get('offset',0))
+    if op=='eligibility':
+        pid=canonical_id(data.get('product'))
+        require(pid and set(data)=={'op','proof','product'})
+        with engine.db.tx() as tx:
+            rows=tx.rows("""SELECT DISTINCT variant FROM scma_buy_offer
+                            WHERE cid=? AND product=? ORDER BY variant""",actor,pid)
+        return dict(now=engine.db.now(),offered=[r['variant'] for r in rows])
     require(scm_desk.ready(engine),'offline',503)
     auth.throttle('buyoffer-write:'+actor,48 if owner else 12)
     if op=='offerMail':
