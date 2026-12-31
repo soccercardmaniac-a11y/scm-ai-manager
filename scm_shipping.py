@@ -103,6 +103,22 @@ def _unavailable(order):
             or order.get('cancelled_on') or order.get('closed_on'))
 
 
+def _plain_stack_draft(tx,key,customer,oid):
+    # Never hide mixed parcels, pending carrier operations or booked shipments.
+    plans=tx.rows("""SELECT p.id,p.selection FROM scma_pack p JOIN scma_pack_item l ON p.id=l.pack
+        WHERE l.item=? AND p.customer=? AND p.anchor IN ('',?) AND p.sent IS NULL
+        AND COALESCE(p.tracking,'')=''
+        AND NOT EXISTS (SELECT 1 FROM scma_spx_lock WHERE pack=p.id)
+        AND NOT EXISTS (SELECT 1 FROM scma_spx_direct WHERE pack=p.id)
+        AND NOT EXISTS (SELECT 1 FROM scma_sapo_ship_sync WHERE pack=p.id)""",key,customer,oid)
+    if len(plans)!=1 or json.loads(plans[0]['selection'])!=['h'+oid]:return False
+    # Legacy parcels could include other receipts without listing them in selection.
+    items={i['item'] for i in tx.rows('SELECT item FROM scma_pack_item WHERE pack=?',plans[0]['id'])}
+    items.discard('h'+oid)
+    return items<={'k'+r['token'] for r in _rows(tx,customer)
+                   if provider_id(r['oid'])==oid and not r['shipment'] and not r['bundled'] and r['state']=='kept'}
+
+
 def _local(tx,remote,pictures=None,anchors=(),customer=None):
     # One paid shipping request may cover several Sapo receipts and auction wins.
     result={}
@@ -123,6 +139,10 @@ def _local(tx,remote,pictures=None,anchors=(),customer=None):
         key='s'+r['shipment'] if r['shipment'] else 'k'+r['token']
         source=by_order.get(oid)
         same=source and source['customer_id']==r['customer']
+        # Exclude a stale draft from the queue only. Preserve its lock, photos and ledger.
+        if (r['state']=='kept' and not r['shipment'] and not r['bundled'] and same
+                and source.get('_cancelled_unshipped') and _plain_stack_draft(tx,key,r['customer'],oid)):
+            continue
         if (r['state']=='kept' and not r['shipment'] and not r['bundled'] and oid not in anchors and
                 not locked(tx,key,0)):
             if same and source.get('cancelled_on') and source.get('financial_status')=='refunded':

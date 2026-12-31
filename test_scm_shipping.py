@@ -322,6 +322,34 @@ class Parcels(unittest.TestCase):
         self.assertEqual(parcel['extraCount'],0)
         with self.assertRaises(Stop):self.act('preview',ids=['h501'])
 
+    def test_cancelled_receipt_drops_only_its_plain_draft_from_queue(self):
+        self.f.source['shipping_address']=deepcopy(self.now['shipping_address'])
+        parcel=self.act('preview',ids=['h501'])
+        self.assertEqual(parcel['anchorId'],'501')
+        self.f.source.update(financial_status='refunded',cancelled_on=self.f.source['paid_on'],
+                             refunds=[dict(id=99)],fulfillments=[dict(status='cancelled')])
+        self.f.t+=901
+        for params in ({},{'customer':USER}):
+            rows=self.act(**params)['rows']
+            self.assertEqual([r['number'] for r in rows],['#601'])
+        with self.db.tx() as tx:
+            self.assertTrue(tx.one("SELECT id FROM scma_pack WHERE id=? AND sent IS NULL",parcel['binding']))
+            self.assertEqual(tx.one("SELECT COUNT(*) n FROM scma_partner_stack WHERE state='kept'")['n'],4)
+        for change in (dict(financial_status='partially_refunded'),dict(cancelled_on=None),
+                       dict(fulfillments=[dict(status='success',tracking_number='SPX123456')]),
+                       dict(fulfillments=[dict(status='pending')])):
+            with patch.dict(self.f.source,change):
+                self.assertTrue(any(r['number']=='#501' for r in self.act()['rows']),change)
+        with self.db.tx() as tx:
+            tx.do('INSERT INTO scma_spx_lock VALUES(?,?)',parcel['binding'],self.f.t)
+        self.assertTrue(any(r.get('bookingPending') for r in self.act()['rows']))
+
+    def test_refunded_receipt_does_not_hide_a_mixed_parcel(self):
+        self.act('preview',ids=['o601','h501'])
+        self.f.source.update(financial_status='refunded',cancelled_on=self.f.source['paid_on'],
+                             refunds=[dict(id=99)],fulfillments=[])
+        self.assertEqual({r['number'] for r in self.act()['rows'] if r.get('draft')},{'#501','#601'})
+
     def test_existing_stack_request_is_still_visible_if_source_refunded(self):
         self.f.paid()
         self.f.source.update(financial_status='refunded',cancelled_on=self.f.source['paid_on'],refunds=[dict(id=99)])

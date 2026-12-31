@@ -331,6 +331,12 @@ def _project(order):
     row={k:order[k] for k in orders.FIELDS.split(',') if k in order}
     if (label:=offers.marker(order)):row['_offer_tag']=label
     row.update(_stage=shipment_stage(order),gateway=order.get('gateway'),customer_id=stack.buyer(order),_label=_label(order),_tracking=_tracking(order),_carrier=_carrier(order))
+    # Retain only whether a cancelled, fully refunded receipt has no live shipment.
+    records=order.get('fulfillments')
+    if (order.get('cancelled_on') and order.get('financial_status')=='refunded' and not order.get('test')
+            and order.get('fulfillment_status','missing') in _OPEN and type(records) is list
+            and all(type(f) is dict and f.get('status') in ('cancelled','canceled','voided') for f in records)):
+        row['_cancelled_unshipped']=True
     if row['_tracking']:
         origin=order['fulfillments'][0].get('order_id')
         if origin is not None and canonical_id(origin)!=canonical_id(order.get('id')):
