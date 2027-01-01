@@ -149,3 +149,26 @@ class Campaign(unittest.TestCase):
             self.assertEqual(r['result']['prize'],'v10')
             self.assertEqual(r['remaining'],1)
             self.assertNotIn('available',r)
+
+    def test_readback_missing_coupons_checks_exact_ownership_and_never_reissues(self):
+        self.p.after={'usage_limit':2}
+        a=self.call('spin',requestId='e'*32)
+        self.assertNotIn('code',a['result'])
+        self.assertEqual(len(self.p.writes),2)
+        self.p.sample=[dict(id=42,title=mock_codes.CODE)]
+        promo.reconcile(self.app)
+        self.assertNotIn('code',self.call()['history'][0])
+        self.p.after={}
+        self.p.code_changes={'code':'ANOTHER'}
+        promo.reconcile(self.app)
+        self.assertNotIn('code',self.call()['history'][0])
+        self.p.code_changes={}
+        promo.reconcile(self.app)
+        promo.reconcile(self.app)
+        self.assertEqual(self.call()['history'][0]['code'],mock_codes.CODE)
+        self.assertEqual(self.call(user='432101')['history'],[])
+        self.assertEqual(len(self.p.writes),2)
+        with patch.object(auth,'is_manager',return_value=True):
+            self.assertEqual(self.call(user='123')['inventory']['coupons'],dict(total=1,ready=1,check=''))
+        for u in [None,'421234','432101']:
+            self.assertNotIn('inventory',self.call(user=u))

@@ -219,3 +219,13 @@ test('The centre stage moves the same pack, then restores it before showing the 
  assert.equal(stage.open,false);assert.equal(pack.parentNode,place);
  assert.equal($('dialog').open,true);$.cleanup()
 });
+test('Shopper gets the full checkout code with one copy button, never the claim ID',async()=>{
+ const row=prize('v10',{code:'SCM27'+'AA'.repeat(9)});
+ const $=await fixture({logged:true,api:async()=>({...initial,history:[row]})});
+ const receipt=$('.winning').querySelector('.history').nodes[0];
+ const checkout=receipt.nodes.find(el=>el.className==='code coupon');
+ assert.equal(checkout.nodes[0].textContent,row.code);
+ assert.equal(checkout.nodes[1].textContent,'Sao chép mã');
+ assert.ok(!receipt.nodes.some(n=>n.textContent==='Mã nhận quà'));
+ $.cleanup()
+});

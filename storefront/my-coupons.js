@@ -24,7 +24,7 @@ function installMyCoupons({links,account,auth,post,t,en}){
  host.id='scm-my-coupons';
  const root=host.attachShadow({mode:'open'});
  const dlg=node('dialog'),head=node('header'),heading=node('h2',title),list=node('section'),foot=node('footer');
- const close=button('',dismiss,'close'),reload=button(t('Cập nhật','Refresh'),load,'reload');
+ const close=button('',dismiss,'close'),reload=button(t('Cập nhật','Refresh'),()=>{checks=0;return load()},'reload');
  close.setAttribute('aria-label',t('Đóng','Close'));close.append(icon('M6 6l12 12M6 18L18 6',20));
  heading.id='coupon-title';dlg.setAttribute('aria-labelledby',heading.id);
  list.setAttribute('aria-live','polite');
@@ -57,14 +57,18 @@ function installMyCoupons({links,account,auth,post,t,en}){
  .active{color:#00634a;background:#d9f8ec}
  .unknown,.pending{color:#834200;background:#fff2cc}
  .code{margin-top:14px;border-top:1px dashed #aec4df;padding-top:12px}
- code{font:700 14px/1.5 ui-monospace,monospace;user-select:all;-webkit-user-select:all;overflow-wrap:anywhere}
+ .code :is(code,input){flex:1 1 235px;width:100%;min-width:0;text-align:center;padding:10px 6px;border:1px dashed #85aee3;border-radius:9px;background:#edf5ff;color:#073e84;font:700 clamp(14px,4vw,16px)/1.5 ui-monospace,monospace;user-select:all;-webkit-user-select:all;overflow-wrap:anywhere}
+ .code input{font-size:16px}
+ .code button{flex:1 0 auto;min-height:46px;background:#075dc5;color:#fff}
+ .code button:focus-visible,.code input:focus-visible{outline:3px solid #0b95f9;outline-offset:2px}
+ .manual{color:#82440a;margin-top:9px}
  .note{font-size:13px;margin-top:8px;color:#455c74}
  @media(max-width:470px){dialog{--pad:14px}article{padding:12px}.code button{width:100%}header{gap:7px}}
  `),dlg);
  document.body.append(host);
  const labels={active:t('Còn hiệu lực','Available'),expired:t('Hết hạn','Expired'),used:t('Đã dùng','Used'),
   pending:t('Đang xử lý','Processing'),unknown:t('Chưa xác minh','Unconfirmed')};
- let active,timer;
+ let active,timer,checks=0;
  function clear(){
   active?.abort();active=null;clearTimeout(timer);
   list.replaceChildren();reload.disabled=false
@@ -82,22 +86,31 @@ function installMyCoupons({links,account,auth,post,t,en}){
   const until=new Date(expires*1000-1).toLocaleString(en?'en-GB':'vi-VN',{timeZone:'Asia/Ho_Chi_Minh',hour:'2-digit',minute:'2-digit',day:'2-digit',month:'2-digit',year:'numeric',hourCycle:'h23'});
   card.append(top,node('small',t('Lì xì SCM 2027 · Đơn từ 0đ','SCM New Year 2027 · No minimum spend')),
     node('small',t('Hạn dùng ','Expires ')+until+t(' (giờ Việt Nam)',' (Vietnam time)')));
+  if(state==='pending')card.append(node('p',checks<3?
+   t('SCM đang đồng bộ mã. Mục này sẽ tự cập nhật.','SCM is syncing your code. This list will refresh automatically.'):
+   t('SCM vẫn đang đồng bộ mã. Bạn có thể bấm Cập nhật sau ít phút.','Your code is still syncing. Tap Refresh in a few minutes.'),'note'));
   if(state==='unknown')card.append(node('p',t('Chưa kiểm tra được mã đã dùng hay chưa.','We could not verify if this code has been used.'),'note'));
   if(state==='active'||state==='unknown'){
    if(typeof code!=='string'||!/^SCM27[A-F0-9]{18}$/.test(code))throw Error('invalid');
-   const strip=node('div','','row code'),key=node('code',code),copy=button(t('Sao chép','Copy'),async()=>{
+   const strip=node('div','','row code'),key=node('code',code);
+   const hint=node('p',t('Dán mã vào ô Mã giảm giá ở bước thanh toán.','Paste the code into the discount code field at checkout.'),'note');
+   const copy=button(t('Sao chép mã','Copy code'),async()=>{
     try{
      await navigator.clipboard.writeText(code);
      copy.textContent=t('Đã sao chép','Copied')
     }catch{
      if(!strip.isConnected)return;
-     strip.append(node('p',t('Chọn mã ở trên và sao chép thủ công.','Select the code above and copy it manually.'),'note'));
-     copy.remove();
-     const range=document.createRange();range.selectNodeContents(key);
-     const selection=window.getSelection();selection?.removeAllRanges();selection?.addRange(range)
+     const field=node('input');
+     field.readOnly=true;field.value=code;field.autocomplete='off';field.spellcheck=false;
+     field.setAttribute('aria-label',t('Mã giảm giá, chọn để sao chép','Discount code, select to copy'));
+     field.onclick=()=>field.select();
+     const prompt=node('p',t('Nhấn giữ mã rồi chọn Sao chép, hoặc dùng Ctrl+C hay ⌘+C.','Press and hold the code to copy it manually or use Ctrl+C or ⌘+C.'),'manual');
+     prompt.setAttribute('role','status');strip.replaceChildren(field);card.append(prompt);
+     field.focus();field.select()
     }
    });
-   strip.append(key,copy);card.append(strip)
+   copy.prepend(icon('M8 8h12v13H8zM4 15V3h11v2',18));
+   strip.append(key,copy);card.append(strip,hint)
   }
   return card
  }
@@ -115,14 +128,16 @@ function installMyCoupons({links,account,auth,post,t,en}){
    list.replaceChildren(...items.map(i=>card(i,now)));
    if(!items.length)list.append(node('p',t('Bạn chưa có mã giảm giá. Mã từ pack lì xì sẽ tự lưu tại đây.','No discount codes yet. Codes from gift packs will appear here automatically.')));
    const next=Math.min(...items.filter(i=>i.expires>now&&i.state!=='used'&&i.state!=='expired').map(i=>i.expires));
-   if(Number.isFinite(next))timer=setTimeout(load,Math.min(2147483647,(next-now)*1000+100))
+   if(checks<3&&next-now>12&&items.some(i=>i.state==='pending'&&i.expires>now)){
+    timer=setTimeout(()=>{checks++;return load()},12000)
+   }else if(Number.isFinite(next))timer=setTimeout(load,Math.min(2147483647,(next-now)*1000+100))
   }catch(e){
    if(req!==active)return;
    list.replaceChildren(node('p',e.message==='session'?t('Phiên đăng nhập đã thay đổi. Hãy tải lại trang.','Your session changed. Reload this page.'):
     e.message==='slow'?t('Vui lòng thử lại sau một phút.','Try again in a minute.'):t('Chưa tải được mã giảm giá. Hãy thử lại.','Could not load discount codes. Please try again.')))
   }finally{clearTimeout(timeout);if(active===req){active=null;reload.disabled=false}}
  }
- function open(){if(!dlg.open){dlg.showModal();load()}}
+ function open(){if(!dlg.open){checks=0;dlg.showModal();load()}}
  link.onclick=e=>{
   if(e.ctrlKey||e.metaKey||e.shiftKey||e.altKey)return;
   e.preventDefault();open()

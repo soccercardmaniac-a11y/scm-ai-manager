@@ -15,7 +15,8 @@ class Node{
  attachShadow(){return this.shadow=new Node('shadow')}
  showModal(){this.open=true}
  close(){this.open=false;this.onclose?.()}
- remove(){this.isConnected=false}
+ focus(){this.focused=true}
+ select(){this.selected=true}
  all(tag){return [...(this.tag===tag?[this]:[]),...this.children.flatMap(c=>c.all(tag))]}
  get text(){return (this.textContent||'')+this.children.map(c=>c.text).join('')}
 }
@@ -51,14 +52,16 @@ test('No request until clicked. Signed lookup never includes account ID. Refresh
 test('Deep link shows correct Vietnam end time, statuses and only redeemable codes',async()=>{
  const ui=await mount({states:['active','pending','expired','unknown','used']});
  assert.equal(ui.dlg.open,true);assert.equal(ui.list.all('code').length,2);
+ assert.match(ui.list.text,/Dán mã vào ô Mã giảm giá ở bước thanh toán/);
  assert.match(ui.list.text,/23:59/);assert.match(ui.list.text,/01\/01\/2027/);
  for(const s of ['Còn hiệu lực','Đang xử lý','Hết hạn','Chưa xác minh','Đã dùng'])assert.ok(ui.list.text.includes(s));
- await ui.button('Sao chép').onclick();assert.deepEqual(ui.copies,[code]);assert.ok(ui.button('Đã sao chép'));
+ await ui.button('Sao chép mã').onclick();assert.deepEqual(ui.copies,[code]);assert.ok(ui.button('Đã sao chép'));
  ui.dlg.close();assert.equal(ui.list.text,'');assert.equal(ui.location.hash,'');assert.equal(ui.times.size,0)
 });
 test('English and manual copy fallback',async()=>{
  const ui=await mount({states:['unknown'],en:true,failCopy:true});
- assert.equal(ui.link.text,'My discount codes');await ui.button('Copy').onclick();
+ assert.equal(ui.link.text,'My discount codes');await ui.button('Copy code').onclick();
+ const field=ui.list.all('input')[0];assert.equal(field.value,code);assert.ok(field.focused&&field.readOnly&&field.selected&&field['aria-label']);
  assert.match(ui.list.text,/copy it manually/);assert.match(ui.list.text,/could not verify/)
 });
 test('Hidden page drops discounts and session changes cannot reveal them',async()=>{
@@ -76,4 +79,18 @@ test('Expiry rechecks server and old codes are hidden even if labelled active',a
  let n=0;const ui=await mount({post:()=>({now:n++?expires:now,items:[make('active')]})});
  await ui.times.get((expires-now)*1000+100)();
  assert.equal(ui.list.all('code').length,0);assert.match(ui.list.text,/Hết hạn/)
+});
+test('Pending stays private with three bounded 12s rechecks and manual reset',async()=>{
+ const ui=await mount({states:['pending']});assert.match(ui.list.text,/tự cập nhật/);
+ assert.ok(!ui.list.text.includes(code));assert.equal(ui.button('Sao chép mã'),undefined);
+ for(let n=0;n<3;n++)await ui.times.get(12000)();
+ assert.equal(ui.calls.length,4);assert.equal(ui.times.has(12000),false);assert.match(ui.list.text,/bấm Cập nhật/);
+ await ui.button('Cập nhật').onclick();assert.equal(ui.times.has(12000),true);
+ ui.dlg.close();assert.equal(ui.times.size,0)
+});
+test('Sync publishes a verified code only after backend activation and stops polling',async()=>{
+ let n=0;const ui=await mount({post:()=>({now,items:[make(n++?'active':'pending')]})});
+ assert.equal(ui.list.all('code').length,0);await ui.times.get(12000)();
+ assert.equal(ui.list.all('code')[0].text,code);assert.equal(ui.times.has(12000),false);
+ await ui.button('Sao chép mã').onclick();assert.deepEqual(ui.copies,[code])
 });

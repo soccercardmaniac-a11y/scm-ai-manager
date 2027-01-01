@@ -714,6 +714,8 @@ class Engine:
             from scm_qr_trial import worker
             Thread(target=self.copies,daemon=True).start()
             if self.db.bid_mode:
+                from scm_ny_campaign import recovery_worker as gift_recovery
+                Thread(target=gift_recovery,args=(self,),daemon=True).start()
                 from scm_partner import dispatch_worker
                 from scm_shipping import preflight
                 Thread(target=preflight,args=(self,),daemon=True).start()

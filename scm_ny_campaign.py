@@ -1,5 +1,6 @@
 """SCM New Year gift packs, signed storefront adapter and once-only coupon issuance."""
 from pathlib import Path
+import re
 import secrets
 import time
 
@@ -7,7 +8,7 @@ from starlette.responses import Response
 import scm_identity as auth
 import scm_newyear as draw
 import scm_offer_codes as codes
-from scm_evidence import canonical_id, vnd
+from scm_evidence import canonical_id, vnd, instant
 from scm_identity import require, Stop
 
 # Independent of auctions and deposits. The clock gate is server-side.
@@ -22,21 +23,117 @@ CREATE TABLE IF NOT EXISTS scma_ny2027_voucher_v2(
 
 
 def _verify(rule, rid, code, start, end):
-    price = str(rule.get('value'))
+    # Compare the reserved bearer value with the shop's own rule. Sapo may
+    # normalize decimals and truncate activation to the current minute.
     require(canonical_id(rule.get('id')) == rid and rule.get('title') == code
-            and rule.get('target_type') == 'line_item' and rule.get('target_selection') == 'all'
-            and rule.get('allocation_method') == 'across' and rule.get('value_type') == 'fixed_amount'
-            and price.startswith('-') and vnd(price[1:]) == 10000
-            and type(rule.get('usage_limit')) is int and rule.get('usage_limit') == 1
-            and rule.get('once_per_customer') is True and rule.get('exclude_type') is True
-            and rule.get('customer_selection') == 'all'
-            and codes._date(rule, 'starts', start) and codes._date(rule, 'ends', end)
-            and rule.get('code') in (None, '', code), 'review')
+            and rule.get('code') in (None, '', code), 'identity')
+    require(rule.get('target_type') == 'line_item' and rule.get('target_selection') == 'all'
+            and rule.get('allocation_method') == 'across', 'target')
+    require(rule.get('value_type') == 'fixed_amount'
+            and re.fullmatch(r'-10000(?:[.]0+)?',str(rule.get('value'))), 'amount')
+    require(type(rule.get('usage_limit')) is int and rule.get('usage_limit') == 1
+            and rule.get('once_per_customer') is True,'limit')
+    require(rule.get('customer_selection') == 'all', 'customers')
+    require(rule.get('exclude_type',True) is True,'stack')
+    stamps = [instant(rule[k]) for k in ('starts_at','starts_on') if rule.get(k)]
+    require(stamps and all(start-59 <= v <= start+59 and draw.START <= v < end for v in stamps), 'start')
+    ends = [instant(rule[k]) for k in ('ends_at','ends_on') if rule.get(k)]
+    require(ends and all(v==end for v in ends), 'expiry')
     for k, val in rule.items():
         if k.startswith(('entitled_', 'prerequisite_')):
-            require(val in (None, [], {}), 'review')
+            if k=='prerequisite_subtotal_range' and isinstance(val,dict) and set(val)=={'greater_than_or_equal_to'}:
+                require(vnd(val['greater_than_or_equal_to'])==0,'minimum')
+                continue
+            require(val in (None, [], {}), 'minimum' if k.startswith('prerequisite_') else 'scope')
     for k in ('automatic','is_automatic','combinable'):
-        require(rule.get(k, False) is False, 'review')
+        require(rule.get(k, False) is False, 'automatic')
+
+
+def _check_discount(row,rid,code):
+    require(canonical_id(row.get('id')) and canonical_id(row.get('price_rule_id'))==rid
+            and row.get('code')==code and type(row.get('usage_count')) is int
+            and 0<=row['usage_count']<=1, 'discount')
+
+
+def _restore_one(api, client, ticket, rid):
+    path='price_rules/'+rid
+    rule=api.read(client,path+'.json')['price_rule']
+    code=ticket['code']
+    _verify(rule,rid,code,ticket['issued'],ticket['expires'])
+    found=api.read(client,path+'/discount_codes.json')['discount_codes']
+    require(type(found) is list and len(found)==1,'count')
+    _check_discount(found[0],rid,code)
+    return rid
+
+
+def _scan(api, client, wanted):
+    exact={}
+    for page in range(1,9):
+        rules=api.read(client,'price_rules.json',limit=50,page=page)['price_rules']
+        require(type(rules) is list,'listing')
+        for rule in rules:
+            name=rule.get('title')
+            if name in wanted and canonical_id(rule.get('id')):
+                exact.setdefault(name,set()).add(canonical_id(rule['id']))
+        if len(rules)<50 or len(exact)==len(wanted):break
+    return {k:next(iter(v)) for k,v in exact.items() if len(v)==1}
+
+
+def reconcile(engine, pace=0):
+    # Read back existing receipts only. Never create a second Sapo rule, retry
+    # an ambiguous write, or associate a code by a customer's phone or email.
+    db,api=engine.db,engine.provider
+    now=db.now()
+    if not LIVE or not draw.START<=now<COUPON_END:return
+    with db.tx() as tx:
+        rows=tx.rows("""SELECT v.* FROM scma_ny2027_voucher_v2 v
+          JOIN scma_ny2027_spin_v2 s ON s.id=v.id AND s.prize='v10'
+          WHERE s.at>=? AND s.at<? AND v.expires=? AND v.issued>=s.at
+          AND (v.state='review' OR (v.state='issuing' AND v.issued<?)) ORDER BY v.issued""",
+          draw.START,draw.END,COUPON_END,now-90)
+    if not rows:
+        engine.ny_check=''
+        return
+    engine.ny_check='checking'
+    with api.client() as client:
+        matches=_scan(api,client,{t['code'] for t in rows})
+        for ticket in rows:
+            if db.now()>=COUPON_END or db is not engine.db:break
+            code=ticket['code']
+            rid=matches.get(code)
+            if not rid or not re.fullmatch(r'SCM27[A-F0-9]{18}',code):
+                engine.ny_check='listing'
+                continue
+            try:
+                _restore_one(api,client,ticket,rid)
+                with db.tx() as tx:
+                    tx.do("""UPDATE scma_ny2027_voucher_v2 SET state='active',rule_id=?
+                      WHERE id=? AND code=? AND rule_id IS NULL AND state IN ('review','issuing')
+                      AND expires>?""",rid,ticket['id'],code,db.now())
+            except Stop as exc:
+                engine.ny_check=exc.reason
+            except Exception:
+                engine.ny_check='readback'
+            if pace:time.sleep(pace)
+
+
+def recovery_worker(engine):
+    while LIVE and engine.db and draw.START<=engine.db.now()<COUPON_END:
+        try:
+            reconcile(engine,0.55)
+        except Exception:
+            engine.ny_check='provider'
+        time.sleep(60)
+
+
+def _owner_report(engine):
+    with engine.db.tx() as tx:
+        snap=tx.one("""SELECT COUNT(*) AS total,
+             COUNT(CASE WHEN v.state='active' THEN 1 END) AS ready
+             FROM scma_ny2027_spin_v2 s LEFT JOIN scma_ny2027_voucher_v2 v ON v.id=s.id
+             WHERE s.prize='v10' AND s.at>=? AND s.at<?""",draw.START,draw.END)
+    why=getattr(engine,'ny_check','') if snap['ready']<snap['total'] else ''
+    return dict(ready=snap['ready'],total=snap['total'],check=why)
 
 
 def _issue(api, code, start, end):
@@ -134,6 +231,8 @@ def handle(engine, secret, data):
     if LIVE and cmd['op']=='spin' and prize and prize['prize']=='v10':
         _reserve(engine,actor,prize['id'])
     _decorate(engine,actor,out)
+    if manager and out.get('owner') is True and 'inventory' in out:
+        out['inventory']['coupons']=_owner_report(engine)
     return dict(out,verified=bool(actor),couponEnd=COUPON_END)
 
 

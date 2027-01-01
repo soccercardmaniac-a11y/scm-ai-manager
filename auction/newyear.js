@@ -191,7 +191,8 @@ summary{cursor:pointer;color:#75202a;font-size:16px;font-weight:750}
 .history{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:10px}
 .receipt{padding:16px 18px;border:1px solid #ebdbc4;background:#fff;border-radius:13px;display:grid;gap:8px;overflow-wrap:anywhere}
 .receipt h3{font-size:18px}.code{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;padding:9px 11px;border-radius:9px;background:#f3f5f8;color:#13243d}
-.code code{font:600 13px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;user-select:all}.code.coupon{background:#ffefc2}.coupon code{font-size:17px}
+.code code{font:600 13px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;user-select:all}.code.coupon{background:#ffefc2}.coupon code{font-size:16px}.code.coupon .coupon-copy{background:#87122a;color:#fff;border-radius:9px;padding:10px 15px;min-height:42px;text-decoration:none}
+.coupon-sync{margin-top:6px;font-size:14px;color:#6b4407}
 .minor,.code button{font-size:13px;font-weight:750;color:#80202c;line-height:1.3;text-decoration:underline;text-underline-offset:3px;min-height:30px}.code button{margin-left:auto}
 .receipt .ok{font-weight:800;font-size:13px;color:#10613b}.owner .search{width:100%;padding:11px 14px;border-radius:9px;color:#222;background:white;border:1px solid #bdafa3;font:inherit}
 .owner .bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:14px 0}
@@ -320,19 +321,19 @@ function prizeGrid(grid,options){
   card.append(d);grid.append(card)
  }
 }
-function copyCode(value,coupon=false){
+function copyCode(value,coupon=false,masked=coupon){
  const div=element('div','code'+(coupon?' coupon':''));
- const mask=coupon?'•••• '+String(value).slice(-3):value;
+ const mask=masked?'•••• '+String(value).slice(-3):value;
  const field=element('code','',mask);
- let shown=!coupon;
+ let shown=!masked;
  let reveal;
- if(coupon){
+ if(masked){
   reveal=button('','Hiện mã',()=>{
    shown=!shown;field.textContent=shown?value:mask;
    reveal.textContent=shown?'Ẩn mã':'Hiện mã'
   })
  }
- const b=button('','Sao chép',async()=>{
+ const b=button(coupon?'coupon-copy':'',coupon?'Sao chép mã':'Sao chép',async()=>{
   try{await navigator.clipboard.writeText(value);b.textContent='Đã sao chép'}
   catch{if(reveal&&!shown)reveal.click();const range=document.createRange();range.selectNodeContents(field);
    const s=window.getSelection();s?.removeAllRanges();s?.addRange(range);b.textContent='Chọn và sao chép'}
@@ -349,20 +350,29 @@ function receipt(row,options,admin=false){
  if(admin)card.append(element('b','','Tài khoản #'+row.cid));
  if(row.claimed)card.append(element('p','ok','Đã trao quà'));
  if(voucher(p)&&row.code){
-  card.append(element('p','body','Mã giảm giá'),copyCode(row.code,true));
+  card.append(element('p','body','Mã giảm giá'),copyCode(row.code,true,admin));
   if(!admin){
    const note=element('p','body','Đã lưu vào ');
    const wallet=element('a','link','Mã giảm giá của tôi');
    wallet.href='/account#ma-giam-gia';
-   note.append(wallet,'. Nhập mã khi thanh toán.');
+   note.append(wallet,'. Dán mã vào ô Mã giảm giá khi thanh toán.');
    card.append(note)
   }
  }
  const validUntil=expiry(row.expires||options.couponEnd);
  if(voucher(p)&&validUntil)card.append(element('p','body',validUntil));
+ if(voucher(p)&&!admin){
+  if(!row.code){
+   const wallet=element('a','link','Mã giảm giá của tôi');
+   wallet.href='/account#ma-giam-gia';
+   const note=element('p','body','SCM đang đồng bộ mã. Bạn có thể kiểm tra tại ');
+   note.append(wallet,'.');card.append(note)
+  }
+  return card
+ }
  card.append(element('p','sub','Mã nhận quà'),copyCode(row.id));
- if(!admin&&!row.claimed&&(!voucher(p)||!row.code)){
-  const note=element('p','body',voucher(p)?'Liên hệ SCM để nhận mã giảm giá. ':'Gửi mã nhận quà cho SCM để '+(p.key==='packs'?'chọn môn thể thao và ':'')+'nhận quà. ');
+ if(!admin&&!row.claimed){
+  const note=element('p','body','Gửi mã nhận quà cho SCM để '+(p.key==='packs'?'chọn môn thể thao và ':'')+'nhận quà. ');
   const phone=element('a','link','0924 225 621');phone.href='tel:0924225621';note.append(phone);card.append(note);
  }
  return card
@@ -491,6 +501,12 @@ export async function mount(host,options){
    $('.balance').append(item)
   }
   stockNote.textContent='Chỉ quản trị viên xem được · Tổng '+inv.capacity+' pack · '+(data.phase==='open'?'Tự cập nhật sau mỗi 30 giây':data.phase==='soldout'?'Đã hết pack':'Đã dừng phát quà');
+  if(Number.isInteger(inv.coupons?.ready)&&Number.isInteger(inv.coupons.total)){
+   const {ready,total,check}=inv.coupons;
+   const issue={identity:'mã',target:'phạm vi',amount:'mệnh giá',limit:'giới hạn dùng',stack:'kết hợp',customers:'nhóm khách',start:'giờ bắt đầu',expiry:'hạn dùng',scope:'sản phẩm',minimum:'điều kiện',automatic:'loại khuyến mại',count:'danh sách mã',discount:'mã Sapo',listing:'danh sách khuyến mại',readback:'đọc mã',provider:'kết nối Sapo'};
+   stockNote.append(element('span','coupon-sync',' · Mã đã đồng bộ '+ready+'/'+total+
+    (ready===total?'':issue[check]?' · Cần kiểm tra '+issue[check]:' · Đang đối soát')))
+  }
   if(data.phase==='open')scheduleStock()
  }
  function scheduleStock(){
