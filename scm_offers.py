@@ -45,9 +45,15 @@ CREATE INDEX IF NOT EXISTS scma_buy_product ON scma_buy_offer(product,updated);
 CREATE TABLE IF NOT EXISTS scma_buy_event(
  offer TEXT NOT NULL, rev INTEGER NOT NULL, actor TEXT NOT NULL, at INTEGER NOT NULL,
  action TEXT NOT NULL, price INTEGER NOT NULL, PRIMARY KEY(offer,rev),
- FOREIGN KEY(offer) REFERENCES scma_buy_offer(id))
+ FOREIGN KEY(offer) REFERENCES scma_buy_offer(id));
+CREATE TABLE IF NOT EXISTS scma_cart_saved(
+ cid TEXT NOT NULL, variant TEXT NOT NULL, product TEXT NOT NULL,
+ quantity INTEGER NOT NULL CHECK(quantity BETWEEN 1 AND 9999),
+ price INTEGER NOT NULL CHECK(price>0), title TEXT NOT NULL, option TEXT NOT NULL,
+ url TEXT NOT NULL, image TEXT NOT NULL, updated INTEGER NOT NULL,
+ rev TEXT NOT NULL UNIQUE CHECK(length(rev)=24), PRIMARY KEY(cid,variant))
 """
-FEATURES = {'mine','basket','inbox','eligibility','create','accept','decline','counter','pay','attach','settings','configure','offerMail'}
+FEATURES = {'mine','basket','saveLater','dropLater','inbox','eligibility','create','accept','decline','counter','pay','attach','settings','configure','offerMail'}
 
 ORDER_ID = re.compile(r'[a-f0-9]{24}')
 
@@ -108,6 +114,97 @@ def _listing(engine,pid,vid,buyer):
 def _normalize(text):
     return ''.join(c for c in unicodedata.normalize('NFD',text.casefold().replace('đ','d'))
                    if not unicodedata.combining(c))
+
+
+def _saved(tx,actor):
+    # A saved row is a bookmark, never stock, an offer or a price guarantee.
+    return tx.rows("""SELECT product,variant,quantity,price,title,option,url,image,rev
+                   FROM scma_cart_saved WHERE cid=? ORDER BY updated DESC,variant""",actor)
+
+
+_SPECIAL=re.compile(
+    r'\bscma? (?:win|auction|deposit|hold|wallet|top ?up|pay|offer|stack|fee|ship|gift|service|hidden|admin|private|qr)\b'
+    r'|\b(?:thanh toan phien|dau gia|nap vi|dat coc|phi (?:giao hang|ship|van chuyen)|dich vu|qua tang|the qua tang|gift card|shipping fee|auction payment)\b')
+
+
+def _save_listing(tx,actor,pid,vid,product,now):
+    """Use only public catalog metadata. Availability is checked again by Sapo on add."""
+    require(_retail_product(product,pid) and pid not in ('100249666','101907332')
+            and vid!='246378251' and not tx.one('SELECT 1 FROM scma_retail_hidden WHERE pid=?',pid)
+            and not tx.one("""SELECT 1 FROM scma_buy_offer WHERE cid=? AND variant=?
+                    AND ((state='accepted' AND expires>?) OR (state IN ('ordered','review') AND agreed IS NOT NULL))""",
+                    actor,vid,now),'unavailable')
+    variants=[v for v in product['variants'] if type(v) is dict and canonical_id(v.get('id'))==vid]
+    require(len(variants)==1,'unavailable')
+    v=variants[0]
+    partner=_partner(tx,pid)
+    require(_retail_variant(tx,pid,v,partner) and (not partner or partner['cid']!=actor),'unavailable')
+    for obj in (product,v):
+        require(obj.get('published') is not False and not any(obj.get(k) for k in
+                ('hidden','is_hidden','is_service','gift_card','is_gift_card','is_gift')),'unavailable')
+        for key in ('name','title','sku','alias','handle','product_type','tags','option1','option2','option3'):
+            value=obj.get(key)
+            if value is not None:
+                require(not retail._private(value) and not _SPECIAL.search(
+                    re.sub(r'[-_\s]+',' ',_normalize(value))),'unavailable')
+    title=' '.join(product['name'].split())[:220]
+    option=' '.join((v.get('title') or v.get('option1') or '').split())[:120]
+    price=catalog.vnd(v.get('price'))
+    require(title and 0<price<=10**9,'unavailable')
+    return price,title,option if option!='Default Title' else '',_url(product),feed._product_images(pid,product).get(vid,'')
+
+
+def _later(engine,actor,data):
+    save=data['op']=='saveLater'
+    lines=data.get('lines')
+    require(set(data)=={'op','proof','lines'} and type(lines) is list and 1<=len(lines)<=10,'invalid',400)
+    keys={'product','variant','quantity','rev'} if save else {'variant','rev'}
+    seen=set()
+    for line in lines:
+        require(type(line) is dict and set(line)==keys,'invalid',400)
+        vid,rev=line['variant'],line['rev']
+        require(type(vid) is str and canonical_id(vid) and vid not in seen and type(rev) is str
+                and (save and rev=='' or ORDER_ID.fullmatch(rev)),'invalid',400)
+        if save:
+            require(type(line['product']) is str and canonical_id(line['product'])
+                    and type(line['quantity']) is int and 1<=line['quantity']<=9999,'invalid',400)
+        seen.add(vid)
+    def check(tx):
+        stored={r['variant']:r for r in tx.rows('SELECT product,variant,rev FROM scma_cart_saved WHERE cid=?',actor)}
+        for line in lines:
+            old=stored.get(line['variant'])
+            if old:
+                require(old['rev']==line['rev'] and (not save or old['product']==line['product']),'changed')
+            else:require(save and not line['rev'],'changed')
+        if save:require(len(stored.keys()|seen)<=100,'saved_limit')
+    db=engine.db
+    if save:
+        # Reject stale edits before spending catalog reads. No transaction
+        # spans an external call. Recheck after I/O under the ledger lock.
+        with db.tx() as tx:check(tx)
+        with engine.provider.client() as c:
+            products={pid:catalog._product(engine.provider,c,pid)
+                      for pid in dict.fromkeys(line['product'] for line in lines)}
+    with db.tx() as tx:
+        check(tx)
+        now=db.now()
+        for line in lines:
+            vid,rev=line['variant'],line['rev']
+            if not save:
+                require(tx.do('DELETE FROM scma_cart_saved WHERE cid=? AND variant=? AND rev=?',
+                              actor,vid,rev).rowcount==1,'changed')
+                continue
+            pid=line['product']
+            info=_save_listing(tx,actor,pid,vid,products[pid],now)
+            fields=(line['quantity'],*info,now,secrets.token_hex(12))
+            if rev:
+                require(tx.do("""UPDATE scma_cart_saved SET quantity=?,price=?,title=?,option=?,url=?,
+                              image=?,updated=?,rev=? WHERE cid=? AND variant=? AND rev=?""",
+                              *fields,actor,vid,rev).rowcount==1,'changed')
+            else:
+                tx.do("""INSERT INTO scma_cart_saved(cid,variant,product,quantity,price,title,option,url,image,updated,rev)
+                         VALUES(?,?,?,?,?,?,?,?,?,?,?)""",actor,vid,pid,*fields)
+        return dict(now=now,saved=_saved(tx,actor))
 
 
 def _option(tx,product,query=''):
@@ -390,7 +487,8 @@ def handle(secret,engine,data):
             now=engine.db.now()
             rows=tx.rows("""SELECT * FROM scma_buy_offer WHERE cid=? AND state='accepted'
                        AND expires>? AND oid IS NULL ORDER BY expires,id LIMIT ?""",actor,now,PAGE+1)
-        return dict(now=now,items=[_public(r) for r in rows[:PAGE]],more=len(rows)>PAGE)
+            saved=_saved(tx,actor)
+        return dict(now=now,items=[_public(r) for r in rows[:PAGE]],more=len(rows)>PAGE,saved=saved)
     if op in ('mine','inbox'):
         require(data.keys()<={'op','proof','offset'})
         return _list(engine.db,actor,owner,op=='inbox',data.get('offset',0))
@@ -403,6 +501,8 @@ def handle(secret,engine,data):
         return dict(now=engine.db.now(),offered=[r['variant'] for r in rows])
     require(scm_desk.ready(engine),'offline',503)
     auth.throttle('buyoffer-write:'+actor,48 if owner else 12)
+    if op in ('saveLater','dropLater'):
+        return _later(engine,actor,data)
     if op=='offerMail':
         return mail.save(engine.db,actor,data)
     if op=='create':

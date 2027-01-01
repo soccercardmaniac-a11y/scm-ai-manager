@@ -40,6 +40,8 @@ function checkout(items,badAmount){
   'document.querySelector(".payment-due__price").textContent='+JSON.stringify(money(subtotal+shipping-discount))+';'+
   'input.value="";btn.disabled=true}</script>'
 }
+module.exports={shop,service,source,now,customer,coupon,deal,ticket,win,ordinary,kaio,won,money,checkout};
+if(require.main!==module)return;
 async function setup(t,{existing=false,withWin=true,badAmount=false}={}){
  const browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined});
  t.after(()=>browser.close());

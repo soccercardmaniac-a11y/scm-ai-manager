@@ -1008,6 +1008,9 @@ function mountBasket(){
 .uc{width:min(1120px,100%);padding:16px 15px 32px;display:block;margin:auto;font-size:15px;overflow-wrap:anywhere;text-align:left}
 .uc-head{display:flex;align-items:center;justify-content:space-between;gap:10px;margin-bottom:17px}
 .uc h1{margin:0;letter-spacing:-.035em;font-size:clamp(24px,3vw,30px);font-weight:760;line-height:1.13;color:#0b2340}
+.uc-head{flex-wrap:wrap}.uc-head h1{margin-right:auto}.uc-select-all{font-size:14px}
+.uc-unpicked .uc-price{color:#64758a}.uc-later,.uc-saved{color:#496480}
+.uc-row input[type=checkbox]{margin:0;outline-offset:3px}.uc-row input:disabled{cursor:default}
 .uc-head span{color:var(--sub);font-size:14px;letter-spacing:0;margin-left:8px;font-weight:500}
 .uc-main{display:grid;grid-template-columns:minmax(0,1fr) minmax(280px,32%);gap:22px;align-items:start}
 .uc-items,.uc-box{background:#fff;border:1px solid var(--line);border-radius:17px;box-shadow:0 3px 9px #11344a06}
@@ -1057,6 +1060,7 @@ function mountBasket(){
  const cartName=t('Giỏ hàng','Cart');
  const refreshText=t('Cập nhật','Refresh'),checking=t('Đang kiểm tra giỏ hàng…','Checking your cart…');
  const messages={
+  saved_limit:t('Bạn có thể lưu tối đa 100 phân loại. Hãy xóa bớt món đã lưu trước khi tiếp tục.','You can save up to 100 variants. Remove a saved item before continuing.'),
   locked:t('Giỏ đang được cập nhật ở cửa sổ khác. Vui lòng thử lại.','Your cart is active in another window. Please retry.'),
   verify:t('Chưa xác nhận được giỏ. Bấm Cập nhật để kiểm tra trước khi thử lại.','Refresh to verify your cart before trying again.'),
   cart:t('Có món hoặc ưu đãi không thể gộp. Hãy thanh toán hàng mua ngay trước hoặc tách món đó.','An item or discount cannot be combined. Check out regular items first or separate the item.'),
@@ -1120,10 +1124,11 @@ function mountBasket(){
    const wins=view.lots.filter(i=>i?.sale===true&&i.winner===true);
    const active=wins.filter(w=>w.status==='won'&&!w.paid&&w.checkoutStatus!=='paid').sort((a,b)=>end(a)-end(b));
    if(active.some(w=>!Number.isSafeInteger(end(w))||!Number.isSafeInteger(priceOf(w))||priceOf(w)<=0))fail('verify');
-   const stamp=comboFingerprint([deals,basket.more,active,cartStamp(cart),active.map(eligible)]);
+   const saved=savedList(basket.saved===undefined?{saved:[]}:basket);
+   const stamp=comboFingerprint([deals,basket.more,active,cartStamp(cart),active.map(eligible),saved]);
    if(!hasChoices&&prefer&&!deals.some(d=>encodeURIComponent(d.id)===prefer))fail('changed');
    if(forced||version!==stamp||!current){
-    current={cart,deals,wins,active,more:basket.more};
+    current={cart,deals,wins,active,saved,more:basket.more};
     paint(current);version=stamp;
     mounted()
    }
@@ -1161,7 +1166,7 @@ function mountBasket(){
   await proofForAccount(signal);
   if(signal.aborted||document.hidden||!host.isConnected||cartStamp(await readCart(signal))!==cartStamp(cart))fail('changed')
  }
- async function editCart(state,line,quantity,status){
+ async function editCart(state,line,quantity,status,saved=null){
   if(acting||opened||state!==current||!Number.isSafeInteger(quantity)||quantity<0||quantity>9999)return;
   const cart=state.cart,l=cart.items[line-1];
   if(!l)return;
@@ -1175,6 +1180,7 @@ function mountBasket(){
    if(after.item_count!=Number(cart.item_count)-Number(l.quantity)+quantity||
       after.items.filter(r=>String(r.variant_id)===String(l.variant_id)).reduce((n,r)=>n+Number(r.quantity),0)!==
       cart.items.filter(r=>String(r.variant_id)===String(l.variant_id)).reduce((n,r)=>n+Number(r.quantity),0)-Number(l.quantity)+quantity)fail('verify');
+   if(saved&&quantity===0)await writeSaved('dropLater',[dropSpec(saved)],signal);
    changed=true
   },status);
   if(changed)refresh(true)
@@ -1186,6 +1192,113 @@ function mountBasket(){
       typeof r.orderNumber!=='string'||!/^\d+$/.test(r.orderNumber)||r.expires!==end(w)||now()>=end(w)||signal.aborted||document.hidden)fail('changed');
    location.assign(r.receiptPage)
   },status)
+ }
+ // A checkbox is a local selection, not a Sapo quantity change. Account
+ // bookmarks survive a completed checkout, browser restart or lost reply.
+ const pickedRetail=new Map(),uncertainRestore=new Set();
+ const vid=l=>String(l.variant_id);
+ function savedList(data){
+  if(!Array.isArray(data.saved)||data.saved.length>100)fail('verify');
+  const seen=new Set();
+  for(const r of data.saved){
+   if(!r||!idText(r.product)||!idText(r.variant)||typeof r.product!=='string'||typeof r.variant!=='string'||
+      seen.has(r.variant)||!Number.isSafeInteger(r.quantity)||r.quantity<1||r.quantity>9999||
+      !Number.isSafeInteger(r.price)||r.price<=0||!Number.isSafeInteger(r.quantity*r.price)||
+      typeof r.title!=='string'||!/^[a-f0-9]{24}$/.test(r.rev))fail('verify');
+   seen.add(r.variant)
+  }
+  return data.saved
+ }
+ function ordinaryLine(l){
+  return idText(l.product_id)&&idText(l.variant_id)&&l.requires_shipping===true&&!l.gift_card&&!l.is_gift_card&&
+   !l.is_gift&&!l.is_service&&!l.has_components&&!l.hidden&&!l.is_hidden&&!Object.keys(l.properties||{}).length&&
+   !['244307329','246378251'].includes(vid(l))&&!['100742234','100249666','101907332'].includes(String(l.product_id))&&
+   !/^SCMA?[-_](WIN|AUCTION|HOLD|DEPOSIT|STACK|SHIP|FEE|PAY|GIFT|WALLET|TOPUP|SERVICE|OFFER)(?:[-_]|$)/i.test(l.sku||'')
+ }
+ const savedLine=s=>({product_id:s.product,variant_id:s.variant,quantity:s.quantity,price:s.price,
+  title:s.title,variant_title:s.option,image:s.image,url:s.url,requires_shipping:true});
+ const saveSpec=(r,quantity=Number(r.l.quantity))=>({product:String(r.l.product_id),variant:vid(r.l),quantity,rev:r.saved?.rev||''});
+ const dropSpec=r=>({variant:r.variant,rev:r.rev});
+ async function writeSaved(op,rows,signal){
+  for(let j=0;j<rows.length;j+=10){
+   const lines=rows.slice(j,j+10),proof=await proofForAccount(signal);
+   if(signal.aborted||document.hidden||!host.isConnected)fail('verify');
+   const values=savedList(await post('offers',{op,lines,proof},signal));
+   for(const r of lines){
+    const entry=values.find(s=>s.variant===r.variant);
+    if(op==='saveLater'?(!entry||entry.product!==r.product||entry.quantity!==r.quantity):!!entry)fail('verify')
+   }
+  }
+ }
+ async function editSaved(state,r,qty,status){
+  if(state!==current||acting||opened||!r.saved||!Number.isSafeInteger(qty)||qty<0||qty>9999)return;
+  let done=false;
+  await act(async signal=>{
+   await confirmCart(state.cart,signal);
+   await writeSaved(qty?'saveLater':'dropLater',[qty?saveSpec(r,qty):dropSpec(r.saved)],signal);
+   done=true
+  },status);
+  if(done){if(!qty)pickedRetail.delete(vid(r.l));refresh(true)}
+ }
+ // Never clear the cart. Save and verify every unpicked line *before* the
+ // first removal. Add a saved variant only when absent from a fresh cart.
+ async function prepareRetail(state,rows,buy,signal){
+  const skip=rows.filter(r=>r.line&&!buy.includes(r));
+  const restore=buy.filter(r=>!r.line);
+  const release=buy.filter(r=>r.saved).map(r=>r.saved);
+  let cart=state.cart;
+  if(!skip.length&&!release.length)return cart;
+  if(skip.some(r=>!ordinaryLine(r.l))||new Set(rows.map(r=>vid(r.l))).size!==rows.length)fail('cart');
+  if(release.length){
+   const latest=savedList(await post('offers',{op:'basket',proof:await proofForAccount(signal)},signal));
+   if(release.some(r=>!latest.some(i=>i.variant===r.variant&&i.rev===r.rev&&i.quantity===r.quantity&&i.product===r.product)))fail('changed')
+  }
+  if(restore.some(r=>uncertainRestore.has(vid(r.l))))fail('verify');
+  state.touched=true;
+  await writeSaved('saveLater',skip.map(r=>saveSpec(r)),signal);
+  await confirmCart(cart,signal);
+  const meta=c=>comboFingerprint([c.note??'',c.attributes??{}]);
+  async function change(path,fields,previous){
+   if(document.hidden||!host.isConnected||signal.aborted)fail('verify');
+   const response=await fetch(path,{method:'POST',credentials:'same-origin',cache:'no-store',redirect:'error',
+    referrerPolicy:'no-referrer',body:new URLSearchParams(fields),signal});
+   if(!response.ok)fail('verify');
+   const next=await readCart(signal);
+   if(meta(next)!==meta(previous))fail('changed');
+   return next
+  }
+  for(const r of skip.sort((a,b)=>b.line-a.line)){
+   const index=cart.items.findIndex(l=>vid(l)===vid(r.l));
+   if(index<0||comboFingerprint(cart.items[index])!==comboFingerprint(r.l))fail('changed');
+   const rest=cart.items.filter((_,j)=>j!==index);
+   const after=await change('/cart/change.js',{line:String(index+1),quantity:'0'},cart);
+   if(retailFingerprint(rest)!==retailFingerprint(after.items))fail('changed');
+   cart=after
+  }
+  for(const r of restore){
+   const variant=vid(r.l),quantity=String(r.l.quantity);
+   if(cart.items.some(l=>vid(l)===variant))fail('changed');
+   uncertainRestore.add(variant);
+   const after=await change('/cart/add.js',{variantId:variant,quantity},cart);
+   const added=after.items.filter(l=>vid(l)===variant);
+   if(added.length!==1||String(added[0].product_id)!==r.saved.product||!ordinaryLine(added[0])||
+      Number(added[0].quantity)!==r.saved.quantity||
+      retailFingerprint(after.items.filter(l=>vid(l)!==variant))!==retailFingerprint(cart.items))fail('changed');
+   uncertainRestore.delete(variant);
+   cart=after
+  }
+  for(const r of buy){
+   const actual=cart.items.filter(l=>vid(l)===vid(r.l));
+   if(actual.length!==1||String(actual[0].product_id)!==String(r.l.product_id)||
+      Number(actual[0].quantity)!==Number(r.l.quantity)||lineAmount(actual[0])!==lineAmount(r.l))fail('changed')
+  }
+  if(skip.some(r=>cart.items.some(l=>vid(r.l)===vid(l))))fail('changed');
+  if(release.length){
+   await confirmCart(cart,signal);
+   await writeSaved('dropLater',release.map(dropSpec),signal);
+   await confirmCart(cart,signal)
+  }
+  return cart
  }
  function paint(state){
   const {cart,deals,active,wins}=state,[head,counter]=heads();
@@ -1213,7 +1326,28 @@ function mountBasket(){
    }else if(/^SCMA?-WIN-/i.test(l.sku||'')||/^Phiên \d{2}\/\d{2}\/\d{4} \d{2}:\d{2}/.test(l.title||''))pending.add(item);
    else retail.push(item)
   }
-  const promo=!!(Number(cart.total_discount)||cart.discount_codes?.length||retail.some(r=>+r.l.total_discount>0));
+  const known=new Map(retail.map(r=>[vid(r.l),r]));
+  for(const saved of state.saved){
+   if(registered.has(saved.variant)||[...pending].some(r=>vid(r.l)===saved.variant))continue;
+   const existing=known.get(saved.variant);
+   if(existing){
+    if(String(existing.l.product_id)!==saved.product)fail('changed');
+    existing.saved=saved
+   }else retail.push({saved,l:savedLine(saved)})
+  }
+  const retailKeys=new Set(retail.map(r=>vid(r.l)));
+  for(const key of pickedRetail.keys())if(!retailKeys.has(key))pickedRetail.delete(key);
+  for(const r of retail){
+   const key=vid(r.l);
+   if(r.line)uncertainRestore.delete(key);
+   r.canSave=ordinaryLine(r.l)&&retail.filter(i=>vid(i.l)===key).length===1;
+   if(!r.canSave||!pickedRetail.has(key))pickedRetail.set(key,!r.canSave||!r.saved)
+  }
+  const picked=r=>pickedRetail.get(vid(r.l))===true;
+  const hasDiscount=r=>Number(r.l.total_discount)>0||Number(r.l.line_level_total_discount)>0||r.l.discounts?.length>0;
+  const promoOn=buy=>buy.some(hasDiscount)||!!(buy.some(r=>r.line)&&(cart.discount_codes?.length||
+   +cart.total_discount>0&&!retail.some(hasDiscount)));
+  const promo=promoOn(retail.filter(picked));
   if(!hasChoices){
    selectedOffer=choices.find(d=>encodeURIComponent(d.id)===prefer)?.id||(!promo&&choices[0]?.id)||'';
    pickedWins=new Set(promo?[]:active.filter(eligible).slice(0,20).map(w=>w.id));
@@ -1276,17 +1410,31 @@ function mountBasket(){
     if(!w.checkoutGroup||w.checkoutGroup===w.id)content.append(btn(t('Mở lại đơn thanh toán','Resume payment'),()=>resume(w,status),'link'))
    }else content.append(node('small',end(w)<=now()?labels.expired:error.review))
   }
+  const retailBoxes=new Map();
+  const pickAll=btn('',()=>{
+   const pick=!retail.every(picked);
+   for(const r of retail)if(r.canSave)pickedRetail.set(vid(r.l),pick);
+   consent.checked=false;status.textContent='';update()
+  },'link uc-select-all');
+  if(retail.filter(r=>r.canSave).length>1)head.append(pickAll);
   for(const r of retail){
-   const l=r.l,qty=Number(l.quantity);
-   const content=row('retail',l,lineAmount(l),t('Mua ngay','Buy now'));
+   const l=r.l,qty=Number(l.quantity),choose=node('input');
+   choose.type='checkbox';choose.checked=picked(r);choose.disabled=!r.canSave;
+   choose.setAttribute('aria-label',t('Chọn ','Select ')+[l.title||l.product_name||l.sku,l.variant_title&&l.variant_title!=='Default Title'?l.variant_title:''].filter(Boolean).join(' · '));
+   choose.onchange=()=>{
+    pickedRetail.set(vid(l),choose.checked);consent.checked=false;status.textContent='';update()
+   };
+   retailBoxes.set(r,choose);
+   const content=row('retail',l,lineAmount(l),t('Mua ngay','Buy now'),choose);
    const controls=node('div',null,'uc-controls'),qtyBox=node('div',null,'uc-qty');
-   const edit=q=>editCart(state,r.line,q,status);
+   const edit=q=>r.line?editCart(state,r.line,q,status,r.saved):editSaved(state,r,q,status);
    const less=btn('−',()=>edit(qty-1)),more=btn('+',()=>edit(qty+1));
    less.disabled=qty===1;more.disabled=qty>=9999;
    less.setAttribute('aria-label',t('Giảm số lượng','Decrease quantity'));more.setAttribute('aria-label',t('Tăng số lượng','Increase quantity'));
    qtyBox.append(less,node('span',String(qty)),more);
    controls.append(qtyBox,btn(t('Xóa','Remove'),()=>edit(0),'link danger'));
-   content.append(controls)
+   content.append(controls);
+   if(!r.line)content.append(node('small',t('Đã lưu trong giỏ · Giá sẽ được kiểm tra lại','Saved in cart · Price will be checked again'),'uc-saved'))
   }
   for(const r of pending){
    const content=row('blocked',{title:t('Món cần kiểm tra','Item needs review')},lineAmount(r.l),t('Chưa tính vào tổng','Excluded'));
@@ -1303,19 +1451,28 @@ function mountBasket(){
   if(choices.length>1)list.prepend(node('p',t('Mỗi lần thanh toán áp dụng một giá chốt. Các thẻ còn lại vẫn ở đây đến hạn.','One agreed price per checkout. Other offers stay here until their deadlines.'),'note'));
   status.setAttribute('role','status');total.setAttribute('aria-live','polite');
   tally.append(node('span',t('Tiền hàng','Subtotal')),total);
-  const count=node('span');
-  summary.append(count,save);
+  const count=node('span'),laterNote=node('small',null,'uc-later');
+  summary.append(count,save,laterNote);
   box.append(node('h2',t('Đơn của bạn','Your order')),summary,tally,
    node('small',t('Chọn Keep Stack miễn phí hoặc xem phí giao hàng ở bước tiếp theo.','Choose free Keep Stack or check shipping at checkout.')),warning,termsLine,go,status);
   body.append(list,box);area.append(body,foot());
   function selection(){
    const offer=choices.find(d=>d.id===selectedOffer);
    const selected=active.filter(w=>eligible(w)&&pickedWins.has(w.id));
-   const sum=retail.reduce((n,r)=>n+lineAmount(r.l),0)+selected.reduce((n,w)=>n+priceOf(w),0)+(offer?.price||0);
-   return {offer,selected,sum,quantity:units+selected.length+(offer?1:0)}
+   const buy=retail.filter(picked),buyUnits=buy.reduce((n,r)=>n+Number(r.l.quantity),0);
+   const sum=buy.reduce((n,r)=>n+lineAmount(r.l),0)+selected.reduce((n,w)=>n+priceOf(w),0)+(offer?.price||0);
+   return {offer,selected,sum,buy,later:units-buyUnits,quantity:buyUnits+selected.length+(offer?1:0)}
   }
   function update(){
-   const {offer,selected,sum,quantity}=selection();
+   const {offer,selected,sum,quantity,buy,later}=selection();
+   const promo=promoOn(buy);
+   for(const [r,el] of retailBoxes){
+    el.checked=picked(r);el.closest('article').classList.toggle('uc-unpicked',!el.checked)
+   }
+   pickAll.textContent=retail.every(picked)?t('Bỏ chọn tất cả','Deselect all'):t('Chọn tất cả','Select all');
+   pickAll.setAttribute('aria-label',pickAll.textContent+t(' món Mua ngay',' Buy now items'));
+   laterNote.textContent=later?t(later+' món chưa chọn vẫn ở trong giỏ.','Unselected items stay in your cart ('+later+').'):'';
+   laterNote.hidden=!later;
    for(const [i,el] of checks){
     el.checked=i===offer||selected.includes(i);
     if(i.state==='accepted')el.disabled=!!(i.manual||nativeDeals.length)
@@ -1324,22 +1481,25 @@ function mountBasket(){
    if(state.more)reason=t('Còn thẻ chưa hiển thị. Mở Trả giá của tôi để kiểm tra.','There are more agreed items. Check My offers.');
    else if(pending.size||nativeDeals.some(d=>d!==offer)||nativeWins.some(w=>!selected.includes(w)))reason=t('Tách dòng chưa khớp trước khi thanh toán.','Separate the unmatched line before checking out.');
    else if(selected.length>20)reason=t('Chọn tối đa 20 món thắng mỗi lần.','Select up to 20 wins at a time.');
-   else if(promo&&(offer||selected.length))reason=t('Ưu đãi mua ngay không cộng dồn. Bỏ chọn thẻ và món thắng để thanh toán hàng đang giảm trước.','Discounts cannot be combined. Deselect offers and wins to check out sale items first.');
+   else if(promo&&(offer||selected.length))reason=t('Ưu đãi Mua ngay không cộng dồn. Bỏ tích món đang giảm giá hoặc thanh toán riêng món đó.','Discounts cannot be combined. Deselect sale items or check them out separately.');
    warning.textContent=reason;
    if(!reason&&promo&&(choices.length||active.some(eligible)))warning.textContent=t('Các món đang giảm giá cần thanh toán riêng. Thẻ chưa chọn vẫn nằm trong giỏ.','Sale items need a separate checkout. Unselected cards will stay in your cart.');
    count.textContent=t('Đã chọn '+quantity+' món',quantity+' selected');
    total.textContent=vnd(sum);save.textContent=offer?t('Tiết kiệm ','You save ')+vnd(offer.listed-offer.price):'';
    go.disabled=!!reason||!quantity||!Number.isSafeInteger(sum)||sum<=0;
-   termsLine.hidden=!quantity;go.hidden=!quantity&&!reason;
+   termsLine.hidden=!quantity;go.hidden=!quantity&&!reason&&!retail.length;
    return !go.disabled
   }
   async function submit(){
    if(current!==state||acting||opened||!update())return;
    if(!consent.checked){consent.reportValidity();consent.focus();return}
-   const {offer,selected,sum}=selection();
-   const products=retail.map(s=>s.l);
+   const {offer,selected,sum,buy}=selection();
+   state.touched=false;
    await act(async signal=>{
-    await confirmCart(cart,signal);
+    await confirmCart(state.cart,signal);
+    const cart=await prepareRetail(state,retail,buy,signal);
+    const products=buy.map(r=>r.line?r.l:cart.items.find(l=>vid(l)===vid(r.l)));
+    if(products.some(l=>!l))fail('changed');
     if(!offer&&!selected.length){
      if(cart.items.length!==products.length||+cart.total_price!==sum)fail('changed');
      const basket=await post('offers',{op:'basket',proof:await proofForAccount(signal)},signal);
@@ -1371,7 +1531,13 @@ function mountBasket(){
      if(!document.hidden)refresh(true)
     }});
     opened=true
-   },status)
+   },status);
+   if(state.touched&&status.textContent&&!opened&&state===current){
+    const message=status.textContent;
+    await refresh(true);
+    const fresh=area.querySelector('.uc-status');
+    if(fresh)fresh.textContent=message
+   }
   }
   update()
  }
