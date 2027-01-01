@@ -913,6 +913,19 @@ modal.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
 modal.addEventListener('close',()=>{phoneScreen='';phoneSignature='';editing=null;body.replaceChildren();pick('error').textContent='';if(!busy&&Date.now()-lastReload>3000)reload()});
 if(ship||params.get('doi-tac')==='1'||isStack){management(true);return}
 if(params.get('quan-tri')==='1'){management();return}
+if(params.get('vong-quay')==='2027'){
+ document.title='Vòng quay năm mới 2027 | SCM Hobby Store';
+ const host=make('div');
+ root.removeAttribute('aria-labelledby');
+ root.setAttribute('aria-label','Vòng quay năm mới');
+ root.querySelector('.sl-wrap').replaceChildren(host);
+ host.textContent='Đang kiểm tra lượt quay…';
+ import(base+'ny-entry.js?v=20270101').then(m=>m.start(host,ask,logged)).catch(()=>{
+  host.replaceChildren(p('Chưa tải được vòng quay. Hãy tải lại trang để xem lượt và quà của bạn.'),button('Tải lại',()=>location.reload()))
+ });
+ return
+}
+
 const lang=pick('lang');
 lang.value=en?'en':'vi';
 lang.onchange=()=>{

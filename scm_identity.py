@@ -147,6 +147,8 @@ def load_member(client,cid,activate):
     return since
 
 def install(mcp,key,secret,info,engine):
+    import scm_ny_campaign
+    scm_ny_campaign.install(mcp)
     origin=HOST
     default={'Cache-Control':'private, no-store, max-age=0','Vary':'Origin','X-Content-Type-Options':'nosniff',
              'Referrer-Policy':'no-referrer'}
@@ -154,6 +156,7 @@ def install(mcp,key,secret,info,engine):
              'Access-Control-Allow-Headers':'content-type','Access-Control-Max-Age':'120'}
     def handle(data):
         action=data.get('op')
+        if action=='newYear':return scm_ny_campaign.handle(engine,secret,data)
         if action=='challenge':return challenge(time.time())
         if action in ('signupRequest','signupConfirm'):
             from scm_signup import action as signup

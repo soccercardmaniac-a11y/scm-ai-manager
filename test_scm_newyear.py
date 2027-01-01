@@ -1,0 +1,267 @@
+"""No Sapo writes or live spins. Real isolated SQLite transactions."""
+from collections import Counter
+from concurrent.futures import ThreadPoolExecutor
+from contextlib import nullcontext
+from datetime import datetime, timezone
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest import TestCase
+from unittest.mock import patch
+import secrets
+
+import scm_newyear as ny
+from scm_identity import Stop
+from scm_ledger import Ledger
+
+
+def iso(when):
+    return datetime.fromtimestamp(when, timezone.utc).isoformat()
+
+
+def order(cid='42', **params):
+    row = dict(id=5, source_name='web', currency='VND', customer={'id':int(cid)},
+               financial_status='paid', test=False, cancelled_on=None, refunds=[],
+               total_price=35000, created_on=iso(ny.START-600), paid_on=iso(ny.START-301),
+               line_items=[dict(sku='SCM-M4-0218', quantity=1, requires_shipping=True)])
+    row.update(params)
+    return row
+
+
+class Sapo:
+    def __init__(self):
+        self.users = {}
+        self.orders = []
+        self.reads = []
+        self.empty_filter = False
+        self.unavailable = False
+
+    def client(self):
+        return nullcontext(None)
+
+    def read(self, client, path, **kw):
+        self.reads.append(path)
+        if self.unavailable:
+            raise OSError('service down')
+        if path.startswith('customers/'):
+            cid = path.split('/')[1].split('.')[0]
+            customer = dict(id=int(cid),state='enabled',created_on=iso(ny.START))
+            customer.update(self.users.get(cid,{}))
+            return dict(customer=customer)
+        if path == 'orders.json':
+            rows = self.orders
+            if self.empty_filter and kw.get('customer_id'):
+                return dict(orders=[])
+            start = (kw['page']-1)*kw['limit']
+            return dict(orders=rows[start:start+kw['limit']])
+        if path == 'orders/5.json':
+            return dict(order=self.detail)
+        if path == 'orders/5/transactions.json':
+            return dict(transactions=self.receipts)
+        raise AssertionError(path)
+
+
+class NewYear(TestCase):
+    def setUp(self):
+        tmp = TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        self.path = tmp.name+'/test.db'
+        self.now = ny.START+600
+        self.db = Ledger(self.path,'test',clock=lambda:self.now)
+        ny.init(self.db)
+        self.api = Sapo()
+        self.api.users['42'] = dict(created_on=iso(ny.START-86400))
+        self.engine = SimpleNamespace(db=self.db,provider=self.api)
+
+    def call(self,actor='42',op='status',*,on=True,manager=False,**kw):
+        return ny.handle(self.engine,actor,dict(op=op,**kw),owner=manager,enabled=on)
+
+    def spin(self,actor='42',rid=None,**kw):
+        return self.call(actor,'spin',requestId=rid or secrets.token_hex(16),**kw)
+
+    def test_server_clock_and_gate(self):
+        self.assertEqual(iso(ny.START),'2026-12-31T17:00:00+00:00')
+        self.assertEqual(iso(ny.END),'2027-01-01T17:00:00+00:00')
+        self.assertEqual(ny.handle(self.engine,'42',dict(op='status'))['phase'],'disabled')
+        with self.assertRaisesRegex(Stop,'disabled'):
+            self.spin('51',on=False)
+        for stamp, reason in [(ny.START-1,'upcoming'), (ny.END,'ended')]:
+            self.now = stamp
+            with self.assertRaisesRegex(Stop,reason):
+                self.spin('51')
+        self.assertFalse(self.api.reads)
+        self.now = ny.START
+        self.assertEqual(self.spin('51')['remaining'],0)
+        self.now = ny.END-1
+        self.assertEqual(self.spin('52')['available'],198)
+        self.now = ny.END
+        self.assertEqual(len(self.call('51')['history']),1)
+
+    def test_public_aggregate_only_and_no_forged_fields(self):
+        self.spin('51')
+        guest = self.call(None)
+        self.assertEqual((guest['available'],guest['remaining'],guest['limit'],guest['history']),(199,0,0,[]))
+        self.assertFalse(guest['owner'])
+        self.assertNotIn('winners', guest)
+        for actor in (None,'051',51,True,''):
+            with self.assertRaisesRegex(Stop,'session'):
+                self.spin(actor)
+        for fields in (dict(cid='51'),dict(prize='box'),dict(slot=1),dict(limit=2),dict(owner=True),
+                       dict(available=200),dict(enabled=True),dict(now=ny.START)):
+            with self.assertRaisesRegex(Stop,'invalid'):
+                self.spin('42',**fields)
+        for token in (None,'','0'*31,'x'*32,123):
+            with self.assertRaisesRegex(Stop,'invalid'):
+                self.call('42','spin',requestId=token)
+        for op in ('claim','winners'):
+            with self.assertRaisesRegex(Stop,'forbidden'):
+                self.call('42',op,**({'id':'a'*32} if op=='claim' else {}))
+        self.assertTrue(self.call('99',manager=True)['owner'])
+
+    def test_historical_merchandise_gets_two_total(self):
+        self.api.orders = [order(closed_on=iso(ny.START-1)), order(id=6)]
+        self.assertEqual(self.call()['limit'],2)
+        first = self.spin()
+        self.assertEqual((first['limit'],first['remaining']),(2,1))
+        self.assertEqual(self.spin()['remaining'],0)
+        with self.assertRaisesRegex(Stop,'spent'):
+            self.spin()
+        self.assertEqual(len(self.call()['history']),2)
+        self.assertFalse(self.call('51')['history'])
+
+    def test_new_account_same_day_order_adds_only_one_turn(self):
+        self.assertEqual(self.spin('51')['limit'],1)
+        with self.assertRaisesRegex(Stop,'spent'):
+            self.spin('51')
+        self.api.orders = [order('51',created_on=iso(ny.START+1),paid_on=iso(ny.START+2))]
+        self.assertEqual(self.call('51')['remaining'],1)
+        self.assertEqual(self.spin('51')['limit'],2)
+        with self.assertRaisesRegex(Stop,'spent'):
+            self.spin('51')
+        self.api.users['52'] = dict(created_on=iso(ny.START-1))
+        self.assertEqual(self.call('52')['limit'],0)
+        with self.assertRaisesRegex(Stop,'ineligible'):
+            self.spin('52')
+
+    def test_day_one_customer_gets_two_total_and_preserves_grant(self):
+        self.api.orders = [order('51',created_on=iso(ny.START+2),paid_on=iso(self.now))]
+        self.assertEqual(self.spin('51')['limit'],2)
+        self.api.unavailable = True
+        self.assertEqual(self.spin('51')['remaining'],0)
+        with self.assertRaisesRegex(Stop,'spent'):
+            self.spin('51')
+
+    def test_cancelled_refund_wrong_buyer_test_deposit_and_future_payment_excluded(self):
+        for overrides in [dict(refunds=[{}]),dict(total_refunded=1),dict(test=True),
+                          dict(source_name='pos'),dict(financial_status='pending'),
+                          dict(customer_id=53),dict(customer={'id':86}),dict(currency='USD'),
+                          dict(cancelled_on=iso(ny.START-1)),dict(total_price=0),
+                          dict(line_items=[dict(quantity=1,requires_shipping=False)]),
+                          dict(line_items=[dict(quantity=1,sku='SCM-HOLD',requires_shipping=True)]),
+                          dict(paid_on=iso(self.now+1)),dict(paid_on='bad-time')]:
+            with self.subTest(overrides=overrides):
+                self.api.orders = [order(**overrides)]
+                self.assertEqual(self.call()['limit'],0)
+        self.api.users['42']['id'] = 75
+        with self.assertRaisesRegex(Stop,'account'):
+            self.spin()
+
+    def test_legacy_filter_fallback_and_history_pages(self):
+        self.api.empty_filter = True
+        self.api.orders = [order('57',id=1000+i) for i in range(201)] + [order()]
+        self.assertEqual(self.call()['limit'],2)
+        self.assertEqual(self.api.reads.count('orders.json'),4)
+        self.api.orders = [order(id=8), order(id=8)]
+        self.api.orders[0]['customer']={'id':55}
+        with self.assertRaisesRegex(Stop,'orders_unavailable'):
+            self.spin()
+
+    def test_summary_missing_buyer_needs_positive_detail_match(self):
+        self.api.orders = [order(customer={})]
+        self.api.detail = order('77')
+        self.assertEqual(self.call()['limit'],0)
+        self.api.detail = order()
+        self.assertEqual(self.call()['limit'],2)
+
+    def test_lookup_receipt_through_spin_time(self):
+        self.api.orders = [order(paid_on=None)]
+        self.api.detail = order(paid_on=iso(ny.START-1))
+        self.assertEqual(self.call()['limit'],2)
+        self.api.detail = order(paid_on=None)
+        receipt = dict(order_id=5,id=103,amount=35000,currency='VND',created_on=iso(ny.START-1),
+                       status='success',kind='sale')
+        self.api.receipts = [receipt]
+        self.assertEqual(self.call()['limit'],2)
+        for kw in (dict(created_on=iso(self.now+1)),dict(order_id=6),dict(status='pending'),
+                   dict(kind='refund'),dict(amount=31000),dict(test=True)):
+            self.api.receipts = [dict(receipt,**kw)]
+            self.assertEqual(self.call()['limit'],0)
+
+    def test_recheck_after_external_read_and_rollback(self):
+        def crossed_midnight(*args):
+            self.now = ny.END
+            return 1
+        with patch.object(ny,'_limit',side_effect=crossed_midnight):
+            with self.assertRaisesRegex(Stop,'ended'):
+                self.spin('55')
+        self.now = ny.START+500
+        self.api.unavailable = True
+        with self.assertRaisesRegex(Stop,'orders_unavailable'):
+            self.spin('55')
+        self.api.unavailable = False
+        with patch.object(ny,'_public',side_effect=ValueError):
+            with self.assertRaises(ValueError):
+                self.spin('55')
+        self.assertEqual(self.call(None)['available'],200)
+
+    def test_replay_after_restart_sapo_failure_and_midnight(self):
+        rid = 'e'*32
+        first = self.spin('58',rid)['result']
+        self.engine.db = Ledger(self.path,'test',clock=lambda:self.now)
+        ny.init(self.engine.db)
+        self.api.unavailable = True
+        self.assertEqual(self.spin('58',rid)['result'],first)
+        self.now = ny.END
+        self.assertEqual(self.spin('58',rid)['result'],first)
+        self.assertEqual(self.call('58')['history'],[first])
+        self.assertEqual(self.call(None)['available'],199)
+
+    def test_concurrent_idempotence_per_account(self):
+        self.api.orders = [order()]
+        rid = 'a'*32
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            receipts = list(pool.map(lambda _:self.spin('42',rid)['result']['id'], range(12)))
+        self.assertEqual(len(set(receipts)),1)
+        def other(i):
+            try:
+                return self.spin('42')['result']['id']
+            except Stop as exc:
+                return exc.reason
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            self.assertEqual(list(pool.map(other, range(10))).count('spent'),9)
+        self.assertEqual(len(self.call()['history']),2)
+        self.assertEqual(self.call(None)['available'],198)
+
+    def test_exact_inventory_concurrent_last_slot_and_claims(self):
+        def attempt(n):
+            try:
+                return self.spin(str(1000+n))['result']['prize']
+            except Stop as exc:
+                return exc.reason
+        with ThreadPoolExecutor(max_workers=8) as pool:
+            counts = Counter(pool.map(attempt, range(212)))
+        self.assertEqual(counts, dict(box=1,packs=2,slab=5,top=10,v10=182,soldout=12))
+        self.assertEqual(self.call(None)['phase'],'soldout')
+        winners = self.call('91','winners',manager=True)['winners']
+        self.assertEqual(len(set(r['id'] for r in winners)),200)
+        self.assertEqual(len(set(r['cid'] for r in winners)),200)
+        for code in ('box','v10'):
+            item = next(r for r in winners if r['prize']==code)
+            self.assertFalse(item['claimed'])
+            self.call('91','claim',manager=True,id=item['id'])
+            self.call('92','claim',manager=True,id=item['id'])
+            self.assertTrue(self.call(item['cid'])['history'][0]['claimed'])
+            with self.db.tx() as tx:
+                stored = tx.one('SELECT claimed_by FROM scma_ny2027_spin WHERE id=?',item['id'])
+            self.assertEqual(stored['claimed_by'],'91')
+        with self.assertRaisesRegex(Stop,'invalid'):
+            self.call('91','claim',manager=True,id='1'*32)

@@ -1,0 +1,122 @@
+import hmac, time, unittest
+from contextlib import nullcontext
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+from unittest.mock import patch
+from mcp.server.fastmcp import FastMCP
+from starlette.testclient import TestClient
+import scm_identity as auth
+import scm_newyear as ny
+import scm_ny_campaign as promo
+from scm_ledger import Ledger
+import test_scm_offer_codes as mock_codes
+from test_scm_newyear import Sapo, order
+
+
+class Store(Sapo):
+    def __init__(self):
+        super().__init__()
+        self.coupons=mock_codes.Fake()
+
+    def client(self):
+        return nullcontext(self.coupons)
+
+    def read(self, c, path, **kw):
+        if path.startswith('price_rules'):return self.coupons.read(c,path,**kw)
+        return super().read(c,path,**kw)
+
+
+class Campaign(unittest.TestCase):
+    secret='local-unit-test-only'
+    def setUp(self):
+        w=TemporaryDirectory()
+        self.addCleanup(w.cleanup)
+        self.now=ny.START+12700
+        self.api=Store()
+        self.api.orders=[order('421234')]
+        self.app=SimpleNamespace(db=Ledger(w.name+'/ny.db','offline',clock=lambda:self.now),provider=self.api)
+        self.p=self.api.coupons
+        auth._rates.clear()
+        for mock in (patch.object(promo,'LIVE',True),patch.object(mock_codes,'CODE','SCM27'+'EF'*9),
+                     patch.object(ny.secrets,'choice',lambda choices:choices[-1]),
+                     patch.object(promo.secrets,'token_hex',side_effect=self.random)):
+            mock.start()
+            self.addCleanup(mock.stop)
+
+    def random(self,n):
+        if n==9:return 'ef'*9
+        import os
+        return os.urandom(n).hex()
+
+    def proof(self,user):
+        c=auth.challenge(time.time())
+        key=auth.identity_key(self.secret).encode()
+        payloads=[user+'.'+str(i) for i in c['pages']]
+        return dict(challenge=c['challenge'],responses=[k+'.'+hmac.digest(key,(auth.CHALLENGE_DOMAIN+k).encode(),'sha256').hex() for k in payloads])
+
+    def call(self,action='status',user='421234',**kw):
+        return promo.handle(self.app,self.secret,dict(op='newYear',action=action,proof=self.proof(user) if user else '',**kw))
+
+    def test_voucher_delivery_and_scope(self):
+        a=self.call('spin',requestId='a'*32)
+        self.assertEqual(a['result']['code'],mock_codes.CODE)
+        self.assertEqual(a['result'],self.call()['history'][0])
+        self.assertEqual(a['result'],self.call('spin',requestId='a'*32)['result'])
+        self.assertEqual(len(self.p.writes),2)
+        self.assertEqual(self.p.rule['usage_limit'],1)
+        self.assertEqual(self.p.rule['target_selection'],'all')
+        self.assertFalse(self.p.rule.get('prerequisite_subtotal_range'))
+        self.assertEqual(self.p.rule['value'],'-10000')
+        self.assertEqual(self.call(user='441237')['history'],[])
+        self.assertNotIn(a['result']['code'],str(self.call(user=None)))
+        self.assertRaises(auth.Stop,self.call,'winners')
+        self.assertRaises(auth.Stop,self.call,'claim',id=a['result']['id'])
+        with patch.object(auth,'is_manager',return_value=True):
+            self.assertRaises(auth.Stop,self.call,'spin',requestId='b'*32)
+            self.assertEqual(self.call('winners')['winners'][0]['id'],a['result']['id'])
+            self.assertTrue(self.call('claim',id=a['result']['id'])['winners'][0]['claimed'])
+
+    def test_write_timeout_does_not_retry_or_reroll(self):
+        self.p.fail[2]=OSError('write uncertain')
+        a=self.call('spin',requestId='b'*32)
+        self.assertEqual(a['result']['voucherState'],'review')
+        self.assertNotIn('code',a['result'])
+        self.assertEqual(self.call('spin',requestId='b'*32)['result'],a['result'])
+        self.assertEqual(len(self.p.writes),2)
+        self.assertEqual(self.call()['available'],199)
+
+    def test_minimum_or_wrong_limit_blocks_code(self):
+        self.p.before={'prerequisite_subtotal_range':{'greater_than_or_equal_to':'20000'}}
+        a=self.call('spin',requestId='c'*32)
+        self.assertEqual(len(self.p.writes),1)
+        self.assertNotIn('code',a['result'])
+        self.assertEqual(a['result']['voucherState'],'review')
+
+    def test_gate_and_physical_prize(self):
+        with patch.object(promo,'LIVE',False):
+            self.assertRaisesRegex(auth.Stop,'disabled',self.call,'spin',requestId='d'*32)
+            self.assertEqual(self.call()['available'],200)
+        with patch.object(ny.secrets,'choice',return_value=9):
+            self.assertEqual(self.call('spin',requestId='d'*32)['result']['prize'],'top')
+        self.assertEqual(self.p.writes,[])
+
+    def test_signed_http(self):
+        srv=FastMCP('test',host='0.0.0.0',stateless_http=True,json_response=True)
+        auth.install(srv,'test',self.secret,{},self.app)
+        with TestClient(srv.streamable_http_app()) as c:
+            for filename in ('newyear','ny-entry'):
+                s=c.get('/scm/auction/'+filename+'.js')
+                self.assertEqual(s.status_code,200)
+                self.assertEqual(s.headers['access-control-allow-origin'],auth.HOST)
+            def post(data,org=auth.HOST):
+                return c.post('/scm/auction/v1',json=dict(op='newYear',**data),headers={'origin':org})
+            self.assertFalse(post(dict(action='status')).json()['verified'])
+            self.assertEqual(post(dict(action='status'),'https://example.com').status_code,403)
+            self.assertEqual(post(dict(action='spin',requestId='5'*32)).status_code,401)
+            self.assertEqual(post(dict(action='spin',proof='not-valid',requestId='5'*32)).status_code,401)
+            data=dict(action='spin',proof=self.proof('421234'),requestId='9'*32)
+            self.assertEqual(post(dict(data,prize='box')).status_code,400)
+            r=post(data).json()
+            self.assertTrue(r['verified'])
+            self.assertEqual(r['result']['prize'],'v10')
+            self.assertEqual(r['remaining'],1)
