@@ -97,6 +97,12 @@ class NewYear(TestCase):
         self.now = ny.END
         self.assertEqual(len(self.call('51')['history']),1)
 
+    def test_management_status_is_not_a_customer_purchase_check(self):
+        self.api.unavailable = True
+        status = self.call('99',manager=True)
+        self.assertEqual((status['available'],status['remaining'],status['owner']), (200,0,True))
+        self.assertFalse(self.api.reads)
+
     def test_only_manager_sees_inventory_and_no_forged_fields(self):
         self.assertNotIn('available',self.spin('51'))
         self.assertNotIn('available',self.call('51'))

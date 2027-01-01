@@ -178,7 +178,7 @@ def _draw(tx, now, cid, rid, owner, enabled, limit=None):
     # Only contact Sapo for a signed participant who may still be able to
     # spin. A lost response can always be replayed, even after midnight.
     if limit is None:
-        if cid and phase == 'open' and not prior and (not mine or mine[-1]['granted'] < 2):
+        if cid and not owner and phase == 'open' and not prior and (not mine or mine[-1]['granted'] < 2):
             return None
         limit = mine[-1]['granted'] if mine else 0
     elif mine:

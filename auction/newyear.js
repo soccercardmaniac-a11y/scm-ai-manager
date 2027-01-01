@@ -2,7 +2,7 @@
 // Nothing from the account, winner list or voucher history enters local storage.
 const prizes=[
  {key:'box',tier:'Giải nhất',n:1,label:'BOX BARÇA',name:'DAKA Barça Top Audience',amount:350,detail:'1 box DAKA Barça Top Audience'},
- {key:'packs',tier:'Giải nhì',n:2,label:'2 PACK SLAB',name:'2 pack slab ngẫu nhiên',amount:80,detail:'2 pack slab ngẫu nhiên, chọn bóng đá hoặc bóng rổ'},
+ {key:'packs',tier:'Giải nhì',n:2,label:'1 PACK SLAB',name:'1 pack slab ngẫu nhiên',amount:80,detail:'1 pack slab ngẫu nhiên, chọn bóng đá hoặc bóng rổ'},
  {key:'top',tier:'Giải ba',n:10,label:'TOPLOADER',name:'1 bịch Toploader SCM 35PT',detail:'1 bịch Toploader SCM 35PT (25 chiếc)'},
  {key:'v10',tier:'Giải khuyến khích',label:'VOUCHER',name:'Voucher 10.000đ',amount:10,detail:'Voucher 10.000đ cho đơn từ 0đ trên website'}
 ];

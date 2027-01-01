@@ -53,6 +53,8 @@ test('Four-tier display keeps the slab collage and never prints voucher stock',a
  assert.deepEqual(cards.map(c=>c.nodes[1].nodes[0].nodes.map(item=>item.textContent)),
   [['× 1'],['× 2'],['× 10'],[]]);
  assert.ok(cards[1].nodes[0].nodes.filter(el=>el.className==='fan').length>=9);
+ assert.equal(cards[1].nodes[1].nodes[1].textContent,'1 pack slab ngẫu nhiên');
+ assert.doesNotMatch(source.toString(),/2 pack slab|2 packs slab|vòng quay/i);
  assert.equal(cards[2].nodes[1].nodes[1].textContent,'1 bịch Toploader SCM 35PT');
  assert.equal(cards[2].nodes[1].nodes[2].textContent,'25 chiếc/bịch');
  assert.equal(cards[3].nodes[1].nodes[1].textContent,'Voucher 10.000đ');
@@ -81,7 +83,7 @@ test('All four lucky pack reveals use the server receipt, including the final pa
   assert.equal($('.preview').hidden,true);assert.equal($('.open-pack').textContent,'MỞ LÌ XÌ');await $('.open-pack').onclick();
   assert.equal($('.celebrate h2').textContent,['Giải nhất','Giải nhì','Giải ba','Giải khuyến khích'][i]);
   assert.equal($('.pack')['data-open'],'yes');
-  assert.equal($('.gift-label').textContent,['BOX BARÇA','2 PACK SLAB','TOPLOADER','VOUCHER'][i]);
+  assert.equal($('.gift-label').textContent,['BOX BARÇA','1 PACK SLAB','TOPLOADER','VOUCHER'][i]);
   assert.equal($('.gift-value').textContent,['350K','80K','35PT','10K'][i++]);
   assert.equal($('.open-pack').disabled,true);assert.equal($('dialog').open,true);$.cleanup()
  }

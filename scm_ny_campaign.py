@@ -11,7 +11,7 @@ from scm_evidence import canonical_id, vnd
 from scm_identity import require, Stop
 
 # Independent of auctions and deposits. The clock gate is server-side.
-LIVE = False
+LIVE = True
 COUPON_END = draw.END
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scma_ny2027_voucher_v2(
