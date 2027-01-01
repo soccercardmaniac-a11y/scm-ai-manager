@@ -172,3 +172,21 @@ class Campaign(unittest.TestCase):
             self.assertEqual(self.call(user='123')['inventory']['coupons'],dict(total=1,ready=1,check=''))
         for u in [None,'421234','432101']:
             self.assertNotIn('inventory',self.call(user=u))
+
+    def test_sapo_projection_without_child_object_ids(self):
+        self.p.attach=True
+        self.p.code_changes=dict(id=None,price_rule_id=None,usage_count='0')
+        out=self.call('spin',requestId='2'*32)
+        self.assertEqual(out['result']['code'],mock_codes.CODE)
+        self.assertEqual(len(self.p.writes),1)
+        from scm_my_coupons import list_mine
+        self.assertEqual(list_mine(self.app,'421234')['items'][0]['state'],'active')
+        self.p.code_changes['usage_count']='1'
+        self.assertEqual(list_mine(self.app,'421234')['items'][0]['state'],'used')
+
+    def test_sapo_projection_conflicts_block(self):
+        for change in [{'price_rule_id':43},{'code':'DIFFERENT'},{'usage_count':False},{'code':None}]:
+            row=dict(code=mock_codes.CODE,price_rule_id=42,usage_count=0)
+            row.update(change)
+            with self.assertRaises(auth.Stop):
+                promo._check_discount(row,'42',mock_codes.CODE)

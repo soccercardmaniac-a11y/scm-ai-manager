@@ -503,7 +503,7 @@ export async function mount(host,options){
   stockNote.textContent='Chỉ quản trị viên xem được · Tổng '+inv.capacity+' pack · '+(data.phase==='open'?'Tự cập nhật sau mỗi 30 giây':data.phase==='soldout'?'Đã hết pack':'Đã dừng phát quà');
   if(Number.isInteger(inv.coupons?.ready)&&Number.isInteger(inv.coupons.total)){
    const {ready,total,check}=inv.coupons;
-   const issue={identity:'mã',target:'phạm vi',amount:'mệnh giá',limit:'giới hạn dùng',stack:'kết hợp',customers:'nhóm khách',start:'giờ bắt đầu',expiry:'hạn dùng',scope:'sản phẩm',minimum:'điều kiện',automatic:'loại khuyến mại',count:'danh sách mã',discount:'mã Sapo',listing:'danh sách khuyến mại',readback:'đọc mã',provider:'kết nối Sapo'};
+   const issue={identity:'mã',target:'phạm vi',amount:'mệnh giá',limit:'giới hạn dùng',stack:'kết hợp',customers:'nhóm khách',start:'giờ bắt đầu',expiry:'hạn dùng',scope:'sản phẩm',minimum:'điều kiện',automatic:'loại khuyến mại',count:'danh sách mã',discount:'nội dung mã',format:'kiểu bản ghi',missing:'trường mã',parent:'liên kết khuyến mại',uses:'số lần dùng',listing:'danh sách khuyến mại',readback:'đọc mã',provider:'kết nối Sapo'};
    stockNote.append(element('span','coupon-sync',' · Mã đã đồng bộ '+ready+'/'+total+
     (ready===total?'':issue[check]?' · Cần kiểm tra '+issue[check]:' · Đang đối soát')))
   }

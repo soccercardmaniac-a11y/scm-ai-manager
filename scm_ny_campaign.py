@@ -50,9 +50,20 @@ def _verify(rule, rid, code, start, end):
 
 
 def _check_discount(row,rid,code):
-    require(canonical_id(row.get('id')) and canonical_id(row.get('price_rule_id'))==rid
-            and row.get('code')==code and type(row.get('usage_count')) is int
-            and 0<=row['usage_count']<=1, 'discount')
+    # Called only with a single row obtained from this exact nested Sapo
+    # endpoint after the parent rule has been checked. Object IDs may be
+    # omitted in a projection. A conflicting parent or code always fails.
+    require(type(row) is dict,'format')
+    value=row.get('code')
+    require(isinstance(value,str) and value.strip(),'missing')
+    require(value.strip().upper()==code and re.fullmatch(r'SCM27[A-F0-9]{18}',code),'discount')
+    parent=row.get('price_rule_id')
+    require(parent in (None,'',0,'0') or canonical_id(parent)==rid,'parent')
+    count=row.get('usage_count')
+    if type(count) is str and count in ('0','1'):count=int(count)
+    if count is None:return None
+    require(type(count) is int and 0<=count<=1,'uses')
+    return count
 
 
 def _restore_one(api, client, ticket, rid):
@@ -155,13 +166,14 @@ def _issue(api, code, start, end):
             rows=api.read(client,sub)['discount_codes']
             require(type(rows) is list and len(rows)<=1,'review')
             if rows:
-                return codes._verify_code(rows[0],rid,code)
+                require(_check_discount(rows[0],rid,code) in (0,None),'used')
+                return True
             for value in (created,rule):
                 require(not any(value.get(k) for k in ('code','discount_code','discount_codes')),'review')
             return None
         if read() is None:
-            obj=codes._post(client,sub,'discount_code',dict(code=code))
-            require(codes._verify_code(obj,rid,code)==read(),'review')
+            codes._post(client,sub,'discount_code',dict(code=code))
+            require(read() is True,'review')
     return rid
 
 

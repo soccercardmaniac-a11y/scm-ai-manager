@@ -15,10 +15,9 @@ def _usage(api, client, row):
     try:
         codes = api.read(client, 'price_rules/' + rid + '/discount_codes.json')['discount_codes']
         if type(codes) is list and len(codes) == 1:
-            code = codes[0]
-            count = code.get('usage_count')
-            if (canonical_id(code.get('id')) and canonical_id(code.get('price_rule_id')) == rid
-                    and code.get('code') == row['code'] and type(count) is int and count >= 0):
+            from scm_ny_campaign import _check_discount
+            count = _check_discount(codes[0],rid,row['code'])
+            if count is not None:
                 return 'used' if count else 'active'
     except Exception:
         pass
