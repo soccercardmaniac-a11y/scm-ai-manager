@@ -3,7 +3,7 @@ const asset='https://scm-ai-manager.onrender.com/scm/offers.js?v=1',site='https:
 const src=fs.readFileSync(__dirname+'/../offers.js','utf8'),now=1800000000;
 const entry={id:'B123',rev:1,product:'100656459',variant:'222',title:'SCM Box',image:'javascript:alert(1)',option:'Xanh',listed:35000,price:28000,side:'buyer',state:'pending',expires:now+7200,updated:now};
 const code='SCMO'+'ABCD1234'.repeat(3);
-async function start(t,{account=false,guest=false,admin=false,as='seller',title='Toploader &amp; sleeves',en=false,stock=true,items=[],mismatch=false,cart='empty',manual=false,width=358,price=35000,sellerRole=false,policy={},hash}={}){
+async function start(t,{account=false,basket=false,guest=false,admin=false,as='seller',title='Toploader &amp; sleeves',en=false,stock=true,items=[],mismatch=false,cart='empty',manual=false,width=358,price=35000,sellerRole=false,policy={},hash}={}){
  const browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined});
  t.after(()=>browser.close());
  const page=await browser.newPage({viewport:{width,height:820}});
@@ -14,7 +14,7 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
  let current=cart;
  let enabled=policy.enabled??true,productEnabled=policy.productEnabled??true,rev=4;
  const hook='<div id="scm-offers" data-member="'+(guest?'0':'1')+'" data-customer="'+(guest?'':customer)+'" ';
- const template=account?
+ const template=basket?hook+'data-account="1" data-basket="1"></div>':account?
   '<div id="sc89"><div class="ca-nav"><ul class="ca-list"></ul></div><div class="ca-staff"><ul>'+(admin?'<li><a href="/grading?manage=1">Manage</a></li>':sellerRole?'<li><a href="/grading?manage=1&photos=1">Photos</a></li>':'')+'</ul></div></div>'+hook+' data-account="1"></div>':
   hook+'data-product="100656459" data-title="'+title+'" data-image="https://images.example.com/wrong.png"><template>'+
   '<span data-variant="111" data-price="46000" data-name="Trắng" data-stock="'+(policy.both?1:0)+'" data-available="1" data-tracked="1"></span>'+
@@ -27,7 +27,7 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
   const ok=json=>r.fulfill({headers,json});
   if(req.method()==='OPTIONS')return r.fulfill({headers,status:204});
   if(url.href===asset)return r.fulfill({headers,contentType:'text/javascript',body:src});
-  if(['/product','/account'].includes(url.pathname))return r.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8">'+template+'<script type="module" src="'+asset+'"></script>'});
+  if(['/product','/account','/cart'].includes(url.pathname))return r.fulfill({contentType:'text/html',body:'<!doctype html><meta charset="utf-8">'+template+'<script type="module" src="'+asset+'"></script>'});
   if(url.pathname==='/scm/offers/availability'){
    assert.equal(req.method(),'GET');assert.equal(url.search,'?product=100656459');
    assert.ok(!req.headers().referer&&!req.headers().cookie&&!req.postData());
@@ -36,7 +36,7 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
    return ok({enabled:enabled&&productEnabled&&!policy.paused})
   }
   if(url.pathname==='/scm/auction/v1')return ok({pages:[122222222,622222222],challenge:'c'.repeat(48)});
-  if(url.pathname==='/dau-gia')return r.fulfill({contentType:'text/html',body:'<template id="sl-proof">'+(mismatch?'4321':customer)+'.'+url.searchParams.get('page')+'.'+'a'.repeat(64)+'</template>'});
+  if(url.pathname==='/dau-gia')return r.fulfill({contentType:'text/html',body:'<template id="sl-proof">'+(mismatch||policy.mismatch?'4321':customer)+'.'+url.searchParams.get('page')+'.'+'a'.repeat(64)+'</template>'});
   if(url.pathname==='/scm/offers'){
    const d=req.postDataJSON();assert.equal(d.proof.responses.length,2);
    calls.push(d);
@@ -45,6 +45,7 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
     assert.deepEqual(query,{op:'eligibility',product:entry.product});
     return ok({now,offered:policy.offered??items.filter(i=>i.product===d.product).map(i=>i.variant)})
    }
+   if(d.op==='basket')return ok({now,items,more:false});
    if(['mine','inbox'].includes(d.op))return ok({now,owner:admin,partnerReviews:!!policy.reviewer,offerMail:policy.offerMail,
     items:d.op==='inbox'&&policy.incoming?policy.incoming:items});
    if(d.op==='offerMail'){
@@ -72,17 +73,17 @@ async function start(t,{account=false,guest=false,admin=false,as='seller',title=
    if(d.op==='create'&&policy.duplicate)return ok({error:'duplicate'});
    if(d.op==='create')return ok({now,offer:{...entry,price:d.price,title:'<img src=x> Safe as text'}});
    const first=policy.incoming?.find(o=>o.id===d.id)||items[0]||entry;
-   if(d.op==='pay')return ok({now,offer:{...first,state:'accepted',rev:d.rev},...(manual?{manual:true}:{coupon:code})});
+   if(d.op==='pay')return ok(policy.payError?{error:policy.payError}:{now,offer:{...first,state:'accepted',rev:d.rev,...policy.payChange},...(manual?{manual:true}:{coupon:policy.coupon??code})});
    const asShop=admin||policy.reviewer&&policy.incoming?.some(o=>o.id===d.id);
    const state={counter:asShop?'counter':'pending',accept:'accepted',decline:'declined',attach:'accepted'}[d.op];
    return ok({now,offer:{...first,state,rev:first.rev+1,price:d.price||first.price,manual:false,suggested:null}})
   }
-  if(url.pathname==='/cart.js')return ok(current==='empty'||current==='null'?{item_count:0,total_price:0,items:current==='null'?null:[]}:{item_count:1,total_price:35000,items:[{product_id:100656459,variant_id:current==='other'?999:222,quantity:1,line_price:35000}]});
-  if(url.pathname==='/cart/add.js'){current='same';adds.push(req.postData());return ok({})}
+  if(url.pathname==='/cart.js')return ok(policy.cart??(current==='empty'||current==='null'?{item_count:0,total_price:0,items:current==='null'?null:[]}:{item_count:1,total_price:35000,items:[{product_id:100656459,variant_id:current==='other'?999:222,quantity:1,line_price:35000}]}));
+  if(url.pathname==='/cart/add.js'){current='same';adds.push(req.postData());return policy.lostResponse?r.abort():ok({})}
   if(url.pathname==='/checkout')return r.fulfill({body:'fixture'});
   return r.abort()
  });
- await page.goto(site+(account?'/account':'/product')+(en?'?lang=en':'')+(hash??(account?'#scm-offers'+(admin&&as==='seller'?'-inbox':''):'')));
+ await page.goto(site+(basket?'/cart':account?'/account':'/product')+(en?'?lang=en':'')+(hash??(account?'#scm-offers'+(admin&&as==='seller'?'-inbox':''):'')));
  t.after(()=>assert.deepEqual(errors,[]));
  const button=name=>page.getByRole('button',{name,exact:true});
  const text=name=>page.getByText(name,{exact:true});
@@ -238,28 +239,142 @@ test('Owner replies at a valid price with exact revision. No buyer payment expos
  assert.equal(calls[1].rev,1);assert.equal(calls[1].price,31000);
  assert.equal(calls[1].id,entry.id)
 });
-test('Buyer views counter in English, accepts explicitly. Never add on acceptance or code reveal',async t=>{
- const {page,calls,adds,button,text,urls}=await start(t,{account:true,en:true,items:[{...entry,state:'counter',side:'shop'}]});
+test('Buyer accepts a counter explicitly. Verify code and add once before any navigation',async t=>{
+ const {page,calls,adds,button,text,urls,fits}=await start(t,{account:true,en:true,width:320,items:[{...entry,state:'counter',side:'shop'}],policy:{payChange:{rev:3}}});
  await button('Accept').click();assert.equal(calls.length,1);
  await button('Confirm').click();
- await button('Checkout').click();
- await text(code).waitFor();assert.equal(adds.length,0);
+ await text(code).waitFor();
+ await text('Added one item to your cart.').waitFor();
+ assert.equal(await page.locator('dialog del').textContent(),'35.000₫');
+ assert.equal(await page.locator('dialog .number').textContent(),'28.000₫');
+ assert.equal(await fits(),true);
+ assert.deepEqual(adds,['quantity=1&variantId=222']);
+ assert.deepEqual(calls.map(c=>[c.op,c.rev]),[['mine',undefined],['accept',1],['pay',2]]);
+ assert.ok(!urls.some(url=>url.includes('/checkout')));
+ assert.equal(await page.evaluate(()=>localStorage.length+sessionStorage.length),0);
  await button('Continue to checkout').click();
  await page.waitForURL(site+'/checkout');
- assert.deepEqual(calls.map(c=>c.op),['mine','accept','pay']);
- assert.deepEqual(adds,['quantity=1&variantId=222']);assert.ok(!urls.some(url=>url.includes(code)))
+ assert.deepEqual(calls.map(c=>c.op),['mine','accept','pay','pay']);
+ assert.equal(calls.at(-1).rev,3);
+ assert.deepEqual(adds,['quantity=1&variantId=222']);assert.ok(!urls.some(url=>url.includes(code)));
+ assert.ok(!JSON.stringify(calls).includes(code))
+});
+test('Native cart displays a verified offer with struck list price and reuses a matching item',async t=>{
+ const {page,button,adds,text,calls,urls}=await start(t,{basket:true,cart:'same',items:[{...entry,state:'accepted'}]});
+ await button('Thanh toán').waitFor();
+ assert.equal(await page.locator('#scm-offers del').first().textContent(),'35.000₫');
+ await text('28.000₫').first().waitFor();
+ assert.deepEqual(calls.map(c=>c.op),['basket']);
+ assert.deepEqual(adds,[]);
+ assert.equal(await text(code).count(),0);
+ await button('Thanh toán').click();
+ await text(code).waitFor();
+ assert.equal(new URL(page.url()).pathname,'/cart');
+ await button('Tiếp tục thanh toán').click();
+ await page.waitForURL(site+'/checkout');
+ assert.deepEqual(calls.map(c=>c.op),['basket','pay','pay']);
+ assert.deepEqual(adds,[]);
+ assert.ok(!urls.some(url=>url.includes(code)))
+});
+test('Restored offer appears as a basket without mutations until checkout. Do not re-add if removed',async t=>{
+ const policy={}, {page,button,adds,text,calls,urls}=await start(t,{policy,account:true,items:[{...entry,state:'accepted'}]});
+ await text('Giỏ hàng đã chốt').waitFor();
+ assert.equal(await page.locator('article del').textContent(),'35.000₫');
+ assert.deepEqual(calls.map(c=>c.op),['mine']);
+ assert.equal(urls.some(url=>url.includes('/cart')),false);
+ await button('Thanh toán').click();
+ await text(code).waitFor();
+ assert.deepEqual(adds,['quantity=1&variantId=222']);
+ policy.cart={items:[],item_count:0,total_price:0};
+ await button('Tiếp tục thanh toán').click();
+ await text('Xem giỏ hàng').waitFor();
+ assert.equal(await text(code).count(),0);
+ assert.equal(await button('Tiếp tục thanh toán').count(),0);
+ assert.equal(adds.length,1);
+ assert.ok(page.url().includes('/account'))
+});
+test('Do not retry an uncertain write. Reopening reuses the verified line',async t=>{
+ const policy={lostResponse:true}, {button,adds,text}=await start(t,{policy,account:true,items:[{...entry,state:'accepted'}]});
+ await button('Thanh toán').click();
+ await text('Xem giỏ hàng').waitFor();
+ assert.equal(await text(code).count(),0);assert.equal(adds.length,1);
+ await button('Quay lại').click();
+ await button('Thanh toán').click();
+ await text(code).waitFor();
+ assert.equal(adds.length,1)
+});
+test('Block stale product, invalid code, discounts, gift stacking and malformed empty carts before writes',async t=>{
+ const policy={}, {page,button,adds,text,urls}=await start(t,{policy,account:true,items:[{...entry,state:'accepted'}]});
+ for(const change of [{product:'333'},{listed:31000},{rev:4},{expires:now-1},{state:'review'},{}]){
+  policy.payChange=change;
+  if(!Object.keys(change).length)policy.coupon='BAD';
+  await button('Thanh toán').click();
+  await page.getByText(/Giá hoặc trạng thái vừa thay đổi/).waitFor();
+  await button('Trả giá của tôi').click()
+ }
+ assert.equal(urls.some(url=>url.includes('/cart')),false);
+ delete policy.coupon;
+ for(const extra of [{gift_cards:[{amount:1500}]},{discount_codes:['X']},{item_count:null},{discount_amount:1000}]){
+  policy.cart={item_count:0,total_price:0,items:[],...extra};
+  await button('Thanh toán').click();
+  await text('Xem giỏ hàng').waitFor();
+  assert.equal(await text(code).count(),0);
+  await button('Quay lại').click()
+ }
+ assert.equal(adds.length,0)
+});
+test('Cart lock contention and a changed account cannot expose a code or mutate a cart',async t=>{
+ const policy={}, {page,button,adds,text}=await start(t,{policy,account:true,items:[{...entry,state:'accepted'}]});
+ await button('Thanh toán').waitFor();
+ await page.evaluate(()=>new Promise(locked=>{
+  navigator.locks.request('scm-win-checkout',()=>new Promise(done=>{window.releaseCart=done;locked()}))
+ }));
+ await button('Thanh toán').click();
+ await text('Xem giỏ hàng').waitFor();
+ assert.equal(await text(code).count(),0);
+ await page.evaluate(()=>window.releaseCart());
+ await button('Quay lại').click();
+ await button('Thanh toán').waitFor();
+ policy.mismatch=true;
+ await button('Thanh toán').click();
+ await page.getByText(/Tài khoản đã thay đổi/).waitFor();
+ assert.equal(await text(code).count(),0);
+ assert.equal(adds.length,0)
+});
+test('Review and stale checkout hide any revealed code and never submit',async t=>{
+ const policy={}, {page,button,adds,text,urls}=await start(t,{policy,account:true,items:[{...entry,state:'accepted'}]});
+ await button('Thanh toán').click();
+ await text(code).waitFor();
+ policy.payError='review';
+ await button('Tiếp tục thanh toán').click();
+ await page.getByText(/SCM đang kiểm tra/).waitFor();
+ assert.equal(await text(code).count(),0);
+ assert.equal(await button('Tiếp tục thanh toán').count(),0);
+ assert.equal(urls.some(url=>url.includes('/checkout')),false);
+ assert.equal(adds.length,1)
+});
+test('Owner distinguishes review without order from an existing Sapo order. Shop acceptance has no cart side effects',async t=>{
+ const {page,button,calls,urls}=await start(t,{account:true,admin:true,items:[entry,{...entry,id:'B2',state:'review'},{...entry,id:'B3',state:'review',order:'123'}]});
+ await page.getByText(/Chưa có đơn liên kết/).waitFor();
+ await page.getByText(/Đã có đơn Sapo/).waitFor();
+ await button('Chấp nhận').click();await button('Xác nhận').click();
+ await page.locator('article .pill.accepted').waitFor();
+ assert.equal(await page.locator('article del').count(),0);
+ assert.deepEqual(calls.map(c=>c.op),['inbox','accept']);
+ assert.equal(urls.some(url=>url.includes('/cart')),false)
 });
 test('A zero-count empty cart can omit the items array',async t=>{
  const {page,button,adds}=await start(t,{cart:'null',account:true,items:[{...entry,state:'accepted'}]});
  await button('Thanh toán').click();await button('Tiếp tục thanh toán').click();
  await page.waitForURL(site+'/checkout');assert.equal(adds.length,1);
 });
-test('Foreign cart stays intact and code fits narrow display',async t=>{
+test('Foreign cart stays intact and no private code is revealed',async t=>{
  const {page,button,text,adds,fits}=await start(t,{cart:'other',account:true,width:320,items:[{...entry,state:'accepted'}]});
- await button('Thanh toán').click();await text(code).waitFor();
- assert.equal(await fits(),true);
- await button('Tiếp tục thanh toán').click();
+ await button('Thanh toán').click();
  await text('Xem giỏ hàng').waitFor();
+ assert.equal(await fits(),true);
+ assert.equal(await text(code).count(),0);
+ assert.equal(await button('Tiếp tục thanh toán').count(),0);
  assert.equal(adds.length,0);assert.ok(page.url().includes('/account'))
 });
 test('Existing identical line is reused and mismatch in signed buyer prevents all account API calls',async t=>{

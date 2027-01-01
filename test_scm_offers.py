@@ -77,6 +77,21 @@ class Offers(unittest.TestCase):
         if paid:o.update(financial_status='paid',paid_on=iso(self.t))
         return o
 
+    def test_basket_visible_only_to_signed_buyer_and_does_not_issue(self):
+        self.assertEqual(self.call(self.actor,'basket')['items'],[])
+        r=self.accept()
+        self.assertEqual(self.call(self.alt,'basket')['items'],[])
+        with self.assertRaises(Stop):
+            self.call(self.alt,'basket',cid=self.actor)
+        basket=self.call(self.actor,'basket')
+        self.assertFalse(basket['more'])
+        self.assertEqual([item['id'] for item in basket['items']],[r['id']])
+        self.assertTrue({'code','coupon','customer','suggested','tag'}.isdisjoint(basket['items'][0]))
+        self.assertNotIn('SCMO',json.dumps(basket))
+        self.t+=43200
+        self.assertEqual(self.call(self.actor,'basket')['items'],[])
+        self.assertEqual(self.api.posts,[])
+
     def test_counter_round_and_acceptance_require_the_other_side(self):
         r=self.new()
         self.assertNotIn('customer',r)

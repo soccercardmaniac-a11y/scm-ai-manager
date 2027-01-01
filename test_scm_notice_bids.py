@@ -141,7 +141,11 @@ class Offers(Feed, unittest.TestCase):
     def test_offer_revision_actor_price_and_hidden_coupon(self):
         first = self.new()
         counter = self.call(desk.OWNER, 'counter', first, price=31000)['offer']
-        last = self.call(self.actor, 'counter', counter, price=29000)['offer']
+        # Older conversations allowed another buyer bid. Keep their history
+        # visible without reopening that action in the current controller.
+        with self.db.tx() as tx:
+            tx.do("UPDATE scma_buy_offer SET state='pending',side='buyer',price=29000,rev=rev+1 WHERE id=?",counter['id'])
+            last = scm_offers._event(tx,self.actor,'counter',counter['id'])
         self.call(desk.OWNER, 'accept', last)
         notices_for_me = self.read(self.actor)
         self.assertEqual(self.titles(self.actor), [
@@ -154,13 +158,24 @@ class Offers(Feed, unittest.TestCase):
         self.assertEqual(self.read(self.alt), [])
         self.assertEqual(self.read(desk.OWNER,owner=True), [])
 
+    def test_resolved_code_does_not_still_say_under_review(self):
+        offer=self.call(desk.OWNER,'accept',self.new())['offer']
+        with self.db.tx() as tx:
+            tx.do("UPDATE scma_buy_offer SET state='review',issue='review',rev=rev+1 WHERE id=?",offer['id'])
+            scm_offers._event(tx,self.actor,'issue_review',offer['id'])
+        self.assertIn('Shop đang kiểm tra mã ưu đãi',self.titles(self.actor))
+        with self.db.tx() as tx:
+            tx.do("UPDATE scma_buy_offer SET state='accepted',issue='ready',rev=rev+1 WHERE id=?",offer['id'])
+            scm_offers._event(tx,'sapo','issue_ready',offer['id'])
+        self.assertEqual(self.titles(self.actor),['Shop đã chấp nhận đề nghị','Đã gửi đề nghị trả giá'])
+
     def test_decline_differentiates_sides(self):
         self.call(desk.OWNER, 'decline', self.new())
         self.assertEqual(self.titles(self.actor)[0], 'Shop đã từ chối đề nghị')
         self.t += 1
-        counter = self.call(desk.OWNER, 'counter', self.new(), price=33000)['offer']
-        self.call(self.actor, 'decline', counter)
-        self.assertEqual(self.titles(self.actor)[0], 'Bạn đã từ chối giá của shop')
+        counter = self.call(desk.OWNER, 'counter', self.new(self.alt), price=33000)['offer']
+        self.call(self.alt, 'decline', counter)
+        self.assertEqual(self.titles(self.alt)[0], 'Bạn đã từ chối giá của shop')
 
     def test_historical_withdrawal_remains_visible(self):
         oid = self.new()['id']
@@ -177,9 +192,9 @@ class Offers(Feed, unittest.TestCase):
         self.assertEqual(self.read(desk.OWNER, owner=True), [])
         self.call(self.actor, 'mine')
         self.assertEqual(self.read(self.actor, self.t), original)
-        self.call(desk.OWNER, 'accept', self.new())
+        self.call(desk.OWNER, 'accept', self.new(self.alt))
         self.t += scm_offers.PAY_WINDOW
-        self.assertEqual(self.titles(self.actor, self.t), ['Mức giá đã chốt hết hiệu lực'])
+        self.assertEqual(self.titles(self.alt, self.t), ['Mức giá đã chốt hết hiệu lực'])
 
     def test_inbox_rechecks_exact_active_warehouse_and_revocation(self):
         self.new()

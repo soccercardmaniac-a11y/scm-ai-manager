@@ -7,6 +7,7 @@ This adapter never changes catalog prices and never retries a write.
 """
 from datetime import datetime, timezone
 import re
+import httpx
 
 from scm_evidence import canonical_id, instant, vnd
 from scm_identity import ADMIN, Stop, require
@@ -65,14 +66,49 @@ def _verify_rule(rule, rid, code, variant, discount, now, expires):
         require(rule.get(field, False) is False, 'review')
     if 'code' in rule:
         require(rule['code'] in (None, '', code), 'review')
+    if 'times_used' in rule:
+        require(type(rule['times_used']) is int and rule['times_used']==0,'review')
+    if 'status' in rule:
+        require(rule['status'] in ('active','enabled','running','ongoing'),'review')
+    require(rule.get('suggest_enabled',False) is False,'review')
+    if 'combines_with' in rule:
+        flags=rule['combines_with']
+        require(type(flags) is dict and all(v is False for v in flags.values()),'review')
 
 
 def _verify_code(voucher, rid, code):
+    # Only for /price_rules/{verified rid}/discount_codes.json. Sapo Web
+    # omits the redundant parent ID on this nested endpoint. A conflicting
+    # or explicitly null parent is never accepted.
     vid = canonical_id(voucher.get('id'))
-    require(vid and canonical_id(voucher.get('price_rule_id')) == rid
+    require(vid and canonical_id(voucher.get('price_rule_id',rid)) == rid
             and voucher.get('code') == code and type(voucher.get('usage_count')) is int
             and voucher['usage_count'] == 0, 'review')
     return vid
+
+
+def _read(api,c,path):
+    # Retry only a lost read. A failed POST must never trigger another write.
+    try:
+        return api.read(c,path)
+    except httpx.TransportError:
+        return api.read(c,path)
+
+
+def readback(api,c,*,rid,code,variant,discount,now,expires,created=None):
+    require(canonical_id(rid)==rid and rid,'review')
+    path='price_rules/'+rid
+    rule=_read(api,c,path+'.json')['price_rule']
+    _verify_rule(rule,rid,code,variant,discount,now,expires)
+    rows=_read(api,c,path+'/discount_codes.json')['discount_codes']
+    require(type(rows) is list and len(rows)<=1,'review')
+    if rows:
+        return _verify_code(rows[0],rid,code)
+    # Only issue() may attach a code, and only to its just-created rule.
+    require(created is not None,'review')
+    for row in (created,rule):
+        require(not any(row.get(k) for k in ('code','discount_codes','discount_code')),'review')
+    return None
 
 
 def issue(api, c, *, code, variant, discount, now, expires):
@@ -91,25 +127,11 @@ def issue(api, c, *, code, variant, discount, now, expires):
         created = _post(c, 'price_rules.json', 'price_rule', request)
         rid = canonical_id(created.get('id'))
         require(rid and created.get('title', code) == code, 'review')
-        path = 'price_rules/' + rid
-        code_path = path + '/discount_codes.json'
-
-        def verify():
-            rule = api.read(c, path + '.json')['price_rule']
-            _verify_rule(rule, rid, code, variant, discount, now, expires)
-            rows = api.read(c, code_path)['discount_codes']
-            require(type(rows) is list and len(rows) <= 1, 'review')
-            if rows:
-                return _verify_code(rows[0], rid, code)
-            # If the provider reports an attached code but the list has not
-            # caught up, never create a second one.
-            for row in (created, rule):
-                require(not any(row.get(k) for k in ('code', 'discount_codes', 'discount_code')), 'review')
-            return None
-
-        if verify() is None:
+        code_path = 'price_rules/' + rid + '/discount_codes.json'
+        scope=dict(rid=rid,code=code,variant=variant,discount=discount,now=now,expires=expires)
+        if readback(api,c,created=created,**scope) is None:
             voucher = _post(c, code_path, 'discount_code', dict(code=code))
-            require(_verify_code(voucher, rid, code) == verify(), 'review')
+            require(_verify_code(voucher, rid, code) == readback(api,c,**scope), 'review')
         return rid
     except Stop as exc:
         if exc.reason == 'manual':

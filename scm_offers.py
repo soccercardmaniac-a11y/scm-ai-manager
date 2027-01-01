@@ -47,7 +47,7 @@ CREATE TABLE IF NOT EXISTS scma_buy_event(
  action TEXT NOT NULL, price INTEGER NOT NULL, PRIMARY KEY(offer,rev),
  FOREIGN KEY(offer) REFERENCES scma_buy_offer(id))
 """
-FEATURES = {'mine','inbox','eligibility','create','accept','decline','counter','pay','attach','settings','configure','offerMail'}
+FEATURES = {'mine','basket','inbox','eligibility','create','accept','decline','counter','pay','attach','settings','configure','offerMail'}
 
 ORDER_ID = re.compile(r'[a-f0-9]{24}')
 
@@ -384,6 +384,13 @@ def handle(secret,engine,data):
         require(scm_desk.ready(engine),'offline',503)
         auth.throttle('buyoffer-write:'+actor,48)
         return _configure(engine,actor,data)
+    if op=='basket':
+        require(set(data)=={'op','proof'})
+        with engine.db.tx() as tx:
+            now=engine.db.now()
+            rows=tx.rows("""SELECT * FROM scma_buy_offer WHERE cid=? AND state='accepted'
+                       AND expires>? AND oid IS NULL ORDER BY expires,id LIMIT ?""",actor,now,PAGE+1)
+        return dict(now=now,items=[_public(r) for r in rows[:PAGE]],more=len(rows)>PAGE)
     if op in ('mine','inbox'):
         require(data.keys()<={'op','proof','offset'})
         return _list(engine.db,actor,owner,op=='inbox',data.get('offset',0))
@@ -410,42 +417,69 @@ def handle(secret,engine,data):
     return _act(engine,actor,owner,data)
 
 
-def _inspect_voucher(engine):
-    # Short lived, read-only compatibility check. Only emit schema and predicates.
-    if not 1798816560 < time.time() < 1798824000:return
-    try:
-        api=engine.provider
-        with engine.db.tx() as tx:
-            rows=tx.rows("""SELECT * FROM scma_buy_offer WHERE title LIKE '%Gvardiol%'
-                        AND price=250000 AND listed=300000 AND issued>=? AND issued<?""",1798816500,1798816560)
-        require(len(rows)==1,'count')
-        r=rows[0]
-        with api.client() as c:
-            obj=api.read(c,'price_rules/2322530.json')['price_rule']
-            key=r['code']
-            def shape(o):
-                return {k:v if type(v) in (int,bool,float) and k not in ('id','price_rule_id') else
-                        'null' if v is None else 'match' if v==key else 'empty' if v in ('',[],{}) else
-                        'zero' if v=='0' else type(v).__name__ for k,v in o.items() if re.fullmatch('[a-z_]{1,48}',k)}
-            print('SCM RULE CHECK',r['state'],r['issue'],r['oid'] is None,r['rule'] is None,
-                  r['issued']-r['agreed'],r['expires']-r['agreed'],shape(obj),flush=True)
-            check=dict(target_type='line_item',target_selection='entitled',allocation_method='across',
-                       value_type='fixed_amount',customer_selection='all',entitled_variant_ids=[int(r['variant'])])
-            print('SCM RULE MATCH',{k:obj.get(k)==v for k,v in check.items()},str(obj.get('value')) in
-                  ('-50000','-50000.0','-50000.00'),obj.get('prerequisite_subtotal_range') in
-                  ({'greater_than_or_equal_to':'0.00'},{'greater_than_or_equal_to':0},{'greater_than_or_equal_to':'0'}),
-                  [codes.instant(obj.get(k))-r[f] for k,f in (('starts_on','issued'),('starts_at','issued'),
-                  ('ends_on','expires'),('ends_at','expires')) if obj.get(k)],flush=True)
-            attached=api.read(c,'price_rules/2322530/discount_codes.json')['discount_codes']
-            print('SCM RULE ATTACH',len(attached),[shape(o) for o in attached[:1]],
-                  [canonical_id(o.get('price_rule_id'))=='2322530' for o in attached[:1]],flush=True)
-            recent=api._find_orders(c,5,1,'id,created_on,discount_codes,line_items')
-            print('SCM RULE ORDER',len(recent),all(0<codes.instant(o.get('created_on'))<r['agreed'] for o in recent),flush=True)
-    except Exception as exc:print('SCM RULE STOP',type(exc).__name__,flush=True)
+def _restore_checkout(engine):
+    """Single repair of a reviewed payment, using only existing Sapo records."""
+    db,api=engine.db,engine.provider
+    start,rid=1798816500,'2322530'
+    if not start+60<=db.now()<start+PAY_WINDOW:return
+    with db.tx() as tx:
+        matches=tx.rows("""SELECT * FROM scma_buy_offer WHERE title LIKE '%Gvardiol%'
+                    AND title LIKE '%A-JV%' AND listed=300000 AND price=250000
+                    AND agreed>=? AND issued<?""",start,start+60)
+        require(len(matches)==1,'candidate')
+        row=matches[0]
+        if row['state']!='review' or row['issue']!='review':return
+        require(row['oid'] is None and row['rule'] is None and row['issued']>=row['agreed']
+                and row['expires']==row['agreed']+PAY_WINDOW and receipts.CODE.fullmatch(row['code'])
+                and row['tag']==receipts.tag(row['code']),'identity')
+        require(tx.one("""SELECT 1 FROM scma_buy_event WHERE offer=? AND rev=?
+                     AND action='issue_review' AND actor=?""",row['id'],row['rev'],row['cid']),'history')
+    info=_listing(engine,row['product'],row['variant'],row['cid'])
+    require(all(info[k]==row[k] for k in ('title','option','listed')),'listing')
+    with api.client() as c:
+        # The filtered orders feed can be spuriously empty on Sapo Web.
+        recent=api.read(c,'orders.json',limit=50,page=1)['orders']
+        require(type(recent) is list and 0<len(recent)<=50
+                and any(0<codes.instant(o.get('created_on'))<row['agreed'] for o in recent),'coverage')
+        for order in recent:
+            stamp=codes.instant(order.get('created_on'))
+            require(stamp>0,'date')
+            if stamp<row['agreed']:continue
+            require(receipts.marker(order) not in (row['tag'],'multiple') and order.get('line_items')
+                    and all(canonical_id(i.get('variant_id')) not in (None,row['variant'])
+                            for i in order['line_items']),'order')
+        rule=api.read(c,'price_rules/'+rid+'.json')['price_rule']
+        if rule.get('status') not in ('active','enabled','running','ongoing') or not all(
+                x is False for x in rule.get('combines_with',{}).values()):
+            status=rule.get('status')
+            print('SCM OFFER REPAIR policy',status if re.fullmatch('[a-z_]{1,22}',str(status)) else 'other',
+                  {k:(v if type(v) is bool else 'null' if v is None else 'empty' if v in ([],{},'')
+                   else type(v).__name__) for k,v in rule.get('combines_with',{}).items()
+                   if re.fullmatch('[a-z_]{1,45}',k)},flush=True)
+            return
+        require(rule.get('times_used')==0 and rule.get('suggest_enabled') is False,'unused')
+        codes.readback(api,c,rid=rid,code=row['code'],variant=row['variant'],
+                       discount=row['listed']-row['price'],now=row['issued'],expires=row['expires'])
+    with db.tx() as tx:
+        now=db.now()
+        require(tx.one('SELECT * FROM scma_buy_offer WHERE id=?',row['id'])==row,'changed')
+        busy=tx.one("""SELECT COUNT(*) AS n FROM scma_buy_offer WHERE variant=? AND
+                       ((state='accepted' AND expires>?) OR (state='ordered' AND oid IS NULL))""",
+                    row['variant'],now)['n']
+        require(busy<info['stock'] and not tx.one('SELECT 1 FROM scma_buy_offer WHERE rule=?',rid),'stock')
+        require(tx.do("""UPDATE scma_buy_offer SET state='accepted',issue='ready',rule=?,rev=rev+1,updated=?
+                 WHERE id=? AND rev=? AND state='review' AND issue='review' AND oid IS NULL AND expires>?""",
+                 rid,now,row['id'],row['rev'],now).rowcount==1,'changed')
+        tx.do("INSERT INTO scma_buy_event VALUES(?,?,'sapo',?,'issue_ready',?)",
+              row['id'],row['rev']+1,now,row['price'])
+    with db.tx() as tx:
+        saved=tx.one('SELECT * FROM scma_buy_offer WHERE id=?',row['id'])
+        require(saved==dict(row,state='accepted',issue='ready',rule=rid,rev=row['rev']+1,updated=now),'verify')
+        require(_public(saved)['state']=='accepted' and _public(saved,True)['state']=='accepted','display')
+    print('SCM OFFER REPAIR verified accepted ready unchanged_expiry existing_unused_code',flush=True)
 
 
 def preflight(engine):
-    _inspect_voucher(engine)
     try:
         with engine.provider.client() as c:ok=codes.probe(engine.provider,c)
         engine.offers_auto=ok
@@ -453,6 +487,13 @@ def preflight(engine):
     except Exception:
         engine.info['offers']='unknown'
     print('SCM BUY OFFERS',engine.info['offers'],flush=True)
+    try:
+        if engine.offers_auto:
+            with catalog._PRODUCT_LOCK:_restore_checkout(engine)
+    except Stop as exc:
+        print('SCM OFFER REPAIR stopped',exc.reason if exc.reason in ('candidate','identity','history','listing',
+              'coverage','date','order','unused','review','changed','stock','verify','display','unavailable') else 'check',flush=True)
+    except Exception as exc:print('SCM OFFER REPAIR stopped',type(exc).__name__,flush=True)
     # During the bounded rollout, confirm the same variant lookup and price
     # checks as a shopper, without creating an offer, order or discount.
     try:

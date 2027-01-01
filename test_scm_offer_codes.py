@@ -106,6 +106,24 @@ class VoucherTest(unittest.TestCase):
         self.assertEqual(self.issue(), '42')
         self.assertEqual(len(self.api.writes), 1)
 
+    def test_nested_code_without_redundant_parent(self):
+        for attach in (True,False):
+            self.api=Fake()
+            self.api.attach=attach
+            self.api.before=self.api.after=dict(status='active',times_used=0,suggest_enabled=False,
+                                                combines_with={'order_discounts':False})
+            self.api.voucher=lambda code: dict(id=67,code=code,usage_count=0)
+            self.assertEqual(self.issue(),'42')
+            self.assertEqual(len(self.api.writes),1 if attach else 2)
+
+    def test_readback_never_issues_when_missing(self):
+        self.assertEqual(self.issue(),'42')
+        self.api.vouchers=[]
+        with self.assertRaises(Stop):
+            codes.readback(self.api,self.api,rid='42',code=CODE,variant='321',
+                           discount=3000,now=NOW,expires=NOW+43200)
+        self.assertEqual(len(self.api.writes),2)
+
     def test_invalid_input_never_reaches_sapo(self):
         for bad in (dict(code='SMALL'), dict(code='abc$' * 12), dict(variant=True),
                     dict(variant='042'), dict(discount=-1), dict(discount=True),
@@ -125,7 +143,9 @@ class VoucherTest(unittest.TestCase):
                        dict(once_per_customer=False),dict(exclude_type=False),dict(exclude_type=None),
                        dict(customer_selection='prerequisite'),dict(prerequisite_saved_search_ids=[12]),
                        dict(starts_at=None),dict(ends_at=None),dict(ends_on='2029-01-01T00:00:00Z'),
-                       dict(automatic=True),dict(combinable=True),dict(code=CODE)):
+                       dict(automatic=True),dict(combinable=True),dict(code=CODE),
+                       dict(status='disabled'),dict(suggest_enabled=True),
+                       dict(times_used=1),dict(times_used=False),dict(combines_with={'order_discounts':True})):
             with self.subTest(change=change):
                 self.api = Fake()
                 self.api.before = change
@@ -137,7 +157,8 @@ class VoucherTest(unittest.TestCase):
         self.denied()
         self.assertEqual(len(self.api.writes), 2)
         for change in (dict(code=CODE+'X'),dict(price_rule_id='21'),dict(id=77),
-                       dict(usage_count=1),dict(usage_count=None)):
+                       dict(usage_count=1),dict(usage_count=None),dict(usage_count='0'),
+                       dict(usage_count=False),dict(price_rule_id=None),dict(id=None)):
             with self.subTest(change=change):
                 self.api = Fake()
                 self.api.code_changes = change

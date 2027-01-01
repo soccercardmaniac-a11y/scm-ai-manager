@@ -149,6 +149,7 @@ def _offers(tx, cid, since, now):
         FROM scma_buy_offer o JOIN scma_buy_event e ON e.offer=o.id
         WHERE o.cid=? AND o.updated>=? AND e.at BETWEEN ? AND ?
           AND e.action NOT IN ('ordered','paid','cancelled','issue_ready')
+          AND NOT (e.action='issue_review' AND COALESCE(o.issue,'')='ready')
         ORDER BY e.at DESC,e.rev DESC,o.id DESC LIMIT ?""", cid, since, since, now, LIMIT)
     for row in events:
         action, mine = row['action'], row['mine']

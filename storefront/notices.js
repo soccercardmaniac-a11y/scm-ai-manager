@@ -19,6 +19,16 @@
  }
  update(0);
  if(!/^[1-9]\d{0,18}$/.test(account||''))return;
+ // Signed-in pages already load this module. Mount negotiated prices next to
+ // auction wins without modifying Sapo's native totals, cart form or checkout.
+ const wins=document.getElementById('scm-wins');
+ if(/^\/cart\/?$/.test(location.pathname)&&wins?.dataset.account===account&&!document.getElementById('scm-offers')){
+  const slot=document.createElement('div');
+  slot.id='scm-offers';
+  Object.assign(slot.dataset,{account:'1',member:'1',basket:'1',customer:account});
+  wins.before(slot);
+  import(api+'offers.js?v=1').catch(()=>slot.remove())
+ }
  for(const a of [bell,shortcut]){
   a.setAttribute('aria-haspopup','dialog');
   a.addEventListener('click',event=>{
