@@ -1079,13 +1079,13 @@ function mountBasket(){
   f.append(cartLink(t('Tiếp tục mua sắm','Continue shopping'),'/'),cartLink(mine,'/account#scm-offers'),cartLink(t('Kho Keep Stack','Keep Stack'),'/dau-gia?kho=1'));
   return f
  };
- function mounted(){
+ function mounted(loadingOnly=false){
   if(!css.isConnected){
    css.textContent='.main-cart-page:not(:has(#scm-offers)),.main-cart-page:has(#scm-offers) :is(.cartpcstyle,.cart-mobile,.cart-empty,.title-cart,.cart-page):not(:has(#scm-offers)),#scm-wins>:not(#sw-list),#scm-wins #sw-list>:not(details),#scm-wins:not(:has(#sw-list>details)){display:none!important}#scm-wins:has(#sw-list>details){max-width:1090px;margin:0 auto 18px;padding:0 12px}';
    document.head.append(css)
   }
   history();
-  if(location.hash==='#scm-wins'||prefer){
+  if(!loadingOnly&&(location.hash==='#scm-wins'||prefer&&location.hash.startsWith('#offer-'))){
    const u=new URL(location.href);u.hash='';window.history.replaceState(window.history.state,'',u);
   }
  }
@@ -1099,7 +1099,12 @@ function mountBasket(){
   loading?.abort();clearTimeout(next);
   const ctrl=loading=new AbortController(),{signal}=ctrl;
   const timer=setTimeout(()=>ctrl.abort(),20000);
-  if(!current)area.replaceChildren(node('p',checking,'note'));
+  if(!current){
+   mounted(true);
+   const heading=node('h1',cartName),text=node('p',checking,'note');
+   text.setAttribute('role','status');
+   area.replaceChildren(heading,text)
+  }
   try{
    const [basket,view,cart]=await Promise.all([
     proofForAccount(signal).then(proof=>post('offers',{op:'basket',proof},signal)),
@@ -1129,9 +1134,10 @@ function mountBasket(){
    if(ctrl!==loading||acting||opened)return;
    current=null;version='';
    const [head]=heads();
-   area.replaceChildren(head,node('p',['session','changed'].includes(e.message)?error[e.message]:messages.verify,'uc-status'),foot());
+   const retry=btn(refreshText,()=>refresh(true),'link');
+   area.replaceChildren(e.message==='changed'?head:retry,node('p',['session','changed'].includes(e.message)?error[e.message]:messages.verify,'uc-status'),foot());
    if(e.message==='changed'){hasChoices=true;mounted()}
-   if(e.message==='session')css.remove()
+   if(e.message!=='changed')css.remove()
   }finally{clearTimeout(timer);if(loading===ctrl)loading=null}
  }
  async function act(work,status){
@@ -1289,7 +1295,7 @@ function mountBasket(){
   const units=retail.reduce((n,r)=>n+Number(r.l.quantity),0);
   const available=units+deals.length+active.length;
   for(const badge of document.querySelectorAll('.s-bag .count_item_pr'))badge.textContent=String(available);
-  counter.textContent=available?t(available+' món',available+' items'):'';
+  counter.textContent=available?' '+t(available+' món',available+(available===1?' item':' items')):'';
   area.replaceChildren(head);
   if(!list.childElementCount&&!state.more){
    area.append(node('p',t('Giỏ hàng của bạn đang trống.','Your cart is empty.'),'empty'),foot());return

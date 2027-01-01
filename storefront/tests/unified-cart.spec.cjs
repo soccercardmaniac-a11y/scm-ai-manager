@@ -217,11 +217,13 @@ test('Sapo applying the wrong amount must not expose checkout at the wrong price
 
 // Exercise the production loader, the previous theme's DOM and the native
 // cart endpoint together, including the normal purchase-only path.
-async function mounted(t,{offers=[],sale=false,lots=[]}={}){
+async function mounted(t,{offers=[],sale=false,lots=[],loadingCheck=false}={}){
  const browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined});
  t.after(()=>browser.close());
  const page=await browser.newPage({viewport:{width:320,height:850},serviceWorkers:'block'});
  const errors=[],writes=[],ops=[];
+ let release;
+ const pending=new Promise(done=>{release=done});
  let goods=[structuredClone(ordinary)];
  const headers={'Access-Control-Allow-Origin':shop,'Access-Control-Allow-Headers':'content-type','Access-Control-Allow-Methods':'POST,OPTIONS'};
  page.setDefaultTimeout(4500);
@@ -244,7 +246,7 @@ async function mounted(t,{offers=[],sale=false,lots=[]}={}){
    const op=req.postDataJSON().op;ops.push(op);
    if(op==='challenge')return ok({challenge:'f'.repeat(48),pages:[122222222,622222222]});
    if(op==='view')return ok({now,verified:true,lots});
-   if(op==='basket')return ok({now,items:offers,more:false})
+   if(op==='basket'){if(loadingCheck)await pending;return ok({now,items:offers,more:false})}
   }
   if(path==='/cart.js'){
    const quantity=goods[0]?.quantity||0,price=sale?27000:35000;
@@ -265,6 +267,15 @@ async function mounted(t,{offers=[],sale=false,lots=[]}={}){
  t.after(()=>assert.deepEqual(errors,[]));
  await page.goto(shop+'/cart');
  const cart=page.locator('#scm-offers');
+ if(loadingCheck){
+  try{
+   await cart.getByText('Đang kiểm tra giỏ hàng…').waitFor();
+   assert.equal(await page.locator('#scm-wins h2').isVisible(),false);
+   assert.equal(await page.locator('.main-cart-page').isVisible(),false);
+   assert.equal(await page.getByRole('heading',{level:1}).count(),1);
+   assert.equal(await page.getByRole('button',{name:'Thanh toán'}).count(),0)
+  }finally{release()}
+ }
  await cart.locator('.uc-row[data-kind=retail]').waitFor();
  assert.equal(await page.getByRole('heading',{level:1}).count(),1);
  assert.equal(await page.locator('#scm-wins h2').isVisible(),false);
@@ -308,4 +319,9 @@ test('An existing pending win does not enter the new total and keeps the receipt
  assert.equal(await cart.locator('.uc-total').innerText(),'35.000₫');
  assert.equal(await cart.locator('[data-kind=win] input').isDisabled(),true);
  assert.equal(await cart.getByRole('button',{name:'Mở lại đơn thanh toán'}).count(),1);assert.deepEqual(writes,[])
+});
+test('The legacy section and native full-price action stay hidden while loading customer prices',async t=>{
+ const {page,cart}=await mounted(t,{offers:[deal],loadingCheck:true});
+ assert.equal(await page.getByRole('button',{name:'Thanh toán'}).count(),1);
+ assert.equal(await cart.locator('.uc-total').innerText(),'115.000₫')
 });

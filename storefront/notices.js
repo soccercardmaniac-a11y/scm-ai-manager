@@ -35,8 +35,16 @@
   const slot=document.createElement('div');
   slot.id='scm-offers';
   Object.assign(slot.dataset,{account:'1',member:'1',basket:'1',customer:account});
-  wins.before(slot);
-  import(api+'offers.js?v=2').catch(()=>slot.remove())
+  // Prevent a second set of prices/buttons flashing while the signed
+  // bundle arrives. A failed import restores the original storefront.
+  const pending=document.createElement('style'),hint=document.createElement('p');
+  hint.setAttribute('role','status');hint.textContent=t('Đang tải giỏ hàng…','Loading cart…');
+  hint.style.cssText='max-width:1090px;margin:24px auto;padding:16px;color:#39516b';
+  pending.textContent='#scm-wins,.main-cart-page:not(:has(#scm-offers)){display:none!important}';
+  slot.append(hint);wins.before(slot);document.head.append(pending);
+  const fallback=setTimeout(()=>{pending.remove();hint.remove()},12000);
+  import(api+'offers.js?v=2').then(()=>{if(!slot.shadowRoot)slot.remove()}).catch(()=>slot.remove())
+   .finally(()=>{clearTimeout(fallback);pending.remove();hint.remove()})
  }
  for(const a of [bell,shortcut]){
   a.setAttribute('aria-haspopup','dialog');
