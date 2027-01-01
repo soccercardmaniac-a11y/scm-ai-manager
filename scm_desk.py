@@ -581,8 +581,9 @@ def payment_detail(engine, data):
         with api.client() as c:
             o=api.read(c,'orders/'+oid+'.json')['order']
             rows=api.read(c,'orders/'+oid+'/transactions.json')['transactions']
-            if pay.evidence(q,oid,o,rows,db.now())['state']!='pending':
-                return result
+            with db.tx() as tx:
+                if pay.evidence(q,oid,o,rows,db.now(),tx=tx)['state']!='pending':
+                    return result
             number=str(o.get('order_number') or o.get('name') or '').removeprefix('#')
             if re.fullmatch('[1-9][0-9]{0,17}',number):
                 item['orderNumber']=number

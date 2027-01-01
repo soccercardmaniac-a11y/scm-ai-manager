@@ -86,7 +86,7 @@ def _discount(line):
     return sum(amounts)
 
 
-def _amount(tx,cid,order,row,fingerprint,own):
+def _amount(tx,cid,order,row,fingerprint,own,*,summary=False):
     """Prove the seller's share and the overall paid total. Never prorate an ambiguous coupon."""
     total=vnd(order.get('total_price'))
     discount=vnd(order.get('total_discounts',0))
@@ -95,13 +95,26 @@ def _amount(tx,cid,order,row,fingerprint,own):
             or len(shipping)!=1 or type(shipping[0]) is not dict):return
     ship=vnd(shipping[0].get('price'))
     if ship<0:return
+    target=None
+    if len(order['line_items'])>1 and (label:=orders.offers.marker(order)):
+        # Match the whole signed receipt first. When reduced line data omit
+        # the cut, only the one authenticated variant bears it. The other
+        # seller's retail lines retain their full gross.
+        if not orders.offers.release_ok(tx,order,summary=summary):return
+        deal=tx.one("""SELECT variant FROM scma_buy_offer
+                       WHERE tag=? AND oid=? AND state='paid' AND issue='ready' AND rule IS NOT NULL""",
+                    label,canonical_id(order.get('id')))
+        if not deal:return
+        target=deal['variant']
     subtotal=allocated=own_discount=0
     binding=[]
     for line in order['line_items']:
         if type(line) is not dict:return
-        price,qty,cut=vnd(line.get('price')),line.get('quantity'),_discount(line)
+        price,qty=vnd(line.get('price')),line.get('quantity')
+        cut=orders.offers.mixed_discount(line) if target else _discount(line)
         if price<0 or type(qty) is not int or qty<1 or not 0<=cut<=price*qty:return
         variant=canonical_id(line.get('variant_id'))
+        if target and variant==target:cut=discount
         subtotal+=price*qty
         allocated+=cut
         if cut:
@@ -161,7 +174,7 @@ def record(tx,cid,order,projection,now,*,items=None):
         # Batch scans omit the transaction lookup. Missing a previously verified QR
         # timestamp alone is not a refund. A full read always runs before a payout.
         if (matched and orders._needs_time(order) and '_receipt_at' not in order
-                and _amount(tx,cid,order,row,fingerprint,items)==(sale['gross'],sale['binding'])):
+                and _amount(tx,cid,order,row,fingerprint,items,summary=True)==(sale['gross'],sale['binding'])):
             return
         status='review'
     tx.do("""INSERT INTO scma_revenue(cid,oid,created,checked,payment)

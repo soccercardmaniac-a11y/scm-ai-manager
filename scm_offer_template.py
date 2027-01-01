@@ -68,8 +68,8 @@ def _copy(kind, manual, t):
             return (title, t('SCM đang chuẩn bị mã ưu đãi cho mức giá đã chốt. Vui lòng chờ mã trước khi đặt hàng.',
                              'SCM is preparing your discount code. Please wait for it before ordering.'),
                     view, check)
-        return (title, t('Trong mục Trả giá của tôi, chọn “Thanh toán” để lấy mã. Áp dụng mã và kiểm tra giá trước khi đặt hàng.',
-                         'In My offers, select “Checkout” to get your code. Apply it and check the price before ordering.'),
+        return (title, t('Thẻ đã có trong Giỏ hàng. Chọn “Thanh toán” để tự động áp giá chốt. Kiểm tra tổng tiền trước khi đặt hàng.',
+                         'Your card is in your cart. Select “Checkout” to apply the agreed price automatically. Check the total before placing the order.'),
                 t('Xem giá đã chốt', 'View agreed price'),
                 t('Phí giao hàng tính riêng. Thanh toán QR trong 15 phút từ khi đặt đơn và trước khi giá hết hạn.',
                   'Shipping is extra. Pay by QR within 15 minutes of ordering and before the price expires.'))

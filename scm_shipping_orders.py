@@ -348,7 +348,12 @@ def _project(order):
         row[k]=[{f:v[f] for f in keys if f in v} if type(v) is dict else None
                 for v in values] if type(values) is list else []
         if k=='line_items' and type(values) is list:
+            mixed=row.get('_offer_tag') and len(values)>1
+            if mixed and not offers.mixed_evidence(order):row['_offer_conflict']=True
             for item,raw in zip(row[k],values):
+                # Retain only the amount (or an invalid sentinel), never a
+                # discount payload containing a customer's private code.
+                if item and mixed:item['total_discount']=offers.mixed_discount(raw)
                 if item and (image:=_line_photo(raw)):item['image']=image
     return row
 

@@ -19,15 +19,24 @@
  }
  update(0);
  if(!/^[1-9]\d{0,18}$/.test(account||''))return;
- // Signed-in pages already load this module. Mount negotiated prices next to
- // auction wins without modifying Sapo's native totals, cart form or checkout.
+ // Keep the legacy anchor valid for old messages. Every shortcut now
+ // opens the same cart, even on pages with an older embedded theme.
+ for(const link of document.querySelectorAll('a[href$="/cart#scm-wins"],a.scm-wins[href$="#scm-wins"]')){
+  if(link.origin!==location.origin||link.pathname!=='/cart')continue;
+  link.href='/cart'+(en?'?lang=en':'');
+  const name=t('Giỏ hàng','Cart');
+  const target=link.querySelector('span:not(.ca-badge)')||link;
+  for(const n of target.childNodes)if(n.nodeType===3&&/giỏ thắng|auction wins|winning cart/i.test(n.nodeValue))n.nodeValue=name;
+  link.setAttribute('aria-label',name)
+ }
+ // Only the authenticated theme and notification bell can mount a basket.
  const wins=document.getElementById('scm-wins');
  if(/^\/cart\/?$/.test(location.pathname)&&wins?.dataset.account===account&&!document.getElementById('scm-offers')){
   const slot=document.createElement('div');
   slot.id='scm-offers';
   Object.assign(slot.dataset,{account:'1',member:'1',basket:'1',customer:account});
   wins.before(slot);
-  import(api+'offers.js?v=1').catch(()=>slot.remove())
+  import(api+'offers.js?v=2').catch(()=>slot.remove())
  }
  for(const a of [bell,shortcut]){
   a.setAttribute('aria-haspopup','dialog');

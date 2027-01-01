@@ -189,6 +189,27 @@ def _qr_time(api,c,oid,order):
         return r.get('created_on')  # _project checks order creation and the current clock.
 
 
+def _offer_projection(order,result):
+    """Retain contradictory evidence, never the customer's private code."""
+    label=offers.marker(order)
+    if not label:return
+    result['_offer_tag']=label
+    lines=order.get('line_items')
+    if type(lines) is not list or len(lines)<2:return
+    from scm_partner_stack import buyer
+    if (not offers.mixed_evidence(order) or
+            (order.get('customer_id') is not None and not buyer(order))):
+        result['_offer_conflict']=True
+    # A line allocation may also contain the coupon. Keep only the checked
+    # amount or an invalid sentinel, matching the shipping projection.
+    result['line_items']=[]
+    for line in lines:
+        if type(line) is dict and 'discount_allocations' in line:
+            line=dict(line,total_discount=offers.mixed_discount(line))
+            line.pop('discount_allocations')
+        result['line_items'].append(line)
+
+
 def _single(api,c,oid,*,verify_payment=True,buyer_id=False):
     fields=FIELDS
     path='orders/'+oid+'.json'
@@ -204,7 +225,7 @@ def _single(api,c,oid,*,verify_payment=True,buyer_id=False):
         obj=api.read(c,path)['order']
     require(type(obj) is dict and canonical_id(obj.get('id'))==oid,'orders_unavailable',503)
     result={k:obj[k] for k in fields.split(',') if k in obj and k!='discount_codes'}
-    if (label:=offers.marker(obj)):result['_offer_tag']=label
+    _offer_projection(obj,result)
     if buyer_id or result.get('_offer_tag'):
         from scm_partner_stack import buyer
         result['customer_id']=buyer(obj)
@@ -224,17 +245,16 @@ def _scan(api,c,page,earliest):
             except httpx.HTTPStatusError as exc:
                 if exc.response.status_code not in (400,422):raise
                 rows=api.read(c,'orders.json',limit=BATCH,page=k)['orders']
-            rows=[{f:r[f] for f in (FIELDS+',customer_id,discount_codes').split(',') if f in r} for r in rows]
+            rows=[{f:r[f] for f in (FIELDS+',customer_id,customer,discount_codes,returns').split(',') if f in r} for r in rows]
         require(type(rows) is list and len(rows)<=BATCH and all(type(r) is dict for r in rows),
                 'orders_unavailable',503)
         for order in rows:
             oid=canonical_id(order.get('id'))
             if oid and instant(order.get('created_on'))>=earliest:
                 clean={k:order[k] for k in (FIELDS+',customer_id').split(',') if k in order}
-                if (label:=offers.marker(order)):
-                    clean['_offer_tag']=label
-                    if not clean.get('customer_id'):
-                        clean=_single(api,c,oid,verify_payment=False,buyer_id=True)
+                _offer_projection(order,clean)
+                if clean.get('_offer_tag') and not clean.get('customer_id') and not clean.get('_offer_conflict'):
+                    clean=_single(api,c,oid,verify_payment=False,buyer_id=True)
                 orders.setdefault(oid,clean)
         more=len(rows)==BATCH and not all(0<instant(r.get('created_on'))<earliest for r in rows)
         if not more:break

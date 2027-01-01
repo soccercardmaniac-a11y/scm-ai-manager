@@ -134,6 +134,12 @@ def admin(tx,lot,*,winner_cid=None):
         if group:
             result.update(checkoutGroup=group[0]['master'],checkoutGroupSize=len(group),
                           checkoutGroupDeadline=group[0]['deadline'])
+        if state=='pending':
+            deal=tx.one("SELECT expires FROM scma_buy_offer WHERE oid=? AND cid=?",oid,row['cid'])
+            if deal:
+                end=group[0]['deadline'] if group else tx.one(
+                    'SELECT deadline FROM scma_sale WHERE lot=?',lot)['deadline']
+                result.update(checkoutGroupDeadline=min(end,deal['expires']))
     if result['checkoutStatus']=='paid' and result['orderId'] and result['fulfillment']=='ship':
         from scm_intake import delivery_status
         # A buyer sees only the progress of the whole order.
@@ -529,7 +535,76 @@ def approval(tx,oid):
                  JOIN scma_win_receipt r ON r.oid=a.oid WHERE a.oid=? AND r.match_state='matched'""",oid)
 
 
-def _amount(q,o,*,approved=None):
+def offer_lines(tx,order,cid,created):
+    """Prove each auction identity independently of the retail discount.
+
+    A matching title or prefix is never authority. Check both directions so
+    an edited order cannot reclassify or drop a bound win as merchandise.
+    """
+    from scm_offer_receipts import mixed_discount
+    oid=canonical_id(order.get('id'))
+    require(oid and cid and created,'review')
+    by_lot={}
+    for line in order['line_items']:
+        sku=line.get('sku')
+        require(type(sku) is str,'review')
+        vid=canonical_id(line.get('variant_id'))
+        pid=canonical_id(line.get('product_id'))
+        hit=tx.one('SELECT lot FROM scma_winpay WHERE variant=? OR pid=? OR sku=?',vid,pid,sku)
+        if not hit:
+            require(not str(sku).strip().upper().startswith(('SCM-WIN-','SCMA-WIN-')),'review')
+            continue
+        lot=hit['lot']
+        require(lot not in by_lot and len(by_lot)<20,'review')
+        w=_row(tx,lot)
+        require(w and w['pid'] and vid and w['variant']==vid and w['sku']==sku
+                and ('product_id' not in line or pid==w['pid'])
+                and type(line.get('quantity')) is int and line['quantity']==1
+                and line.get('requires_shipping') is True and not line.get('gift_card')
+                and vnd(line.get('price'))==w['price']>0 and mixed_discount(line)==0
+                and w['cid']==w['leader']==cid and w['stop']<=w['started']<=created<w['deadline']
+                and not tx.one('SELECT 1 FROM scma_partner_lot WHERE lot=? AND cid=?',lot,cid)
+                and not tx.one('SELECT 1 FROM scma_win_display WHERE lot=? AND unleased<>0',lot),'review')
+        scm_nonpayment.check_source(tx,lot)
+        by_lot[lot]=w
+    bound=tx.one('SELECT lot FROM scma_winpay WHERE oid=?',oid)
+    require(not bound or bound['lot'] in by_lot,'review')
+    voids=tx.rows("SELECT lot FROM scma_void_order WHERE oid=? OR oid LIKE ?",oid,oid+':%')
+    if voids:
+        # Reverification of an already cancelled order must never start a
+        # new lease or depend on the current lease of a subsequent checkout.
+        require(order.get('cancelled_on') and {v['lot'] for v in voids}==set(by_lot),'review')
+    elif by_lot:
+        q=_bind_lines(tx,next(iter(by_lot.values())),oid,order)
+        require({m['lot'] for m in q.get('members') or [q]}==set(by_lot),'review')
+        for w in by_lot.values():
+            require(w['until_ts']-LEASE<=created<w['until_ts']
+                    and ((not bound and not w['oid'] and w['state'] in ('ready','hidden')
+                          and w['status'] in ('won','expired'))
+                         or (bound and w['oid']==oid and w['state']=='pending'
+                             and w['status'] in ('won','expired'))
+                         or (bound and w['oid']==oid and w['state']==w['status']=='paid'
+                             and order.get('financial_status')=='paid'
+                             and int(created)<=w['paid_at']<w['deadline'])),'review')
+    if by_lot:
+        subtotal=sum(vnd(line.get('price'))*line['quantity'] for line in order['line_items'])
+        _delivery_amount(order,subtotal,vnd(order.get('total_discounts')))
+    return {w['variant'] for w in by_lot.values()}
+
+
+def _deal(tx,q,o):
+    """Only a checked Sapo read backed by the buyer's issued rule can reduce a total."""
+    if tx is None:return None
+    from scm_offer_receipts import marker,win_discount
+    if not marker(o):
+        require(not tx.one('SELECT 1 FROM scma_buy_offer WHERE oid=?',canonical_id(o.get('id'))),'review')
+        return None
+    deal=win_discount(tx,o,q['cid'])
+    require(deal and deal['issued']<=instant(o.get('created_on'))<deal['expires'],'review')
+    return deal
+
+
+def _amount(q,o,*,approved=None,deal=None):
     lines=o.get('line_items')
     require(type(lines) is list and lines,'review')
     subtotal=0
@@ -537,11 +612,22 @@ def _amount(q,o,*,approved=None):
     expected={m['variant']:m for m in members}
     variants=set(expected)
     require(None not in variants and len(variants)==len(members),'review')
+    target=deal['variant'] if deal else None
+    discount=approved['discount'] if approved else 0
+    if deal:
+        from scm_offer_receipts import mixed_discount
+        discount=deal['listed']-deal['price']
+        require(not approved and target and target not in variants and 0<discount<deal['listed'],'review')
     for line in lines:
         require(isinstance(line,dict) and type(line.get('quantity')) is int and line['quantity']>0
-                and vnd(line.get('price'))>=0 and vnd(line.get('total_discount') or 0)==0,'review')
+                and vnd(line.get('price'))>=0,'review')
         sku=str(line.get('sku') or '')
         variant=canonical_id(line.get('variant_id'))
+        cut=mixed_discount(line) if deal else vnd(line.get('total_discount') or 0)
+        if target and variant==target:
+            require(line['quantity']==1 and vnd(line['price'])==deal['listed'] and cut in (0,discount),'review')
+            target=None
+        else:require(cut==0,'review')
         if variant in expected:
             item=expected.pop(variant)
             require(sku==item['sku'] and line['quantity']==1 and line.get('requires_shipping') is True
@@ -550,17 +636,23 @@ def _amount(q,o,*,approved=None):
             require(variant not in variants and not sku.upper().startswith(
                 ('SCM-WIN-','SCM-AUCTION-HOLD','SCMA-WIN-','SCM-TOPUP','SCM-DEPOSIT','SCM-HOLD')),'review')
         subtotal+=vnd(line['price'])*line['quantity']
-    discount=approved['discount'] if approved else 0
     codes=o.get('discount_codes')
-    require(not expected and vnd(o.get('total_discounts'))==discount,'review')
+    require(not expected and not target and vnd(o.get('total_discounts'))==discount,'review')
     if approved:
         require(len(lines)==len(members) and vnd(o.get('total_price'))==approved['total'],'review')
-    if discount:
+    if deal:
+        # Partner projections retain the validated code fingerprint only.
+        require(codes or o.get('_offer_tag'),'review')
+    elif discount:
         # A projection only contains a flag. Single-order reads must recheck the exact coupon.
         if codes is not True or '_label' not in o:
             require(type(codes) is list and len(codes)==1 and type(codes[0]) is dict
                     and norm(codes[0].get('code'))==norm(approved['coupon']),'review')
     else:require(not codes,'review')
+    return _delivery_amount(o,subtotal,discount)
+
+
+def _delivery_amount(o,subtotal,discount):
     shipping=o.get('shipping_lines')
     require(isinstance(shipping,list) and len(shipping)==1 and isinstance(shipping[0],dict),'review')
     method=shipping[0]
@@ -605,13 +697,22 @@ def paid_group_ok(tx,oid,order):
             variant=canonical_id(line.get('variant_id'))
             require(variant in expected or not tx.one(
                 'SELECT 1 FROM scma_winpay WHERE variant=?',variant),'review')
-        _,method=_amount(q,order,approved=approval(tx,oid))
+        deal=_deal(tx,q,order)
+        total,method=_amount(q,order,approved=approval(tx,oid),deal=deal)
+        if deal:
+            deadline=min(q['deadline'],deal['expires'])
+            if order.get('paid_on') or order.get('_receipt_at'):
+                paid=instant(order.get('paid_on') or order.get('_receipt_at'))
+                require(instant(order.get('created_on'))<=paid<deadline
+                        and (not order.get('paid_on') or int(paid)==q['paid_at']),'review')
+            require(q['paid_at']<deadline and tx.one("""SELECT 1 FROM scma_win_receipt
+                    WHERE oid=? AND origin='sapo' AND match_state='matched' AND total=?""",oid,total),'review')
         return method==q['fulfillment']
     except (Stop,TypeError,KeyError,ValueError,AttributeError):
         return False
 
 
-def evidence(q,oid,o,rows,t,*,owner_review=False,approved=None):
+def evidence(q,oid,o,rows,t,*,owner_review=False,approved=None,tx=None):
     """Classify a fresh pair of provider reads. No client-supplied totals, flags or times."""
     require(oid and canonical_id(o.get('id'))==oid and q['cid']==q['leader']
             and (not q['oid'] or q['oid']==oid) and not o.get('test') and o.get('source_name')=='web'
@@ -624,7 +725,10 @@ def evidence(q,oid,o,rows,t,*,owner_review=False,approved=None):
         require(member['leader']==member['cid']==q['cid'] and
                 member['stop']<=member['started']<=created<min(t+1,member['deadline']),'review')
     require(not approved or owner_review,'review')
-    amount,delivery=_amount(q,o,approved=approved)
+    deal=_deal(tx,q,o)
+    require(not deal or not owner_review,'review')
+    deadline=min(q['deadline'],deal['expires']) if deal else q['deadline']
+    amount,delivery=_amount(q,o,approved=approved,deal=deal)
     require(all(isinstance(r,dict) and canonical_id(r.get('order_id'))==oid and not r.get('test')
                 and canonical_id(r.get('id')) for r in rows),'review')
     if o.get('cancelled_on'):
@@ -637,7 +741,8 @@ def evidence(q,oid,o,rows,t,*,owner_review=False,approved=None):
             and all(r.get('kind') in ('sale','capture','authorization') for r in rows),'review')
     if o.get('financial_status')=='pending' and not o.get('paid_on') and not any(
             r.get('status')=='success' and r.get('kind') in ('sale','capture') for r in rows):
-        return dict(state='pending' if t<q['deadline'] else 'review')
+        if deal:require(_pending_qr(o,rows),'review')
+        return dict(state='pending' if t<deadline else 'review')
     # Only the separately authenticated review flow can accept late money.
     # Order creation, amounts, customer, receipt and real payment time still have to match.
     if owner_review and o.get('financial_status')=='paid' and o.get('paid_on') in ('',None):
@@ -655,7 +760,7 @@ def evidence(q,oid,o,rows,t,*,owner_review=False,approved=None):
     else:require(ref,'review')
     r=next(r for r in rows if r['kind'] in ('sale','capture') and r['status']=='success')
     paid=instant(o.get('paid_on'))
-    limit=t+1 if owner_review else min(q['deadline'],t+1)
+    limit=t+1 if owner_review else min(deadline,t+1)
     require(vnd(r.get('amount'))==amount and r.get('currency')=='VND' and
             created<=instant(r.get('created_on'))<limit and
             created<=paid<limit,'review')
@@ -731,7 +836,9 @@ def record(db,lot,oid,o,rows,*,expected_pending=None):
         tx.do('SAVEPOINT win_lines')
         try:
             q=_bind_lines(tx,q,oid,o)
-            result=evidence(q,oid,o,rows,t)
+            from scm_offer_receipts import bind_win_discount
+            result=evidence(q,oid,o,rows,t,tx=tx)
+            if result['state'] in ('pending','paid','void'):bind_win_discount(tx,o,result,t)
             _apply(tx,q,oid,result,t)
         except (Stop,TypeError,KeyError,ValueError,StopIteration,AttributeError):
             tx.do('ROLLBACK TO win_lines')
@@ -794,19 +901,23 @@ def receipt_orders(api,c,q,db):
     return _find(api,c,dict(q,oid=None),db,resuming=True)
 
 
-def receipt_fields(o,rows):
-    """Validate the original Sapo receipt after evidence() bound a pending order."""
+def _pending_qr(o,rows):
     def qr(x):
         method=x.get('payment_method_id')
         gateway=x.get('gateway')
         return ((method is None or canonical_id(method)==METHOD) and
                 (norm(gateway)==norm(GATEWAY) or
                  (gateway in (None,'') and canonical_id(method)==METHOD)))
-    require(o.get('financial_status')=='pending' and not o.get('paid_on') and
+    return (o.get('financial_status')=='pending' and not o.get('paid_on') and
             o.get('closed_on',True) is None and o.get('cancelled_on',True) is None and
             qr(o) and len(rows)<=1 and all(r.get('status')=='pending' and qr(r)
                 and r.get('currency')=='VND' and vnd(r.get('amount'))==vnd(o['total_price'])
-                for r in rows),'receipt_unavailable')
+                for r in rows))
+
+
+def receipt_fields(o,rows):
+    """Validate the original Sapo receipt after evidence() bound a pending order."""
+    require(_pending_qr(o,rows),'receipt_unavailable')
     # Only the order token identifies the original Sapo thank-you page.
     # Never follow an API-supplied URL or return the cart's checkout token.
     token=o.get('token')
@@ -831,7 +942,9 @@ def receipt(engine,cid,data):
         with db.tx() as tx:
             q=_row(tx,lot)
             require(q and q['cid']==cid==q['leader'],'changed')
-            require(db.now()<q['deadline'],'expired')
+            deal=tx.one('SELECT expires FROM scma_buy_offer WHERE oid=? AND cid=?',q['oid'],cid)
+            deadline=min(q['deadline'],deal['expires']) if deal else q['deadline']
+            require(db.now()<deadline,'expired')
             require(q['status']=='won' and q['state']=='pending' and q['variant'] and
                     canonical_id(q['oid']) and not q['cleanup'],'changed')
             scm_nonpayment.check_source(tx,lot)
@@ -851,13 +964,13 @@ def receipt(engine,cid,data):
         record(db,lot,oid,o,rows,expected_pending=q)
         with db.tx() as tx:
             current=_row(tx,lot)
-            require(db.now()<q['deadline'],'expired')
+            require(db.now()<deadline,'expired')
             require(current and current['state']!='review','review')
             require(current==q,'changed')
         require(ids=={oid},'receipt_unavailable')
         token,number=receipt_fields(o,rows)
         return dict(verified=True,receiptPage=HOST+'/checkout/thankyou/'+token,
-                    orderNumber=number,expires=q['deadline'])
+                    orderNumber=number,expires=deadline)
 
 
 def verify_closed(engine,lot):
@@ -880,8 +993,9 @@ def verify_closed(engine,lot):
                 order=api.read(c,'orders/'+oid+'.json')['order']
                 rows=api.read(c,'orders/'+oid+'/transactions.json')['transactions']
                 try:
-                    require(not order.get('refunds') and
-                            evidence(historical,oid,order,rows,db.now())['state']=='void','review')
+                    with db.tx() as tx:
+                        require(not order.get('refunds') and
+                                evidence(historical,oid,order,rows,db.now(),tx=tx)['state']=='void','review')
                 except (Stop,TypeError,KeyError,ValueError,StopIteration,AttributeError):
                     with db.tx() as tx:
                         tx.do("UPDATE scma_winpay SET state='review' WHERE lot=? AND state='hidden'",lot)

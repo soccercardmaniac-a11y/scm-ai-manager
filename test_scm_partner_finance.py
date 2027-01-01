@@ -147,7 +147,7 @@ class Finance(unittest.TestCase):
             with self.assertRaises(Stop):self.pay(**data)
         self.provider.calls.clear()
         self.assertTrue(self.pay()['saved'])
-        self.assertEqual(self.provider.calls,[('orders/1401.json',dict(fields=orders.FIELDS+',customer_id,customer'))])
+        self.assertEqual(self.provider.calls,[('orders/1401.json',dict(fields=orders.FIELDS+',customer_id,customer,discount_codes'))])
         self.assertEqual(self.pay(reference=' ft01 '),dict(saved=True))
         self.assertRaisesRegex(Stop,'duplicate',self.pay,reference='FT02')
         view=self.handle()
