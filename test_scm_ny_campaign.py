@@ -7,6 +7,7 @@ from mcp.server.fastmcp import FastMCP
 from starlette.testclient import TestClient
 import scm_identity as auth
 import scm_newyear as ny
+from scm_my_coupons import list_mine
 import scm_ny_campaign as promo
 from scm_ledger import Ledger
 import test_scm_offer_codes as mock_codes
@@ -63,7 +64,8 @@ class Campaign(unittest.TestCase):
             return scm_notices.handle(self.secret,self.app,dict(op='coupons',proof=self.proof(cid),**extra))
         self.assertEqual(wallet('421234')['items'],[])
         row=self.call('spin',requestId='b'*32)['result']
-        self.assertEqual(wallet('421234')['items'][0]['code'],row['code'])
+        self.assertNotIn('code',row)
+        self.assertEqual(wallet('421234')['items'][0]['code'],mock_codes.CODE)
         self.assertEqual(wallet('421234')['items'][0]['state'],'active')
         self.assertEqual(wallet('421235')['items'],[])
         with self.assertRaises(auth.Stop):
@@ -78,7 +80,9 @@ class Campaign(unittest.TestCase):
 
     def test_voucher_delivery_and_scope(self):
         a=self.call('spin',requestId='a'*32)
-        self.assertEqual(a['result']['code'],mock_codes.CODE)
+        self.assertNotIn('code',a['result'])
+        self.assertEqual(a['result']['voucherState'],'active')
+        self.assertEqual(list_mine(self.app,'421234')['items'][0]['code'],mock_codes.CODE)
         self.assertEqual(a['result'],self.call()['history'][0])
         self.assertEqual(a['result'],self.call('spin',requestId='a'*32)['result'])
         self.assertEqual(len(self.p.writes),2)
@@ -87,13 +91,15 @@ class Campaign(unittest.TestCase):
         self.assertFalse(self.p.rule.get('prerequisite_subtotal_range'))
         self.assertEqual(self.p.rule['value'],'-10000')
         self.assertEqual(self.call(user='441237')['history'],[])
-        self.assertNotIn(a['result']['code'],str(self.call(user=None)))
+        self.assertNotIn(mock_codes.CODE,str(self.call(user=None)))
         self.assertRaises(auth.Stop,self.call,'winners')
         self.assertRaises(auth.Stop,self.call,'claim',id=a['result']['id'])
         with patch.object(auth,'is_manager',return_value=True):
             self.assertRaises(auth.Stop,self.call,'spin',requestId='b'*32)
             self.assertEqual(self.call('winners')['winners'][0]['id'],a['result']['id'])
-            self.assertTrue(self.call('claim',id=a['result']['id'])['winners'][0]['claimed'])
+            self.assertNotIn(mock_codes.CODE,str(self.call('winners')))
+            self.assertRaisesRegex(auth.Stop,'stack_only',self.call,'claim',id=a['result']['id'])
+            self.assertFalse(self.call('winners')['winners'][0]['claimed'])
 
     def test_write_timeout_does_not_retry_or_reroll(self):
         self.p.fail[2]=OSError('write uncertain')
@@ -157,15 +163,18 @@ class Campaign(unittest.TestCase):
         self.assertEqual(len(self.p.writes),2)
         self.p.sample=[dict(id=42,title=mock_codes.CODE)]
         promo.reconcile(self.app)
-        self.assertNotIn('code',self.call()['history'][0])
+        self.assertNotEqual(self.call()['history'][0]['voucherState'],'active')
+        self.assertNotIn('code',list_mine(self.app,'421234')['items'][0])
         self.p.after={}
         self.p.code_changes={'code':'ANOTHER'}
         promo.reconcile(self.app)
-        self.assertNotIn('code',self.call()['history'][0])
+        self.assertNotEqual(self.call()['history'][0]['voucherState'],'active')
+        self.assertNotIn('code',list_mine(self.app,'421234')['items'][0])
         self.p.code_changes={}
         promo.reconcile(self.app)
         promo.reconcile(self.app)
-        self.assertEqual(self.call()['history'][0]['code'],mock_codes.CODE)
+        self.assertEqual(self.call()['history'][0]['voucherState'],'active')
+        self.assertEqual(list_mine(self.app,'421234')['items'][0]['code'],mock_codes.CODE)
         self.assertEqual(self.call(user='432101')['history'],[])
         self.assertEqual(len(self.p.writes),2)
         with patch.object(auth,'is_manager',return_value=True):
@@ -177,9 +186,9 @@ class Campaign(unittest.TestCase):
         self.p.attach=True
         self.p.code_changes=dict(id=None,price_rule_id=None,usage_count='0')
         out=self.call('spin',requestId='2'*32)
-        self.assertEqual(out['result']['code'],mock_codes.CODE)
+        self.assertEqual(out['result']['voucherState'],'active')
+        self.assertEqual(list_mine(self.app,'421234')['items'][0]['code'],mock_codes.CODE)
         self.assertEqual(len(self.p.writes),1)
-        from scm_my_coupons import list_mine
         self.assertEqual(list_mine(self.app,'421234')['items'][0]['state'],'active')
         self.p.code_changes['usage_count']='1'
         self.assertEqual(list_mine(self.app,'421234')['items'][0]['state'],'used')
@@ -209,7 +218,8 @@ class Campaign(unittest.TestCase):
         self.now+=145
         self.p.attach=True
         promo.reconcile(self.app)
-        self.assertEqual(self.call()['history'][0]['code'],mock_codes.CODE)
+        self.assertEqual(self.call()['history'][0]['voucherState'],'active')
+        self.assertEqual(list_mine(self.app,'421234')['items'][0]['code'],mock_codes.CODE)
         self.assertEqual(len(self.call()['history']),1)
         self.assertEqual(len(self.p.writes),2)
         promo.reconcile(self.app)
@@ -231,4 +241,38 @@ class Campaign(unittest.TestCase):
         self.now+=180
         promo.reconcile(self.app)
         self.assertEqual(len(self.p.writes),2)
-        self.assertNotIn('code',self.call()['history'][0])
+        self.assertNotEqual(self.call()['history'][0]['voucherState'],'active')
+        self.assertNotIn('code',list_mine(self.app,'421234')['items'][0])
+
+
+    def test_interrupted_after_win_is_credited_once_even_if_shopper_never_returns(self):
+        with patch.object(promo,'_reserve',side_effect=RuntimeError('interrupted')):
+            with self.assertRaises(RuntimeError):
+                self.call('spin',requestId='6'*32)
+        self.assertEqual(list_mine(self.app,'421234')['items'][0]['state'],'pending')
+        self.assertEqual(self.p.writes,[])
+        self.now+=45
+        self.call('status')
+        with patch.object(auth,'is_manager',return_value=True):
+            self.call('winners',group=0)
+        self.assertFalse(self.p.writes)
+        promo.reconcile(self.app)
+        promo.reconcile(self.app)
+        self.call('spin',requestId='6'*32)
+        self.assertEqual(len(self.p.writes),2)
+        self.assertEqual(len(self.call()['history']),1)
+        wallet=list_mine(self.app,'421234')['items']
+        self.assertEqual(len(wallet),1)
+        self.assertEqual(wallet[0]['code'],mock_codes.CODE)
+        self.assertFalse(list_mine(self.app,'421235')['items'])
+
+    def test_expired_or_previously_handed_out_does_not_trigger_issuance(self):
+        with patch.object(promo,'_reserve'):
+            self.call('spin',requestId='7'*32)
+        self.now+=60
+        with self.app.db.tx() as tx:
+            tx.do("UPDATE scma_ny2027_spin_v2 SET claimed_at=?,claimed_by='999' WHERE prize='v10'",self.now)
+        promo.reconcile(self.app)
+        self.now=ny.END
+        promo.reconcile(self.app)
+        self.assertFalse(self.p.writes)

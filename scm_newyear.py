@@ -283,14 +283,10 @@ def handle(engine, actor, data, *, owner=False, enabled=False, stack_gifts=False
     require(db, 'offline', 503)
     if op in ('winners', 'claim'):
         require(owner, 'forbidden', 403)
+        # Old tabs may still send a manual redemption. Only a verified Stack
+        # handoff can mark physical awards delivered. Coupons live in My codes.
+        require(op != 'claim', 'stack_only')
         with db.tx() as tx:
-            if op == 'claim':
-                row = tx.one('SELECT prize FROM scma_ny2027_spin_v2 WHERE id=?',data['id'])
-                require(row, 'invalid', 400)
-                # Stack pickup/dispatch is the only hand-off for these live awards.
-                require(not stack_gifts or row['prize'] not in gifts.PRODUCTS, 'stack_only')
-                tx.do("""UPDATE scma_ny2027_spin_v2 SET claimed_at=?,claimed_by=?
-                         WHERE id=? AND claimed_at IS NULL""", db.now(), actor, data['id'])
             rows = tx.rows('SELECT * FROM scma_ny2027_spin_v2 ORDER BY at DESC,id')
             return dict(owner=True, inventory=_inventory({r['slot'] for r in rows}),
                         winners=[dict(_public(r), cid=r['cid']) for r in rows])

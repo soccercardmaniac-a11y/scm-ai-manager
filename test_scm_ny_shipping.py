@@ -72,12 +72,34 @@ class GiftParcels(unittest.TestCase):
         with self.assertRaises(Stop):
             self.act('preview', ids=ids[1:])
 
+    def test_grand_prize_has_no_retail_order_and_is_handed_off_once(self):
+        self.award(1)
+        self.add('608',cid='333')
+        with self.assertRaisesRegex(Stop, 'different_customer'):
+            self.act('preview',ids=['o608','hny27-1'])
+        ids=['o601','hny27-1']
+        self.assertIn('hny27-1',{r.get('stackId') for r in self.act()['rows']})
+        with patch.object(shipping, '_read', wraps=shipping._read) as read:
+            plan=self.act('preview',ids=ids)
+            self.assertEqual((plan['giftCount'],plan['goodsValue'],plan['cod']),(1,120000,0))
+            self.assertEqual(plan['anchorId'],'601')
+            self.assertEqual(plan['lines'][-1]['variant'],'1 Box')
+            self.assertTrue(self.send(plan,ids)['saved'])
+            self.assertTrue(self.send(plan,ids)['saved'])
+            self.assertEqual({c.args[1] for c in read.call_args_list},{'601'})
+        gifts.reconcile(self.f.engine)
+        self.assertEqual(gifts.summary(self.db),
+                         dict(accounts=0,box=0,top=0,packs=0,delivered=1,review=0))
+        with self.db.tx() as tx:
+            self.assertEqual(tx.one("SELECT state FROM scma_partner_stack WHERE oid='ny27-1'")['state'],'collected')
+            self.assertEqual(tx.one('SELECT claimed_by FROM scma_ny2027_spin_v2 WHERE slot=1')['claimed_by'],fixture.STAFF)
+
     def test_reserved_gift_cannot_switch_buyer_or_contents(self):
         self.award(2)
         self.award(5, cid='333')
         with self.assertRaisesRegex(Stop, 'different_customer'):
             self.act('preview', ids=['o601','hny27-5'])
-        for bad in ('ony27-2','hny27-1','hny27-14','hny27-02'):
+        for bad in ('ony27-2','hny27-0','hny27-14','hny27-01','hny27-02'):
             with self.assertRaisesRegex(Stop, 'invalid'):
                 self.act('preview', ids=[bad])
         ids = ['o601','hny27-2']

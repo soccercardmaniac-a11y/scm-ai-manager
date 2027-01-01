@@ -119,7 +119,7 @@ class NewYear(TestCase):
                          prizes={key:dict(total=n,left=n) for key,n in ny.STOCK.items()}))
         self.assertFalse(self.api.reads)
 
-    def test_owner_inventory_counts_opened_prizes_once_even_after_claim_or_retry(self):
+    def test_owner_inventory_counts_opened_prizes_once_even_after_rejected_claim_or_retry(self):
         with patch.object(ny.secrets,'choice',side_effect=[1,3,5,19]):
             for uid in ('55','56','57','58'):
                 token = secrets.token_hex(16)
@@ -133,8 +133,9 @@ class NewYear(TestCase):
                          prizes={k:dict(total=n,left=n-1) for k,n in ny.STOCK.items()}))
         self.assertEqual(snapshot['available'],counts['available'])
         self.assertEqual(self.call('99','winners',manager=True)['inventory'],counts)
-        claim=self.call('99','claim',manager=True,id=first['result']['id'])
-        self.assertEqual(claim['inventory'],counts)
+        with self.assertRaisesRegex(Stop,'stack_only'):
+            self.call('99','claim',manager=True,id=first['result']['id'])
+        self.assertEqual(self.call('99',manager=True)['inventory'],counts)
         self.now = ny.END
         self.assertEqual(self.call('99',manager=True)['inventory'],counts)
         self.assertNotIn('inventory', self.call(None))
@@ -418,11 +419,12 @@ class NewYear(TestCase):
         for code in ('box','v10'):
             item = next(r for r in winners if r['prize']==code)
             self.assertFalse(item['claimed'])
-            self.call('91','claim',manager=True,id=item['id'])
-            self.call('92','claim',manager=True,id=item['id'])
-            self.assertTrue(self.call(item['cid'])['history'][0]['claimed'])
+            for actor in ('91','92'):
+                with self.assertRaisesRegex(Stop,'stack_only'):
+                    self.call(actor,'claim',manager=True,id=item['id'])
+            self.assertFalse(self.call(item['cid'])['history'][0]['claimed'])
             with self.db.tx() as tx:
                 stored = tx.one('SELECT claimed_by FROM scma_ny2027_spin_v2 WHERE id=?',item['id'])
-            self.assertEqual(stored['claimed_by'],'91')
-        with self.assertRaisesRegex(Stop,'invalid'):
+            self.assertIsNone(stored['claimed_by'])
+        with self.assertRaisesRegex(Stop,'stack_only'):
             self.call('91','claim',manager=True,id='1'*32)

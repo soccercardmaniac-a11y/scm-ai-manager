@@ -47,11 +47,39 @@ class NewYearStack(TestCase):
         self.assertEqual(len(self.mine()),1)
         self.assertEqual(self.mine()[0]['lines'],[dict(name='SCM SLABAY BOX 2025/26',
                                                     variant='Bóng đá - 1 Pack',quantity=1)])
+        self.assertEqual(gifts.PRODUCTS['packs'][0],'SCM-SLABAY-FB-PACK')
         self.assertEqual(self.mine('421235'),[])
         with patch.object(sample.auth,'is_manager',return_value=True):
             self.assertTrue(self.call('winners',user='111')['winners'][0]['stacked'])
             with self.assertRaisesRegex(Stop,'stack_only'):
                 self.call('claim',user='111',id=received['id'])
+
+    def test_grand_prize_credit_is_account_bound_and_replay_safe(self):
+        with patch.object(ny.secrets,'choice',return_value=1):
+            result=self.call('spin',requestId='a'*32)['result']
+            self.assertEqual(self.call('spin',requestId='a'*32)['result'],result)
+        self.assertEqual(result['prize'],'box')
+        self.assertTrue(result['stacked'])
+        self.assertFalse(result['claimed'])
+        self.assertNotIn('code', result)
+        self.assertEqual(len(self.mine()),1)
+        self.assertEqual(self.mine()[0]['lines'],[dict(name='DAKA Barça Top Audience',
+                                                    variant='1 Box',quantity=1)])
+        self.assertEqual(self.mine('421235'),[])
+        with patch.object(sample.auth,'is_manager',return_value=True):
+            with self.assertRaisesRegex(Stop,'stack_only'):
+                self.call('claim',user='111',id=result['id'])
+        self.assertEqual(self.backfill(),'verified')
+        self.assertEqual(len(self.mine()),1)
+        self.assertFalse(self.p.writes)
+
+    def test_legacy_grand_prize_already_handed_over_is_never_credited(self):
+        self.legacy(1,'421234',claimed=True)
+        for _ in range(2):
+            self.assertEqual(self.backfill(),'verified')
+            self.assertEqual(self.mine(),[])
+        self.assertEqual(gifts.summary(self.app.db),
+                         dict(accounts=0,box=0,top=0,packs=0,review=0,delivered=1))
 
     def test_existing_gifts_repeated_backfill_and_two_awards_same_customer(self):
         self.legacy(2,'421234')
@@ -67,10 +95,14 @@ class NewYearStack(TestCase):
         self.assertEqual(len(rows),2)
         self.assertTrue(all(row['ready'] and row['state']=='kept' for row in rows))
         self.assertCountEqual([row['lines'][0]['variant'] for row in rows],['Bóng đá - 1 Pack','1 bịch · 25 cái'])
-        for user in ('421235','421236','421237'):
+        self.assertEqual(len(self.mine('421236')),1)
+        self.assertEqual(self.mine('421236')[0]['lines'][0]['variant'],'1 Box')
+        self.assertEqual(gifts.summary(self.app.db),
+                         dict(accounts=2,box=1,top=1,packs=1,review=0,delivered=1))
+        for user in ('421235','421237'):
             self.assertEqual(self.mine(user),[])
         with self.app.db.tx() as tx:
-            self.assertEqual(len(tx.rows('SELECT * FROM scma_stack_event')),2)
+            self.assertEqual(len(tx.rows('SELECT * FROM scma_stack_event')),3)
             self.assertEqual(len(tx.rows('SELECT * FROM scma_ny2027_spin_v2')),5)
             self.assertFalse(tx.rows('SELECT * FROM scma_ny2027_voucher_v2'))
         self.assertTrue(all(x['stacked'] for x in self.call()['history']))
@@ -120,7 +152,7 @@ class NewYearStack(TestCase):
         with self.assertRaises(Stop): self.call('winners',group='gifts')
         with patch.object(sample.auth,'is_manager',return_value=True):
             view=self.call('winners',user='111',group='gifts')
-            self.assertEqual(view['inventory']['custody'],dict(accounts=1,top=1,packs=1,review=0,delivered=0))
+            self.assertEqual(view['inventory']['custody'],dict(accounts=1,box=0,top=1,packs=1,review=0,delivered=0))
             self.assertEqual(len(view['winners']),2)
             self.assertTrue(all(x['stacked'] and 'code' not in x for x in view['winners']))
             first=self.call('winners',user='111',group=0)

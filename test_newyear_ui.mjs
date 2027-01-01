@@ -53,7 +53,7 @@ test('Four-tier display keeps the slab collage and never prints voucher stock',a
  assert.deepEqual(cards.map(c=>c.nodes[1].nodes[0].nodes.map(item=>item.textContent)),
   [['× 1'],['× 2'],['× 10'],[]]);
  assert.ok(cards[1].nodes[0].nodes.filter(el=>el.className==='fan').length>=9);
- assert.equal(cards[1].nodes[1].nodes[1].textContent,'1 pack slab ngẫu nhiên');
+ assert.equal(cards[1].nodes[1].nodes[1].textContent,'1 pack SLABAY bóng đá');
  assert.doesNotMatch(source.toString(),/2 pack slab|2 packs slab|vòng quay/i);
  assert.equal(cards[2].nodes[1].nodes[1].textContent,'1 bịch Toploader SCM 35PT');
  assert.equal(cards[2].nodes[1].nodes[2].textContent,'25 chiếc/bịch');
@@ -115,19 +115,32 @@ test('Guests, ineligible and closed states cannot open packs',async()=>{
   assert.equal($('.open-pack').disabled,true);await $('.pack').onclick();assert.deepEqual(calls,['status']);$.cleanup()
  }
 });
-test('Owner list is only fetched on demand. Recipient confirmation precedes marking.',async()=>{
- const calls=[];const row=prize('top',{cid:'504'});const $=await fixture({logged:true,api:async(op,p)=>{
+test('Manager can track deliveries and coupons but there are no manual award controls',async()=>{
+ const calls=[];
+ const $=await fixture({logged:true,api:async(op,p)=>{
   calls.push([op,p]);
-  return op==='status'?{...initial,owner:true}:{owner:true,winners:[{...row,claimed:op==='claim'}]}
+  if(op==='status')return {...initial,owner:true};
+  assert.equal(op,'winners');
+  const awards=p.group==='gifts'?[prize('box',{cid:'504',stacked:true}),prize('packs',{cid:'505',stacked:true}),prize('top',{cid:'506',claimed:true})]:[prize('v10',{cid:'507',voucherState:'active'})];
+  return {owner:true,winners:awards}
  }});
- assert.equal(calls.length,1);
- assert.equal($(".open-pack").disabled,true);await $(".pack").onclick();assert.equal(calls.length,1);
- const panel=$(".owner");panel.open=true;panel.ontoggle();
- await new Promise(r=>setImmediate(r));
- const mark=panel.querySelector('.history').nodes[0].nodes.at(-1);
- mark.onclick();assert.equal(calls.length,2);
- window.confirm=()=>true;mark.onclick();await new Promise(r=>setImmediate(r));
- assert.deepEqual(calls.at(-1),['claim',{id:row.id}]);$.cleanup()
+ try{
+  assert.equal(calls.length,1);assert.equal($(".open-pack").disabled,true);
+  const panel=$(".owner");panel.open=true;panel.ontoggle();
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(calls[1],['winners',{group:'gifts'}]);
+  const report=panel.querySelector('.owner-note'),list=panel.querySelector('.history');
+  assert.match(report.textContent,/1 box DAKA Barça/);
+  assert.match(report.textContent,/1 pack SLABAY bóng đá/);
+  assert.equal(list.nodes.length,3);
+  assert.ok(list.nodes.every(item=>item.nodes.every(n=>!n.onclick&&!n.href)));
+  panel.querySelector('.filter-vouchers').onclick();
+  await new Promise(r=>setImmediate(r));
+  assert.deepEqual(calls[2],['winners',{group:0}]);
+  assert.match(report.textContent,/1\/1 mã đã lưu/);
+  assert.ok(list.nodes[0].nodes.every(n=>!n.onclick&&!n.href));
+  assert.doesNotMatch(source.toString(),/mã nhận quà|xác nhận đã trao|redeem|tel:|['"]claim['"]/i)
+ }finally{$.cleanup()}
 });
 test('No public rules panel, eligibility copy or coupon expiry outside of receipts',async()=>{
  const $=await fixture({logged:false,couponEnd:1798822800,api:async()=>({...initial,limit:0,remaining:0})});
@@ -165,10 +178,10 @@ test('Foil feedback never unseals a pack without a verified result',async()=>{
  assert.match($('style').textContent,/prefers-reduced-motion:reduce/);$.cleanup()
 });
 test('Voucher receipts link to the account without putting the code in the URL',async()=>{
- const result=prize('v10',{code:'SCM27'+'AB'.repeat(9),expires:1798822800});
+ const result=prize('v10',{voucherState:'active',expires:1798822800});
  const $=await fixture({logged:true,api:async()=>({...initial,remaining:1,history:[result]})});
  const receipt=$('.winning').querySelector('.history').nodes[0];
- const links=receipt.nodes.flatMap(n=>n.nodes||[]).filter(a=>a.href);
+ const links=receipt.nodes.filter(a=>a.href);
  assert.equal(links.length,1);
  assert.equal(links[0].href,'/account#ma-giam-gia');
  assert.equal(links[0].textContent,'Mã giảm giá của tôi');
@@ -219,13 +232,35 @@ test('The centre stage moves the same pack, then restores it before showing the 
  assert.equal(stage.open,false);assert.equal(pack.parentNode,place);
  assert.equal($('dialog').open,true);$.cleanup()
 });
-test('Shopper gets the full checkout code with one copy button, never the claim ID',async()=>{
- const row=prize('v10',{code:'SCM27'+'AA'.repeat(9)});
- const $=await fixture({logged:true,api:async()=>({...initial,history:[row]})});
- const receipt=$('.winning').querySelector('.history').nodes[0];
- const checkout=receipt.nodes.find(el=>el.className==='code coupon');
- assert.equal(checkout.nodes[0].textContent,row.code);
- assert.equal(checkout.nodes[1].textContent,'Sao chép mã');
- assert.ok(!receipt.nodes.some(n=>n.textContent==='Mã nhận quà'));
- $.cleanup()
+test('A single destination for each gift both at reveal and in account history',async()=>{
+ for(const key of ['top','packs','box','v10']){
+  const row=prize(key,key==='v10'?{voucherState:'active'}:{stacked:true});
+  const $=await fixture({logged:true,api:async op=>op==='status'?initial:
+    {...initial,remaining:1,history:[row],result:row}});
+  try{
+   await $('.open-pack').onclick();
+   for(const receipt of [$('.award').nodes[0],$('.winning').querySelector('.history').nodes[0]]){
+    const links=receipt.nodes.filter(n=>n.href);
+    assert.equal(links.length,1);
+    assert.equal(links[0].href,key==='v10'?'/account#ma-giam-gia':'/dau-gia?kho=1');
+    const displayed=receipt.nodes.map(n=>n.textContent).join(' ');
+    assert.match(displayed,key==='v10'?/Đã lưu vào kho mã giảm giá/:/Đã thêm vào Stack/);
+    assert.ok(!displayed.includes(row.id));
+    assert.ok(!receipt.nodes.some(n=>n.onclick))
+   }
+  }finally{$.cleanup()}
+ }
+});
+test('Processing, expired and delivered awards never prompt for an activation code',async()=>{
+ for(const row of [prize('v10',{voucherState:'review'}),prize('v10',{voucherState:'expired'}),prize('box',{claimed:true}),prize('top',{stacked:false})]){
+  const $=await fixture({logged:true,api:async()=>({...initial,history:[row]})});
+  try{
+   const receipt=$('.winning').querySelector('.history').nodes[0];
+   assert.ok(receipt.nodes.every(n=>!n.onclick&&n.textContent!==row.id));
+   assert.equal(receipt.nodes.filter(n=>n.href).length,row.prize==='v10'?1:0);
+   const text=receipt.nodes.map(n=>n.textContent).join(' ');
+   assert.doesNotMatch(text,/Đã thêm vào Stack|Đã lưu vào kho/);
+   if(row.voucherState==='expired')assert.match(text,/hết hạn/)
+  }finally{$.cleanup()}
+ }
 });

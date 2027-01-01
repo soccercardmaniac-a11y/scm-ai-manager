@@ -9,19 +9,21 @@ from scm_identity import require, Stop
 # Stack projects a line as name, variant and quantity. Bind the exact SKU to
 # the receipt as well. The packs reserved by the shop are not retail sales.
 PRODUCTS = {
+    # Campaign-only identifier. Do not bind this prize to a retail season or a Sapo sale.
+    'box': ('SCM-NY27-DAKA-BARCA-TOP-AUDIENCE', 'DAKA Barça Top Audience', '1 Box'),
     'packs': ('SCM-SLABAY-FB-PACK', 'SCM SLABAY BOX 2025/26', 'Bóng đá - 1 Pack'),
     'top': ('SCM-TOPLOADER-35PT', 'SCM Toploader 35PT', '1 bịch · 25 cái'),
 }
 
 
 def is_gift(oid):
-    return isinstance(oid, str) and bool(re.fullmatch(r'ny27-(?:[2-9]|1[0-3])',oid))
+    return isinstance(oid, str) and bool(re.fullmatch(r'ny27-(?:[1-9]|1[0-3])',oid))
 
 
 def _receipt(spin):
     from scm_newyear import START, END, SLOTS
     slot = spin['slot']
-    require(2<=slot<=13 and SLOTS[slot-1]==spin['prize'] and START<=spin['at']<END
+    require(1<=slot<=13 and SLOTS[slot-1]==spin['prize'] and START<=spin['at']<END
             and canonical_id(spin['cid'])==spin['cid'] and re.fullmatch('[0-9a-f]{32}',spin['id']), 'changed')
     sku, name, variant = PRODUCTS[spin['prize']]
     row = dict(id='ny27-'+str(slot), number=f'Lì xì SCM · {slot:02d}',
@@ -71,16 +73,20 @@ def grant(tx,spin):
     return not current
 
 
+def _physical(tx):
+    return tx.rows("SELECT * FROM scma_ny2027_spin_v2 WHERE prize IN ('box','top','packs')")
+
+
 def reconcile(engine):
     # Replay after a deployment or interrupted session. The same SQLite write
     # lock protects awards, pickup/dispatch and claims. Never reset a receipt.
     db = engine.db
     try:
         with db.tx() as tx:
-            for spin in tx.rows("SELECT * FROM scma_ny2027_spin_v2 WHERE prize IN ('top','packs')"):
+            for spin in _physical(tx):
                 grant(tx,spin)
         with db.tx() as tx:
-            for spin in tx.rows("SELECT * FROM scma_ny2027_spin_v2 WHERE prize IN ('top','packs')"):
+            for spin in _physical(tx):
                 row=_stored(tx,spin['slot'])
                 if spin['claimed_at'] is None:
                     require(row,'missing')
@@ -116,10 +122,10 @@ def decorate(db,entries):
 def summary(db):
     # Only for a verified manager. Count distinct accounts and inspect actual
     # custody, never infer deliveries from the number of prizes left.
-    report = dict(top=0,packs=0,delivered=0,review=0)
+    report = dict(box=0,top=0,packs=0,delivered=0,review=0)
     accounts=set()
     with db.tx() as tx:
-        for spin in tx.rows("SELECT * FROM scma_ny2027_spin_v2 WHERE prize IN ('top','packs')"):
+        for spin in _physical(tx):
             if spin['claimed_at'] is not None:
                 report['delivered']+=1
                 continue

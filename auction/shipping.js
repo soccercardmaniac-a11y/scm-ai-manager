@@ -97,7 +97,7 @@ const incomplete=r=>{const sync=reportOf(r);return !!sync&&(sync.pending>0||sync
 const bucket=r=>r.state==='orderRefunded'?'refundedReceipt':r.state==='orderCancelled'?'cancelledReceipt':r.state==='collected'?'pickup':(r.kind==='stack'?'stack':'ship')+(['transit','delivered','returning','returned','missing'].includes(phase(r))?'Sent':'Open');
 const buckets={shipOpen:'Giao ngay',stackOpen:'Keep Stack · Chưa gửi',stackSent:'Keep Stack · Đã gửi',shipSent:'Giao ngay · Đã gửi',pickup:'Đã nhận tại kho',cancelledReceipt:'Đơn đã hủy',refundedReceipt:'Đơn đã hoàn tiền'};
 const activePack=r=>reserved(r)&&!['cancelled','returned','returning','review'].includes(phase(r));
-const canResume=r=>activePack(r)&&tokenOK(r.binding)&&Array.isArray(r.resumeIds)&&r.resumeIds.length>0&&r.resumeIds.length<=40&&r.resumeIds.every(id=>typeof id==='string'&&/^(?:[oh][1-9][0-9]{0,18}|hny27-(?:[2-9]|1[0-3])|s[a-f0-9]{32})$/.test(id));
+const canResume=r=>activePack(r)&&tokenOK(r.binding)&&Array.isArray(r.resumeIds)&&r.resumeIds.length>0&&r.resumeIds.length<=40&&r.resumeIds.every(id=>typeof id==='string'&&/^(?:[oh][1-9][0-9]{0,18}|hny27-(?:[1-9]|1[0-3])|s[a-f0-9]{32})$/.test(id));
 const affected=r=>r.kind==='stack'?'Keep Stack':'Giao ngay';
 const errors={
  forbidden:'Tài khoản này chưa được cấp quyền giao hàng.',session:'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.',
@@ -146,7 +146,7 @@ const reason=e=>Object.hasOwn(errors,e.message)?errors[e.message]:errors.service
 const qty=lines=>lines.reduce((n,l)=>n+Number(l.quantity),0);
 const orderNumbers=r=>r.orders?.length?r.orders:[r.number];
 const uniqueOrders=rows=>new Set(rows.flatMap(orderNumbers)).size;
-const heldStack=r=>!!r&&!hasCode(r)&&!reserved(r)&&r.kind==='stack'&&r.state==='held'&&r.canPack===true&&/^h(?:[1-9][0-9]{0,18}|ny27-(?:[2-9]|1[0-3]))$/.test(r.stackId);
+const heldStack=r=>!!r&&!hasCode(r)&&!reserved(r)&&r.kind==='stack'&&r.state==='held'&&r.canPack===true&&/^h(?:[1-9][0-9]{0,18}|ny27-(?:[1-9]|1[0-3]))$/.test(r.stackId);
 // A single receipt can span several auction lots. Submit its ID only once.
 const shipKey=r=>heldStack(r)?r.stackId:r.id;
 const selectable=r=>!hasCode(r)&&!reserved(r)&&(r.state==='ready'||heldStack(r));

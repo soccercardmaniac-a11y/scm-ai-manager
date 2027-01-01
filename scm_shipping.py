@@ -44,7 +44,7 @@ CREATE TABLE IF NOT EXISTS scma_pack_event(
  pack TEXT NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,at INTEGER NOT NULL)
 """ + ";" + direct_spx.SCHEMA + ";" + sapo_sync.SCHEMA
 LEASE=900
-_ID=re.compile('(?:[oh][1-9][0-9]{0,18}|hny27-(?:[2-9]|1[0-3])|s[0-9a-f]{32})')
+_ID=re.compile('(?:[oh][1-9][0-9]{0,18}|hny27-(?:[1-9]|1[0-3])|s[0-9a-f]{32})')
 
 
 def _staff(engine,cid):

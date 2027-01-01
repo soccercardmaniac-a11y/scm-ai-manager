@@ -14,9 +14,6 @@ const element=(tag,cls='',txt='')=>{
  if(txt)el.textContent=txt;
  return el
 };
-function button(cls,txt,click){
- const b=element('button',cls,txt);b.type='button';b.onclick=click;return b
-}
 function safeURL(value){
  if(typeof value!=='string'||!value.trim())return '';
  try{const url=new URL(value,location.href);return url.protocol==='https:'?url.href:''}catch{return ''}
@@ -190,14 +187,15 @@ details.owner{background:white;border:1px solid var(--line);border-radius:16px;p
 summary{cursor:pointer;color:#75202a;font-size:16px;font-weight:750}
 .history{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:10px}
 .receipt{padding:16px 18px;border:1px solid #ebdbc4;background:#fff;border-radius:13px;display:grid;gap:8px;overflow-wrap:anywhere}
-.receipt h3{font-size:18px}.code{display:flex;align-items:center;flex-wrap:wrap;gap:6px 14px;padding:9px 11px;border-radius:9px;background:#f3f5f8;color:#13243d}
-.code code{font:600 13px/1.6 ui-monospace,monospace;overflow-wrap:anywhere;user-select:all}.code.coupon{background:#ffefc2}.coupon code{font-size:16px}.code.coupon .coupon-copy{background:#87122a;color:#fff;border-radius:9px;padding:10px 15px;min-height:42px;text-decoration:none}
+.receipt h3{font-size:18px}
+.receipt .destination{display:inline-flex;align-items:center;justify-content:center;min-height:44px;padding:10px 18px;border-radius:11px;background:#89152b;color:#fff;font-weight:750;text-decoration:none;justify-self:start}
+.receipt .destination:hover{background:#671025}.receipt .destination:focus-visible{outline:3px solid #b67d13;outline-offset:3px}
 .coupon-sync{margin-top:6px;font-size:14px;color:#6b4407}
-.minor,.code button{font-size:13px;font-weight:750;color:#80202c;line-height:1.3;text-decoration:underline;text-underline-offset:3px;min-height:30px}.code button{margin-left:auto}
+.minor{font-size:13px;font-weight:750;color:#80202c;line-height:1.3;text-decoration:underline;text-underline-offset:3px;min-height:30px}
 .receipt .ok{font-weight:800;font-size:13px;color:#10613b}.owner .search{width:100%;padding:11px 14px;border-radius:9px;color:#222;background:white;border:1px solid #bdafa3;font:inherit}
 .owner .bar{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:12px;margin:14px 0}
 .owner .history{max-height:570px;overflow:auto}.owner .receipt{padding:13px;align-content:start}
-.manager-action{font-weight:750;padding:10px;border-radius:8px;background:#12253a;color:white}.manager-action:disabled,.minor:disabled{opacity:.54}
+.minor:disabled{opacity:.54}
 dialog{width:min(440px,94vw);max-height:90dvh;margin:auto;padding:0;background:#fffcf6;border:none;border-radius:20px;color:#142138;box-shadow:0 24px 80px #21051c80;overflow:auto}
 dialog::backdrop{background:#090f21a8;backdrop-filter:blur(4px)}
 dialog .celebrate{position:relative;overflow:hidden;isolation:isolate;background:radial-gradient(ellipse at 50% 100%,#cf252c,#750921);text-align:center;padding:27px 15px;color:#ffe499}
@@ -279,7 +277,7 @@ const template=`
  <section class="group">
   <div class="heading"><h2>Cơ cấu giải thưởng</h2><p class="sub">Mỗi pack đều có quà</p></div>
   <div class="grid"></div>
-  <details class="owner" hidden><summary>Quản lý trao quà</summary><div class="bar"><p class="body owner-note" role="status"></p><button type="button" class="minor fetch">Làm mới danh sách</button><button type="button" class="minor filter-vouchers">Xem voucher</button><input class="search" aria-label="Tìm người nhận hoặc mã quà" type="search" placeholder="Mã tài khoản, mã nhận quà hoặc tên giải"></div><div class="history"></div></details>
+  <details class="owner" hidden><summary>Quà đã trúng</summary><div class="bar"><p class="body owner-note" role="status"></p><button type="button" class="minor fetch">Làm mới danh sách</button><button type="button" class="minor filter-vouchers">Xem voucher</button><input class="search" aria-label="Tìm tài khoản hoặc tên giải" type="search" placeholder="Mã tài khoản hoặc tên giải"></div><div class="history"></div></details>
  </section>
  <dialog aria-labelledby="ny-result"><div class="celebrate"><div class="burst b1">${fireworks()}</div><div class="burst b2">${fireworks()}</div><strong>Chúc mừng năm mới</strong><h2 id="ny-result">Lì xì của bạn</h2></div><div class="award"></div><button type="button" class="cta close">Đóng</button></dialog>
  <dialog class="reveal-stage" aria-label="Đang mở pack lì xì"><div class="stage-halo"></div><p class="stage-label"></p></dialog>
@@ -321,25 +319,6 @@ function prizeGrid(grid,options){
   card.append(d);grid.append(card)
  }
 }
-function copyCode(value,coupon=false,masked=coupon){
- const div=element('div','code'+(coupon?' coupon':''));
- const mask=masked?'•••• '+String(value).slice(-3):value;
- const field=element('code','',mask);
- let shown=!masked;
- let reveal;
- if(masked){
-  reveal=button('','Hiện mã',()=>{
-   shown=!shown;field.textContent=shown?value:mask;
-   reveal.textContent=shown?'Ẩn mã':'Hiện mã'
-  })
- }
- const b=button(coupon?'coupon-copy':'',coupon?'Sao chép mã':'Sao chép',async()=>{
-  try{await navigator.clipboard.writeText(value);b.textContent='Đã sao chép'}
-  catch{if(reveal&&!shown)reveal.click();const range=document.createRange();range.selectNodeContents(field);
-   const s=window.getSelection();s?.removeAllRanges();s?.addRange(range);b.textContent='Chọn và sao chép'}
- });
- div.append(field);if(reveal)div.append(reveal);div.append(b);return div
-}
 function receipt(row,options,admin=false){
  const p=byKey.get(row.prize),card=element('article','receipt');
  const when=stamp(row.at)+' · 01/01/2027';
@@ -348,43 +327,29 @@ function receipt(row,options,admin=false){
   card.append(element('p','body','Kết quả mô phỏng. Lượt thử này không phát quà.'));return card
  }
  if(admin)card.append(element('b','','Tài khoản #'+row.cid));
- if(row.claimed)card.append(element('p','ok','Đã trao quà'));
- if(p.key==='top'||p.key==='packs'){
-  if(!row.claimed){
+ if(!voucher(p)){
+  if(row.claimed)card.append(element('p','ok','Đã trao quà'));
+  else{
    card.append(element('p',row.stacked?'ok':'body',row.stacked?'Đã thêm vào Stack':'Đang kiểm tra Stack'));
    if(row.stacked&&!admin){
-    const stack=element('a','link','Xem Stack của tôi');
+    const stack=element('a','destination','Xem Stack của tôi');
     stack.href='/dau-gia?kho=1';
     card.append(stack)
    }
   }
   return card
  }
- if(voucher(p)&&row.code){
-  card.append(element('p','body','Mã giảm giá'),copyCode(row.code,true,admin));
-  if(!admin){
-   const note=element('p','body','Đã lưu vào ');
-   const wallet=element('a','link','Mã giảm giá của tôi');
-   wallet.href='/account#ma-giam-gia';
-   note.append(wallet,'. Dán mã vào ô Mã giảm giá khi thanh toán.');
-   card.append(note)
-  }
- }
+ // Coupon delivery is automatic. Only the signed-in account wallet needs
+ // the checkout code. A spin receipt is never a redemption credential.
+ const ready=row.voucherState==='active';
+ card.append(element('p',ready?'ok':'body',row.voucherState==='expired'?'Mã giảm giá đã hết hạn.':ready?'Đã lưu vào kho mã giảm giá':
+  admin?'Đang đồng bộ mã giảm giá':'Mã sẽ tự lưu vào tài khoản sau khi đồng bộ.'));
  const validUntil=expiry(row.expires||options.couponEnd);
- if(voucher(p)&&validUntil)card.append(element('p','body',validUntil));
- if(voucher(p)&&!admin){
-  if(!row.code){
-   const wallet=element('a','link','Mã giảm giá của tôi');
-   wallet.href='/account#ma-giam-gia';
-   const note=element('p','body','SCM đang đồng bộ mã. Bạn có thể kiểm tra tại ');
-   note.append(wallet,'.');card.append(note)
-  }
-  return card
- }
- card.append(element('p','sub','Mã nhận quà'),copyCode(row.id));
- if(!admin&&!row.claimed){
-  const note=element('p','body','Gửi mã nhận quà cho SCM để nhận quà. ');
-  const phone=element('a','link','0924 225 621');phone.href='tel:0924225621';note.append(phone);card.append(note);
+ if(validUntil)card.append(element('p','body',validUntil));
+ if(!admin){
+  const wallet=element('a','destination','Mã giảm giá của tôi');
+  wallet.href='/account#ma-giam-gia';
+  card.append(wallet)
  }
  return card
 }
@@ -392,7 +357,6 @@ const errors={
  invalid:'Yêu cầu chưa hợp lệ. Vui lòng tải lại trang.',
  session:'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.',
  forbidden:'Tài khoản chưa được phép thực hiện thao tác này.',
- stack_only:'Quà này được giao qua Stack. Hãy mở mục quản lý Stack.',
  account:'Chưa xác minh được tài khoản. Hãy kiểm tra thông tin đăng nhập.',
  orders_unavailable:'Chưa kiểm tra được lịch sử mua hàng. Hãy thử lại sau ít phút.',
  disabled:'Chương trình lì xì hiện chưa mở.',upcoming:'Nhận lì xì trong ngày 01/01/2027.',
@@ -416,36 +380,33 @@ function manager(root,options,onSnapshot){
 
  function paint(){
   const query=field.value.toLowerCase().trim();
-  const filtered=data.filter(row=>[row.cid,row.id,byKey.get(row.prize).tier,byKey.get(row.prize).detail]
+  const filtered=data.filter(row=>[row.cid,byKey.get(row.prize).tier,byKey.get(row.prize).detail]
     .join(' ').toLowerCase().includes(query));
-  message.textContent=filtered.length+(coupons?' voucher':' quà hiện vật')+' · '+data.filter(row=>row.claimed).length+'/'+data.length+' đã trao';
-  const held=data.filter(row=>!row.claimed&&(row.prize==='top'||row.prize==='packs'));
-  const count=key=>held.filter(row=>row.stacked&&row.prize===key).length;
-  const missing=held.filter(row=>!row.stacked).length;
-  if(!coupons)message.textContent+=' · Trong Stack: '+count('top')+' bịch Toploader, '+count('packs')+' pack SLABAY bóng đá'+
-    (missing?' · Cần kiểm tra '+missing+' quà':'');
-  rows.replaceChildren();
-  for(const row of filtered){
-   const card=receipt(row,options,true);
-   if(!row.claimed&&row.prize!=='top'&&row.prize!=='packs'){
-    const send=button('manager-action','Xác nhận đã trao',()=>{
-     if(busy)return;
-     if(window.confirm('Bạn đã trao '+byKey.get(row.prize).detail+' cho tài khoản #'+row.cid+'?\nMã nhận quà '+row.id+'\nThao tác này sẽ ghi nhận đã trao quà.'))load(row.id)
-    });
-    card.append(send)
-   }
-   rows.append(card)
+  if(coupons){
+   const ready=filtered.filter(row=>row.voucherState==='active').length;
+   const expired=filtered.filter(row=>row.voucherState==='expired').length;
+   const pending=filtered.length-ready-expired;
+   message.textContent=ready+'/'+filtered.length+' mã đã lưu vào tài khoản'+
+    (expired?' · Đã hết hạn '+expired+' mã':'')+(pending?' · Đang đồng bộ '+pending+' mã':'')
+  }else{
+   const held=filtered.filter(row=>!row.claimed);
+   const count=key=>held.filter(row=>row.stacked&&row.prize===key).length;
+   const missing=held.filter(row=>!row.stacked).length;
+   message.textContent=filtered.length+' quà hiện vật · Đã trao '+(filtered.length-held.length)+
+    ' · Trong Stack có '+count('box')+' box DAKA Barça, '+count('top')+' bịch Toploader và '+count('packs')+' pack SLABAY bóng đá'+
+    (missing?' · Cần kiểm tra '+missing+' quà':'')
   }
+  rows.replaceChildren(...filtered.map(row=>receipt(row,options,true)))
  }
- async function load(id){
+ async function load(){
   if(busy||panel.hidden||options.preview)return;
   busy=true;refresh.disabled=true;toggle.disabled=true;field.disabled=true;rows.inert=true;
-  message.textContent=id?'Đang ghi nhận…':'Đang lấy danh sách…';
+  message.textContent='Đang lấy danh sách…';
   try{
    let list=[],inventory;
    for(let i=0;i<10;i++){
     const group=coupons?i:'gifts';
-    const value=await options.api(id&&i===0?'claim':'winners',id&&i===0?{id,group}:{group});
+    const value=await options.api('winners',{group});
     if(value?.owner!==true||!Array.isArray(value.winners)||!value.winners.every(validRow))throw Error('forbidden');
     if(!panel.open||panel.hidden)return;
     inventory=value.inventory;
@@ -456,7 +417,7 @@ function manager(root,options,onSnapshot){
    paint();
    onSnapshot(inventory)
   }catch(e){
-   message.textContent=errorText(e)+(id?' Hãy làm mới danh sách để kiểm tra.':'');
+   message.textContent=errorText(e);
    if(e.message==='forbidden'||e.message==='session'){data=[];rows.replaceChildren()}
   }finally{busy=false;refresh.disabled=false;toggle.disabled=false;field.disabled=false;rows.inert=false}
  }
@@ -528,7 +489,7 @@ export async function mount(host,options){
   for(const [title,n] of [['Lượt đã mở',inv.opened],['Lượt còn lại',inv.available],['Quà còn lại',inv.available]]){
    const tile=element('div');tile.append(element('span','',title),element('strong','',String(n)));$('.totals').append(tile)
   }
-  const labels={box:'DAKA Barça',packs:'Pack slab',top:'Toploader 35PT',v10:'Voucher 10.000đ'};
+  const labels={box:'DAKA Barça',packs:'SLABAY bóng đá 1 Pack',top:'Toploader 35PT',v10:'Voucher 10.000đ'};
   for(const {key} of prizes){
    const {left,total}=parts[key],item=element('div'),meter=element('progress');
    meter.max=total;meter.value=left;meter.setAttribute('aria-label',labels[key]+' còn lại');
@@ -544,7 +505,7 @@ export async function mount(host,options){
   }
   const custody=inv.custody;
   if(custody){
-   const note='Stack của '+custody.accounts+' tài khoản đang giữ '+custody.top+' bịch Toploader và '+custody.packs+' pack SLABAY bóng đá.';
+   const note='Stack của '+custody.accounts+' tài khoản đang giữ '+(custody.box??0)+' box DAKA Barça, '+custody.top+' bịch Toploader và '+custody.packs+' pack SLABAY bóng đá.';
    stockNote.append(element('p','',note+(custody.review?' Cần đối soát '+custody.review+' quà.':'')))
   }
   if(data.phase==='open')scheduleStock()
@@ -610,12 +571,7 @@ export async function mount(host,options){
    if(broken==='session'||broken==='forbidden'){data=null;account.replaceChildren();win.hidden=true;showManager(false);updateStock()}
    else if(data?.owner===true){
     stockNote.textContent='Chưa làm mới được. Đây là số liệu lần trước.';
-    const custody=inv.custody;
-  if(custody){
-   const note='Stack của '+custody.accounts+' tài khoản đang giữ '+custody.top+' bịch Toploader và '+custody.packs+' pack SLABAY bóng đá.';
-   stockNote.append(element('p','',note+(custody.review?' Cần đối soát '+custody.review+' quà.':'')))
-  }
-  if(data.phase==='open')scheduleStock()
+    if(data.phase==='open')scheduleStock()
    }
   }finally{busy=false;if(!closed)render()}
  }

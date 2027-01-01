@@ -22,7 +22,7 @@ const assets={
 export async function start(host,ask,logged){
  const route='/dau-gia?li-xi=2027';
  const login='/account/login?returnUrl='+encodeURIComponent(route);
- const api=(action,args={})=>ask('newYear',{...args,action},action==='spin'||action==='claim');
+ const api=(action,args={})=>ask('newYear',{...args,action},action==='spin');
  let initial=await api('status');
  const preview=initial.owner===true&&(!initial.enabled||new URLSearchParams(location.search).get('xem-thu')==='1');
  if(!initial.enabled&&!preview){

@@ -140,6 +140,21 @@ def reconcile(engine, pace=0):
     db,api=engine.db,engine.provider
     now=db.now()
     if not LIVE or not draw.START<=now<COUPON_END:return
+    # A restart can fall between the committed draw and the reservation.
+    # Sapo is only called after _reserve has committed a unique row. Recover
+    # strictly missing reservations, never recreate a pending or active code.
+    with db.tx() as tx:
+        missing=tx.rows("""SELECT s.id,s.cid,s.request_id FROM scma_ny2027_spin_v2 s
+                   LEFT JOIN scma_ny2027_voucher_v2 v ON v.id=s.id
+                   WHERE s.prize='v10' AND s.at>=? AND s.at<? AND s.at<=?
+                   AND s.claimed_at IS NULL AND v.id IS NULL ORDER BY s.at LIMIT 10""",
+                   draw.START,draw.END,now-30)
+    for row in missing:
+        if engine.db is not db or not LIVE or db.now()>=COUPON_END:break
+        if (canonical_id(row['cid'])==row['cid'] and draw._TOKEN.fullmatch(row['id'])
+                and draw._TOKEN.fullmatch(row['request_id'])):
+            _reserve(engine,row['cid'],row['id'])
+            if pace:time.sleep(pace)
     with db.tx() as tx:
         rows=tx.rows("""SELECT v.* FROM scma_ny2027_voucher_v2 v
           JOIN scma_ny2027_spin_v2 s ON s.id=v.id AND s.prize='v10'
@@ -236,7 +251,8 @@ def _reserve(engine, actor, reward):
     with db.tx() as tx:
         now = db.now()
         require(tx.one("""SELECT 1 FROM scma_ny2027_spin_v2 WHERE id=? AND cid=?
-                       AND prize='v10' AND at>=? AND at<?""",reward,actor,draw.START,draw.END),'forbidden',403)
+                       AND prize='v10' AND claimed_at IS NULL AND at>=? AND at<?""",
+                       reward,actor,draw.START,draw.END),'forbidden',403)
         if tx.one('SELECT 1 FROM scma_ny2027_voucher_v2 WHERE id=?',reward):return
         if now>=COUPON_END:return
         code = 'SCM27'+secrets.token_hex(9).upper()
@@ -260,7 +276,9 @@ def _decorate(engine, actor, out):
     if not any(x['prize']=='v10' for x in entries): return
     admin='winners' in out and out.get('owner') is True
     with engine.db.tx() as tx:
-        rows=tx.rows("""SELECT v.*,s.cid FROM scma_ny2027_voucher_v2 v
+        # The campaign UI only needs delivery state. The actual checkout
+        # code is served by the signed-in recipient's wallet alone.
+        rows=tx.rows("""SELECT v.id,v.state,v.expires FROM scma_ny2027_voucher_v2 v
                       JOIN scma_ny2027_spin_v2 s ON v.id=s.id WHERE s.prize='v10' AND (s.cid=? OR ?=1)""",
                      actor,int(admin))
     index={x['id']:x for x in rows}
@@ -269,8 +287,7 @@ def _decorate(engine, actor, out):
         ticket=index.get(entry['id'])
         entry['voucherState']=ticket['state'] if ticket else 'review'
         entry['expires']=ticket['expires'] if ticket else COUPON_END
-        if ticket and ticket['state']=='active' and (admin or ticket['cid']==actor):
-            entry['code']=ticket['code']
+        if engine.db.now()>=entry['expires']:entry['voucherState']='expired'
 
 
 def handle(engine, secret, data):
@@ -288,10 +305,12 @@ def handle(engine, secret, data):
         require(actor,'session',401)
         require(not manager,'forbidden',403)
         auth.throttle('ny2027draw:'+actor,8)
-    if cmd['op']=='claim':require(LIVE and manager,'forbidden',403)
+    if cmd['op']=='claim':
+        require(LIVE and manager,'forbidden',403)
+        raise Stop('stack_only')
     # Keep the physical handoff list independent of the voucher ledger.
     group=None
-    if cmd['op'] in ('winners','claim') and 'group' in cmd:
+    if cmd['op']=='winners' and 'group' in cmd:
         require(manager,'forbidden',403)
         group=cmd.pop('group')
         require(group=='gifts' or type(group) is int and 0<=group<10,'invalid',400)
@@ -305,7 +324,6 @@ def handle(engine, secret, data):
             out['winners']=codes_only[group*20:(group+1)*20]
             out['more']=len(codes_only)>(group+1)*20
 
-    # Only authenticated, explicit spin requests may cause an issuance.
     # A plain status lookup, admin list or a dry run never writes to Sapo.
     prize=out.get('result')
     if LIVE and cmd['op']=='spin' and prize and prize['prize']=='v10':
