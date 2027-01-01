@@ -10,6 +10,7 @@ from unittest.mock import patch
 import secrets
 
 import scm_newyear as ny
+from scm_bank import GATEWAY
 from scm_identity import Stop
 from scm_ledger import Ledger
 
@@ -20,11 +21,21 @@ def iso(when):
 
 def order(cid='42', **params):
     row = dict(id=5, source_name='web', currency='VND', customer={'id':int(cid)},
-               financial_status='paid', test=False, cancelled_on=None, refunds=[],
+               financial_status='paid', test=False, cancelled_on=None, refunds=[],gateway=GATEWAY,
                total_price=35000, created_on=iso(ny.START-600), paid_on=iso(ny.START-301),
-               line_items=[dict(sku='SCM-M4-0218', quantity=1, requires_shipping=True)])
+               line_items=[dict(sku='SCM-M4-0218', price=35000, quantity=1, requires_shipping=True)])
     row.update(params)
     return row
+
+
+def payment(o, **kw):
+    data = dict(order_id=o['id'],id=103,amount=o['total_price'],currency='VND',
+                created_on=o.get('paid_on') or o['created_on'],status='success',kind='sale',
+                user_id=None, source_name='web',gateway=GATEWAY,
+                receipt=dict(bank_code='TEST',payment_type='vietqr',reference='test-paid',
+                             order_id=str(o['id'])))
+    data.update(kw)
+    return data
 
 
 class Sapo:
@@ -53,10 +64,13 @@ class Sapo:
                 return dict(orders=[])
             start = (kw['page']-1)*kw['limit']
             return dict(orders=rows[start:start+kw['limit']])
-        if path == 'orders/5.json':
-            return dict(order=self.detail)
-        if path == 'orders/5/transactions.json':
-            return dict(transactions=self.receipts)
+        if path.startswith('orders/'):
+            oid = int(path.split('/')[1].split('.')[0])
+            row = next(o for o in self.orders if o['id']==oid)
+            full = getattr(self,'detail',row)
+            if path.endswith('/transactions.json'):
+                return dict(transactions=getattr(self,'receipts',[payment(full)]))
+            return dict(order=full)
         raise AssertionError(path)
 
 
@@ -148,14 +162,18 @@ class NewYear(TestCase):
         with self.assertRaisesRegex(Stop,'spent'):
             self.spin('51')
         self.api.users['52'] = dict(created_on=iso(ny.START-1))
-        self.assertEqual(self.call('52')['limit'],0)
-        with self.assertRaisesRegex(Stop,'ineligible'):
+        self.assertEqual(self.call('52')['limit'],1)
+        self.assertEqual(self.spin('52')['remaining'],0)
+        with self.assertRaisesRegex(Stop,'spent'):
             self.spin('52')
 
-    def test_day_one_customer_gets_two_total_and_preserves_grant(self):
+    def test_day_one_customer_needs_fresh_verification_for_second(self):
         self.api.orders = [order('51',created_on=iso(ny.START+2),paid_on=iso(self.now))]
         self.assertEqual(self.spin('51')['limit'],2)
         self.api.unavailable = True
+        with self.assertRaisesRegex(Stop,'orders_unavailable'):
+            self.spin('51')
+        self.api.unavailable = False
         self.assertEqual(self.spin('51')['remaining'],0)
         with self.assertRaisesRegex(Stop,'spent'):
             self.spin('51')
@@ -170,7 +188,7 @@ class NewYear(TestCase):
                           dict(paid_on=iso(self.now+1)),dict(paid_on='bad-time')]:
             with self.subTest(overrides=overrides):
                 self.api.orders = [order(**overrides)]
-                self.assertEqual(self.call()['limit'],0)
+                self.assertEqual(self.call()['limit'],1)
         self.api.users['42']['id'] = 75
         with self.assertRaisesRegex(Stop,'account'):
             self.spin()
@@ -182,13 +200,14 @@ class NewYear(TestCase):
         self.assertEqual(self.api.reads.count('orders.json'),4)
         self.api.orders = [order(id=8), order(id=8)]
         self.api.orders[0]['customer']={'id':55}
-        with self.assertRaisesRegex(Stop,'orders_unavailable'):
+        self.assertTrue(self.spin()['paymentPending'])
+        with self.assertRaisesRegex(Stop,'spent'):
             self.spin()
 
     def test_summary_missing_buyer_needs_positive_detail_match(self):
         self.api.orders = [order(customer={})]
         self.api.detail = order('77')
-        self.assertEqual(self.call()['limit'],0)
+        self.assertEqual(self.call()['limit'],1)
         self.api.detail = order()
         self.assertEqual(self.call()['limit'],2)
 
@@ -197,14 +216,84 @@ class NewYear(TestCase):
         self.api.detail = order(paid_on=iso(ny.START-1))
         self.assertEqual(self.call()['limit'],2)
         self.api.detail = order(paid_on=None)
-        receipt = dict(order_id=5,id=103,amount=35000,currency='VND',created_on=iso(ny.START-1),
-                       status='success',kind='sale')
+        receipt = payment(self.api.detail,created_on=iso(ny.START-1))
         self.api.receipts = [receipt]
         self.assertEqual(self.call()['limit'],2)
         for kw in (dict(created_on=iso(self.now+1)),dict(order_id=6),dict(status='pending'),
                    dict(kind='refund'),dict(amount=31000),dict(test=True)):
             self.api.receipts = [dict(receipt,**kw)]
-            self.assertEqual(self.call()['limit'],0)
+            self.assertEqual(self.call()['limit'],1)
+
+    def test_existing_account_upgrades_once_only_after_receipt(self):
+        self.api.users['42']['created_on']=None
+        self.api.orders = [order()]
+        self.api.receipts = []
+        self.assertEqual(self.call()['limit'],1)
+        a = self.spin()
+        self.assertEqual((a['limit'],a['remaining']),(1,0))
+        with self.assertRaisesRegex(Stop,'spent'):
+            self.spin()
+        self.api.receipts = [payment(self.api.orders[0])]
+        self.assertEqual(self.call()['remaining'],1)
+        second = self.spin()
+        self.assertEqual(second['history'][0],a['result'])
+        self.assertEqual((second['limit'],second['remaining']),(2,0))
+        with self.assertRaisesRegex(Stop,'spent'):
+            self.spin()
+
+    def test_paid_timestamp_without_settled_merchandise_is_insufficient(self):
+        self.api.orders=[order()]
+        sale=payment(self.api.orders[0])
+        for rows in ([],[dict(sale,status='pending')],[dict(sale,kind='authorization')],
+                     [dict(sale,amount=1000)],[dict(sale,receipt={})],[dict(sale,user_id=11)],
+                     [dict(sale,currency='USD')],[sale,dict(sale,kind='refund',id=200)],
+                     [dict(sale,receipt=dict(sale['receipt'],order_id='7'))]):
+            self.api.receipts=rows
+            self.assertEqual(self.call()['limit'],1)
+        self.api.receipts=[sale]
+        for kw in (dict(subtotal_price=0),dict(total_discounts=35000),
+                   dict(total_outstanding=10),dict(total_paid=0),
+                   dict(line_items=[dict(price=0,quantity=1,requires_shipping=True)])):
+            self.api.detail=order(**kw)
+            self.assertEqual(self.call()['limit'],1)
+
+    def test_refund_after_first_pack_preserves_history_but_not_bonus(self):
+        self.api.orders=[order()]
+        rid='1'*32
+        a=self.spin(rid=rid)
+        self.assertEqual(a['remaining'],1)
+        for fields in (dict(refunds=[{'id':1}]),dict(cancelled_on=iso(self.now)),
+                       dict(financial_status='refunded'),dict(total_refunded=1)):
+            self.api.detail=order(**fields)
+            self.assertEqual(self.call()['remaining'],0)
+            with self.assertRaisesRegex(Stop,'spent'):
+                self.spin()
+            self.assertEqual(self.spin(rid=rid)['result'],a['result'])
+        self.assertEqual(self.call('99',manager=True)['available'],199)
+
+    def test_order_outage_keeps_one_base_pack_without_duplicate(self):
+        self.api.orders=[order()]
+        read=self.api.read
+        def offline(client,path,**kw):
+            if path.endswith('/transactions.json'):raise OSError('offline')
+            return read(client,path,**kw)
+        with patch.object(self.api,'read',side_effect=offline):
+            self.assertTrue(self.call()['paymentPending'])
+            self.assertEqual(self.spin()['remaining'],0)
+            with self.assertRaisesRegex(Stop,'spent'):self.spin()
+        self.assertEqual(self.call()['remaining'],1)
+        self.assertEqual(self.spin()['remaining'],0)
+
+    def test_split_payment_full_value_once(self):
+        self.api.orders=[order()]
+        sale=payment(self.api.orders[0])
+        self.api.receipts=[dict(sale,amount=15000),
+                           dict(sale,id=105,amount=20000,receipt=dict(sale['receipt'],reference='test-split'))]
+        self.assertEqual(self.call()['limit'],2)
+        self.api.receipts[1]['receipt']=sale['receipt']
+        self.assertEqual(self.call()['limit'],1)
+        self.api.receipts[1]['id']=sale['id']
+        self.assertEqual(self.call()['limit'],1)
 
     def test_recheck_after_external_read_and_rollback(self):
         def crossed_midnight(*args):

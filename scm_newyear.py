@@ -7,6 +7,9 @@ from datetime import datetime, timedelta, timezone
 import re
 import secrets
 
+import httpx
+
+from scm_bank import GATEWAY, body, match, norm, text
 from scm_evidence import canonical_id, instant, vnd
 from scm_identity import Stop, require
 from scm_partner_stack import buyer
@@ -56,45 +59,78 @@ def _candidate(order, cid, now):
             or vnd(order.get('total_price')) <= 0
             or not 0 < instant(order.get('created_on')) < now + 1):
         return False
+    total = vnd(order['total_price'])
+    if (any(order.get(k) is not None and vnd(order[k]) != total
+            for k in ('total_paid','total_received','paid_amount')) or
+            order.get('total_outstanding') is not None and vnd(order['total_outstanding']) != 0):
+        return False
+    paid_on = order.get('paid_on')
+    if paid_on not in (None,'') and not instant(order['created_on']) <= instant(paid_on) < now+1:
+        return False
     lines = order.get('line_items')
-    return type(lines) is list and any(
-        type(item) is dict and item.get('requires_shipping') is True
-        and type(item.get('quantity')) is int and item['quantity'] > 0
-        and not item.get('gift_card') and not item.get('refunded_quantity')
-        and not str(item.get('sku') or '').strip().upper().startswith(_SERVICES)
-        for item in lines)
+    if type(lines) is not list:
+        return False
+    # A genuine, paid merchandise line must remain after discounts. Shipping,
+    # wallet and deposit transactions alone never qualify.
+    products = sum(vnd(i.get('price')) * i['quantity'] for i in lines
+        if type(i) is dict and i.get('requires_shipping', True) is True
+        and type(i.get('quantity')) is int and i['quantity'] > 0 and vnd(i.get('price')) > 0
+        and not i.get('gift_card') and not i.get('refunded_quantity')
+        and not str(i.get('sku') or '').strip().upper().startswith(_SERVICES))
+    discounts = vnd(order.get('total_discounts') or 0)
+    return (0 <= discounts < products
+            and (order.get('subtotal_price') is None or vnd(order['subtotal_price']) > 0))
 
 
 def _paid(api, client, cid, order, oid, now):
-    if order.get('source_name') != 'web' or order.get('financial_status') != 'paid':
+    if (order.get('source_name') != 'web' or order.get('financial_status') != 'paid'
+            or order.get('test') or order.get('cancelled_on') or order.get('cancelled_at')
+            or order.get('refunds') or order.get('returns')):
         return False
     customer = order.get('customer')
     if (order.get('customer_id') is not None or
             type(customer) is dict and customer.get('id') is not None) and buyer(order) != cid:
         return False
-    # Sapo summaries can omit paid_on for QR sales. When even the full order
-    # lacks it, verify payment using a successful, matching Sapo receipt.
-    if not buyer(order) or not order.get('paid_on'):
-        if order.get('cancelled_on') or order.get('refunds') or order.get('test'):
-            return False
-        order = api.read(client,'orders/'+oid+'.json')['order']
-        require(type(order) is dict and canonical_id(order.get('id')) == oid, 'orders_unavailable', 503)
-    if not _candidate(order, cid, now):
+    # The list and paid_on are discovery hints, never proof of payment.
+    path = 'orders/'+oid
+    full = api.read(client,path+'.json')['order']
+    require(type(full) is dict and canonical_id(full.get('id')) == oid, 'orders_unavailable',503)
+    if not _candidate(full,cid,now):
         return False
-    paid = order.get('paid_on')
-    if not paid:
-        rows = api.read(client,'orders/'+oid+'/transactions.json')['transactions']
-        if type(rows) is not list or not all(
-                type(r) is dict and canonical_id(r.get('order_id')) == oid and canonical_id(r.get('id'))
-                and not r.get('test') and r.get('kind') in ('sale','capture','authorization')
-                and r.get('status') in ('success','pending','failure','error') for r in rows):
+    rows = api.read(client,path+'/transactions.json')['transactions']
+    if type(rows) is not list or not all(
+            type(r) is dict and canonical_id(r.get('order_id')) == oid and canonical_id(r.get('id'))
+            and not r.get('test') and r.get('kind') in ('sale','capture','authorization')
+            and r.get('status') in ('success','pending','failure','error') for r in rows):
+        return False
+    sales = [r for r in rows if r['kind'] in ('sale','capture') and r['status'] in ('success','pending')]
+    if not sales or len({canonical_id(r['id']) for r in sales}) != len(sales):
+        return False
+    evidence = set()
+    for r in sales:
+        if (r['status'] != 'success' or r.get('currency') != 'VND' or vnd(r.get('amount')) <= 0
+                or not instant(full['created_on']) <= instant(r.get('created_on')) < now+1):
             return False
-        sales = [r for r in rows if r['kind'] in ('sale','capture') and r['status'] in ('success','pending')]
-        if (len(sales) != 1 or sales[0]['status'] != 'success' or sales[0].get('currency') != 'VND'
-                or vnd(sales[0].get('amount')) != vnd(order['total_price'])):
+        # Don't count a manual mark-paid, authorization or missing bank evidence.
+        if norm(full.get('gateway')) == norm(GATEWAY):
+            flags = match(full,r)
+            ref = body(r.get('receipt')).get('reference','').casefold()
+            if (flags['rail'] not in ('qr','transfer','virtual_account') or
+                    not all(flags[k] for k in ('exact_gateway','web','automatic','valid_method',
+                                               'sale','order_link','bank_present','reference_present'))):
+                return False
+        else:
+            ref = text(r.get('authorization')).casefold()
+            gateway = norm(r.get('gateway'))
+            if (not gateway or gateway != norm(full.get('gateway'))
+                    or gateway in ('manual','cod','cash','offline','test','bogus')
+                    or r.get('source_name') != 'web' or r.get('user_id',True) is not None
+                    or ref in ('','test','null','manual','false')):
+                return False
+        if ref in evidence:
             return False
-        paid = sales[0].get('created_on')
-    return instant(order['created_on']) <= instant(paid) < now + 1
+        evidence.add(ref)
+    return sum(vnd(r['amount']) for r in sales) == vnd(full['total_price'])
 
 
 def _purchase(api, client, cid, now, empty_account=False):
@@ -104,8 +140,20 @@ def _purchase(api, client, cid, now, empty_account=False):
     seen = set()
     params = {'customer_id': cid}
     page = 1
+    scope = {'status':'any'}
     while True:
-        orders = api.read(client,'orders.json',page=page,limit=page_size,**params)['orders']
+        try:
+            orders = api.read(client,'orders.json',page=page,limit=page_size,**params,**scope)['orders']
+        except httpx.HTTPStatusError as exc:
+            if page != 1 or exc.response.status_code not in (400,422):
+                raise
+            if scope:
+                scope = {}
+            elif params:
+                params = {}
+            else:
+                raise
+            continue
         if page == 1 and orders == [] and params:
             if empty_account:
                 return False
@@ -133,14 +181,13 @@ def _limit(engine, cid):
                     and str(customer.get('state') or '').strip().lower() in ('','enabled'),
                     'account', 403)
             now = engine.db.now()
-            created = instant(customer.get('created_on') or customer.get('created_at'))
-            # New registrations can use a free turn, then qualify for a
-            # second one. A same-day purchase never grants three turns.
-            new = START <= created < min(now+1, END)
-            if _purchase(api, client, cid, now, new and str(customer.get('orders_count')) == '0'):
-                return 2
-            require(0 < created < now+1, 'account', 403)
-            return int(new)
+            # Every signed, active customer is eligible from the first visit,
+            # regardless of sign-up date. Unavailable order data never grants a bonus.
+            try:
+                paid = _purchase(api, client, cid, now, str(customer.get('orders_count')) == '0')
+            except (httpx.HTTPError, OSError, KeyError, TypeError, ValueError, Stop):
+                return None
+            return 2 if paid else 1
     except Stop:
         raise
     except Exception:
@@ -178,11 +225,10 @@ def _draw(tx, now, cid, rid, owner, enabled, limit=None):
     # Only contact Sapo for a signed participant who may still be able to
     # spin. A lost response can always be replayed, even after midnight.
     if limit is None:
-        if cid and not owner and phase == 'open' and not prior and (not mine or mine[-1]['granted'] < 2):
+        if cid and not owner and phase == 'open' and not prior and len(mine) < 2:
             return None
-        limit = mine[-1]['granted'] if mine else 0
-    elif mine:
-        limit = max(limit, mine[-1]['granted'])
+        # Only replay a saved receipt here, never carry an old bonus into a new open.
+        limit = len(mine)
     if rid and not prior:
         require(limit, 'ineligible')
         require(len(mine) < limit, 'spent')
@@ -241,4 +287,7 @@ def handle(engine, actor, data, *, owner=False, enabled=False):
     # external reads. Never lock the wallet or auction ledger across HTTP.
     with db.tx() as tx:
         require(engine.db is db, 'offline', 503)
-        return _draw(tx, db.now(), actor, rid, owner, enabled, limit)
+        result = _draw(tx, db.now(), actor, rid, owner, enabled, limit or 1)
+        if limit is None and result['phase'] == 'open' and len(result['history']) < 2:
+            result['paymentPending'] = True
+        return result

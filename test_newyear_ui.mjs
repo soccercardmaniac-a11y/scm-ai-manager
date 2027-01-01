@@ -129,3 +129,38 @@ test('Owner list is only fetched on demand. Recipient confirmation precedes mark
  window.confirm=()=>true;mark.onclick();await new Promise(r=>setImmediate(r));
  assert.deepEqual(calls.at(-1),['claim',{id:row.id}]);$.cleanup()
 });
+test('No public rules panel, eligibility copy or coupon expiry outside of receipts',async()=>{
+ const $=await fixture({logged:false,couponEnd:1798822800,api:async()=>({...initial,limit:0,remaining:0})});
+ assert.doesNotMatch(source.toString(),/rulebox|Cách tham gia|Tài khoản mới có|Tài khoản mới tạo/i);
+ assert.doesNotMatch($.el.innerHTML,/Voucher dùng đến|Đã thanh toán đơn|tối đa 2 lượt/i);
+ assert.equal($('.login').hidden,false);assert.equal($('.info').textContent,'');
+ assert.equal($('.refresh').hidden,true);$.cleanup()
+});
+test('One free turn is usable during verification, then only the remaining upgrade is shown',async()=>{
+ const row=prize('v10',{expires:1798822800});
+ let used=false,paid=false;
+ const $=await fixture({logged:true,api:async op=>{
+  const s={phase:'open',limit:paid?2:1,paymentPending:!paid};
+  if(op==='spin'){used=true;s.result=row}
+  return {...s,remaining:s.limit-Number(used),history:used?[row]:[]}
+ }});
+ assert.equal($('.mine').textContent,1);assert.equal($('.pack').disabled,false);
+ await $('.pack').onclick();$('dialog').close();
+ assert.equal($('.pack').disabled,true);assert.equal($('.refresh').hidden,false);
+ assert.match($('.info').textContent,/Cập nhật lượt/);
+ assert.ok($('.winning').querySelector('.history').nodes[0].nodes.some(n=>n.textContent?.includes('Voucher dùng đến')));
+ paid=true;await $('.refresh').onclick();
+ assert.equal($('.mine').textContent,1);assert.equal($('.pack').disabled,false);
+ assert.doesNotMatch($('.info').textContent,/Cập nhật lượt/);$.cleanup()
+});
+test('Foil feedback never unseals a pack without a verified result',async()=>{
+ let reject;
+ const $=await fixture({logged:true,api:op=>op==='status'?initial:new Promise((_,fail)=>{reject=fail})});
+ const opening=$('.pack').onclick();
+ assert.equal($('.pack')['data-wait'],'yes');assert.equal($('.pack')['aria-busy'],'true');
+ assert.notEqual($('.pack')['data-open'],'yes');
+ reject(Error('offline'));await opening;
+ assert.equal($('.pack')['data-wait'],'no');assert.equal($('.pack')['aria-busy'],'false');
+ assert.notEqual($('.pack')['data-open'],'yes');assert.equal($('.mine').textContent,2);
+ assert.match($('style').textContent,/prefers-reduced-motion:reduce/);$.cleanup()
+});

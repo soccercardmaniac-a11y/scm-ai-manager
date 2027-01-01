@@ -64,6 +64,8 @@ function packet(){
    <linearGradient id="ny-metal" x1="0" y1="0" x2=".88" y2="1"><stop stop-color="#fff9bd"/><stop offset=".18" stop-color="#ef9f38"/><stop offset=".44" stop-color="#fff7bb"/><stop offset=".56" stop-color="#ffc448"/><stop offset=".83" stop-color="#cf7423"/><stop offset="1" stop-color="#ffec98"/></linearGradient>
    <linearGradient id="ny-foil"><stop stop-color="#890319"/><stop offset=".035" stop-color="#ff5945"/><stop offset=".075" stop-color="#b6001d"/><stop offset=".26" stop-color="#ec142a"/><stop offset=".42" stop-color="#ff4241"/><stop offset=".68" stop-color="#cd0224"/><stop offset=".91" stop-color="#93001c"/><stop offset=".96" stop-color="#f7353e"/><stop offset="1" stop-color="#800215"/></linearGradient>
    <linearGradient id="ny-flash" x1="0" y1="0" x2=".85" y2="1"><stop stop-color="#fff2db" stop-opacity="0"/><stop offset=".22" stop-color="#ffeba4" stop-opacity=".12"/><stop offset=".36" stop-color="#ffefde" stop-opacity="0"/><stop offset=".72" stop-color="#420018" stop-opacity=".28"/><stop offset="1" stop-color="#760017" stop-opacity=".82"/></linearGradient>
+   <linearGradient id="ny-gleam"><stop stop-color="#ffeba6" stop-opacity="0"/><stop offset=".35" stop-color="#ffe88c" stop-opacity=".24"/><stop offset=".54" stop-color="#fffde0" stop-opacity=".7"/><stop offset=".67" stop-color="#fff5de" stop-opacity=".38"/><stop offset="1" stop-color="#fffeda" stop-opacity="0"/></linearGradient>
+   <clipPath id="ny-wrap"><rect x="120" y="65" width="300" height="430"/></clipPath>
    <pattern id="ny-crimp" width="5" height="26" patternUnits="userSpaceOnUse"><path d="M1 0v26" stroke="#670611" stroke-width="1.5"/><path d="M3 0v26" stroke="#ffb450" stroke-opacity=".63"/></pattern>
    <pattern id="ny-wave" width="40" height="20" patternUnits="userSpaceOnUse">
     <path fill="none" stroke="#ffd985" stroke-width=".9" d="M0 21a20 20 0 0 1 40 0m-35 0a15 15 0 0 1 30 0m-25 0a10 10 0 0 1 20 0m-15 0a5 5 0 0 1 10 0"/>
@@ -108,6 +110,13 @@ function packet(){
    <use href="#ny-bloom" transform="translate(270 410) scale(.72)"/>
    <g transform="translate(0 560) scale(1 -1)">${seam}</g>
    <g class="tear">${seam}</g>
+   <g clip-path="url(#ny-wrap)"><path class="gleam" d="M80 60h84l-164 444h-84z" fill="url(#ny-gleam)"/></g>
+   <g class="edge-light">
+    <ellipse cx="270" cy="98" rx="207" ry="61" fill="url(#ny-halo)"/>
+    <path d="M120 98h300" stroke="#ffffe4" stroke-width="4"/>
+    <use href="#ny-star" transform="translate(158 98) scale(1.3)"/>
+    <use href="#ny-star" transform="translate(377 98) scale(.81)"/>
+   </g>
   </g>
   <g class="confetti">${points.map(([x,y,k],i)=>'<use href="#ny-star" transform="translate('+(65+x*.76)+' '+(32+y*.44)+') rotate('+(i%3*20)+') scale('+k+')"/>').join('')}</g>
  </svg>`
@@ -131,13 +140,20 @@ h1 span{display:block;color:#ffd366;font-style:italic}
 .pack{display:block;grid-area:packet;position:relative;align-self:center;width:100%;max-width:500px;justify-self:center;filter:drop-shadow(2px 16px 11px #2e031a65);border-radius:18px}
 .pack svg{overflow:visible}.packet{transform-origin:270px 278px;transform:rotate(-5deg)}.tear{transform-origin:120px 99px}.confetti{opacity:0;transform-origin:270px 162px}
 .pack:enabled:hover .packet{transform:rotate(-3deg) translateY(-5px)}.pack:enabled:hover,.cta:enabled:hover{filter:brightness(1.08)}
+.gleam,.edge-light{opacity:0}.edge-light{transform-origin:270px 98px}
+.pack[data-wait="yes"] .gleam{animation:foil-sheen 1.35s ease-in-out infinite}
+.pack[data-wait="yes"] .packet{animation:ready 1.35s ease-in-out infinite}
+.pack[data-open="yes"] .edge-light{animation:seam-light .65s .13s ease-out both}
+@keyframes ready{0%,100%{transform:rotate(-5deg)}50%{transform:translateY(-5px) rotate(-3deg) scale(1.015)}}
+@keyframes foil-sheen{from{transform:translateX(-60px);opacity:0}15%,77%{opacity:.7}to{transform:translateX(530px);opacity:0}}
+@keyframes seam-light{0%{opacity:0;transform:scale(.08,.34)}37%{opacity:1;transform:scale(1,.8)}100%{opacity:0;transform:scale(1.14,1.55)}}
 .pack[data-open="yes"] .packet{transform:translateY(73px) scale(.82);animation:lift .58s ease-out}
 .pack[data-open="yes"] .tear{opacity:0;animation:unseal .53s ease-in both}
-.pack[data-open="yes"] .surprise{transform:translateY(-201px);animation:reveal .65s .34s cubic-bezier(.16,.83,.25,1.13) both}
+.pack[data-open="yes"] .surprise{transform:translateY(-201px);animation:reveal .76s .34s cubic-bezier(.17,.78,.29,1) both}
 .pack[data-open="yes"] .confetti{animation:twinkle 1s .34s ease-out both}
 @keyframes unseal{from{opacity:1;transform:none}45%{opacity:1;transform:rotate(-12deg) translate(9px,-12px)}to{opacity:0;transform:rotate(-20deg) translate(94px,-94px)}}
 @keyframes lift{from{transform:rotate(-5deg)}25%{transform:rotate(-8deg) scale(1.03)}to{transform:translateY(73px) scale(.82)}}
-@keyframes reveal{from{transform:none}to{transform:translateY(-201px)}}
+@keyframes reveal{from{transform:none}68%{transform:translateY(-211px) rotate(-.85deg)}to{transform:translateY(-201px)}}
 @keyframes twinkle{from{opacity:0;transform:scale(.38)}30%{opacity:1}to{opacity:0;transform:scale(1.25)}}
 .action{grid-area:action;align-self:start;position:relative;max-width:410px;width:100%}
 .stats{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:12px;font-size:14px;color:#fff0d2;font-weight:650}.stats b{font-size:20px;color:#ffe189}
@@ -168,10 +184,8 @@ h3{font-size:clamp(17px,1.9cqw,22px);font-weight:850;line-height:1.24;letter-spa
 .value:after{content:'';position:absolute;top:0;right:-3px;height:100%;width:7px;background:radial-gradient(circle,#fff 3px,transparent 3.4px) 0 1px/7px 14px}
 `;
 const moreStyles=`
-.rulebox,details.owner{background:white;border:1px solid var(--line);border-radius:16px;padding:18px;margin-top:18px}
-.rules{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:12px;margin:14px 0}
-.rules p{font-size:15px;padding:12px 16px;border-radius:12px;background:#fff2de;color:#5d2819}
-.rules b{display:block;font-size:19px;color:var(--red)}.rulebox>.body+.body{margin-top:7px}.link{color:#881122;font-weight:700;text-decoration:underline;text-underline-offset:3px}
+details.owner{background:white;border:1px solid var(--line);border-radius:16px;padding:18px;margin-top:18px}
+.link{color:#881122;font-weight:700;text-decoration:underline;text-underline-offset:3px}
 summary{cursor:pointer;color:#75202a;font-size:16px;font-weight:750}
 .history{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(320px,100%),1fr));gap:10px}
 .receipt{padding:16px 18px;border:1px solid #ebdbc4;background:#fff;border-radius:13px;display:grid;gap:8px;overflow-wrap:anywhere}
@@ -197,7 +211,7 @@ dialog .close{margin:0 20px 21px;width:calc(100% - 40px);box-shadow:0 3px #c36a1
  .action{max-width:470px}.info{font-size:13px;margin-top:12px}.stats{font-size:13px}.stats b{font-size:18px}.cta{font-size:16px;min-height:49px}.burst{width:38%}.b1{left:-10%;top:-5%}.b2{right:-12%;bottom:12%}.b3{bottom:20%;left:-18%}
  .grid{grid-template-columns:minmax(0,1fr);gap:9px}.prize{border-radius:13px}.prize.ticket{grid-template-columns:86px minmax(0,1fr)}
  .top .value{width:86px}.visual{height:clamp(155px,46cqw,210px)}.packs .visual{height:clamp(185px,58cqw,260px)}.descr{padding:12px;gap:4px}.tag{font-size:10px;letter-spacing:.5px;gap:5px}h3{font-size:16px}.descr p{font-size:13px}.tag strong{padding:2px 5px}
- .rules{grid-template-columns:1fr;gap:8px}.rules p{font-size:14px}.rulebox,details.owner{padding:14px}.group{margin-top:20px}.heading{gap:5px}
+ details.owner{padding:14px}.group{margin-top:20px}.heading{gap:5px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 `;
@@ -224,15 +238,6 @@ const template=`
  <section class="group">
   <div class="heading"><h2>Cơ cấu giải thưởng</h2><p class="sub">Mỗi pack đều có quà</p></div>
   <div class="grid"></div>
-  <div class="rulebox">
-   <h2>Cách tham gia</h2>
-   <div class="rules"><p><b>2 lượt mở</b>Đã thanh toán đơn mua hàng hợp lệ trên website SCM.</p>
-   <p><b>1 lượt mở</b>Tài khoản mới tạo trên web trong ngày 01/01/2027.</p></div>
-   <p class="body">Đăng nhập bằng tài khoản SCM. Mỗi tài khoản có tối đa 2 lượt. Nếu tài khoản mới đã mở một pack rồi mới mua hàng, bạn còn một lượt mở sau khi thanh toán. Đơn đã hủy hoặc hoàn tiền không được tính.</p>
-   <p class="body">Chương trình chỉ diễn ra ngày 01/01/2027 theo giờ Việt Nam và kết thúc sớm khi hết pack lì xì.</p>
-   <p class="body">Mỗi pack lì xì chứa một phần quà ngẫu nhiên trong số quà còn lại. Mở pack miễn phí. SCM không bán thêm lượt mở.</p>
-   <p class="body">Xem lại kết quả tại mục Quà của bạn. Liên hệ SCM qua <a class="link" href="tel:0924225621">0924 225 621</a> kèm mã nhận quà để chọn và nhận quà hiện vật. Ảnh slab chỉ mang tính minh họa.</p>
-  </div>
   <details class="owner" hidden><summary>Quản lý trao quà</summary><div class="bar"><p class="body owner-note" role="status"></p><button type="button" class="minor fetch">Làm mới danh sách</button><input class="search" aria-label="Tìm người nhận hoặc mã quà" type="search" placeholder="Mã tài khoản, mã nhận quà hoặc tên giải"></div><div class="history"></div></details>
  </section>
  <dialog aria-labelledby="ny-result"><div class="celebrate"><div class="burst b1">${fireworks()}</div><div class="burst b2">${fireworks()}</div><strong>Chúc mừng năm mới</strong><h2 id="ny-result">Lì xì của bạn</h2></div><div class="award"></div><button type="button" class="cta close">Đóng</button></dialog>
@@ -410,8 +415,6 @@ export async function mount(host,options){
  }
  $('.preview').hidden=!preview;
  prizeGrid($('.grid'),options);
- const ends=expiry(options.couponEnd);
- if(ends) $('.rulebox').append(element('p','body',ends));
  const cta=$('.open-pack'),pack=$('.pack'),info=$('.info'),refresh=$('.refresh'),again=$('.reload'),login=$('.login');
  const popup=$('dialog'),showManager=manager(root,options);
  const win=$('.winning'),account=win.querySelector('.history');
@@ -427,7 +430,8 @@ export async function mount(host,options){
   login.hidden=!signin;cta.hidden=signin;
   cta.disabled=pack.disabled=!usable;refresh.disabled=busy;again.disabled=busy||retry;
   $('.mine').textContent=logged&&s&&!admin?s.remaining:'—';
-  refresh.hidden=preview||busy||retry;
+  refresh.hidden=preview||busy||retry||signin||admin;
+  pack.setAttribute('aria-busy',busy&&retry?'true':'false');
   refresh.textContent=broken?'Thử lại':'Cập nhật lượt';
   pack.setAttribute('aria-label',retry?'Kiểm tra kết quả pack vừa mở':preview?'Mở thử pack lì xì SCM':'Mở pack lì xì SCM');
   cta.textContent=busy?(pending?'Đang mở pack…':'Đang kiểm tra lượt…'):retry?'Kiểm tra lại pack vừa mở':
@@ -436,7 +440,7 @@ export async function mount(host,options){
   info.textContent=busy?(retry?'Đang xác nhận kết quả cùng SCM…':''):retry?'Chưa nhận được kết quả. Bấm kiểm tra lại để lấy đúng pack vừa mở.':
    broken?errorText(Error(broken)):!open?errors[phase]||errors.offline:
    admin?'Bạn có thể quản lý trao quà ở cuối trang. Tài khoản quản trị không mở pack.':
-   !logged?'Khách đã mua hàng có 2 lượt. Tài khoản mới có 1 lượt.':
+   !logged?'':s.paymentPending===true?(s.remaining?'Bạn vẫn có thể mở pack. Nhấn “Cập nhật lượt” để kiểm tra lượt thứ hai.':'Nhấn “Cập nhật lượt” để kiểm tra lại thanh toán cho lượt thứ hai.'):
    !s.limit?errors.ineligible:!s.remaining?errors.spent:preview?'Bản thử dành cho bạn. Kết quả không được ghi nhận.':
    'Nhấn vào pack lì xì để nhận quà của bạn.';
  }
@@ -468,9 +472,10 @@ export async function mount(host,options){
   $('.gift-icon').innerHTML=icon(p.key);
   $('.gift-label').textContent=p.label;
   $('.gift-value').textContent=p.key==='top'?'35PT':p.amount+'K';
+  pack.setAttribute('data-wait','no');
   pack.setAttribute('data-open','yes');
   if(!reduced()){
-   await new Promise(resolve=>{finishReveal=resolve;afterReveal=setTimeout(resolve,1640)});
+   await new Promise(resolve=>{finishReveal=resolve;afterReveal=setTimeout(resolve,1850)});
    finishReveal=null
   }
  }
@@ -480,6 +485,7 @@ export async function mount(host,options){
   try{
    if(!pending)pending=preview?'demo':requestId();
    render();
+   pack.setAttribute('data-wait','yes');
    const s=await api('spin',{requestId:pending});
    if(closed)return;
    if(!validStatus(s)||!validRow(s.result)||!s.history.some(row=>row.id===s.result.id&&row.prize===s.result.prize))throw Error('offline');
@@ -500,7 +506,7 @@ export async function mount(host,options){
      busy=false;await reload()
     }
    }
-  }finally{busy=false;if(!closed)render()}
+  }finally{pack.setAttribute('data-wait','no');busy=false;if(!closed)render()}
  }
  cta.onclick=pack.onclick=openPack;
  refresh.onclick=again.onclick=reload;
