@@ -2,7 +2,7 @@
 // Nothing from the account, winner list or voucher history enters local storage.
 const prizes=[
  {key:'box',tier:'Giải nhất',n:1,label:'BOX BARÇA',name:'DAKA Barça Top Audience',amount:350,detail:'1 box DAKA Barça Top Audience'},
- {key:'packs',tier:'Giải nhì',n:2,label:'1 PACK SLAB',name:'1 pack slab ngẫu nhiên',amount:80,detail:'1 pack slab ngẫu nhiên, chọn bóng đá hoặc bóng rổ'},
+ {key:'packs',tier:'Giải nhì',n:2,label:'1 PACK SLAB',name:'1 pack SLABAY bóng đá',amount:80,detail:'1 pack SLABAY bóng đá'},
  {key:'top',tier:'Giải ba',n:10,label:'TOPLOADER',name:'1 bịch Toploader SCM 35PT',detail:'1 bịch Toploader SCM 35PT (25 chiếc)'},
  {key:'v10',tier:'Giải khuyến khích',label:'VOUCHER',name:'Voucher 10.000đ',amount:10,detail:'Voucher 10.000đ cho đơn từ 0đ trên website'}
 ];
@@ -316,7 +316,7 @@ function prizeGrid(grid,options){
   const d=element('div','descr'),tag=element('div','tag',p.tier);
   if(!voucher(p))tag.append(element('strong','', '× '+p.n));
   d.append(tag,element('h3','',p.name));
-  if(p.key==='packs')d.append(element('p','','Chọn bóng đá hoặc bóng rổ'));
+  if(p.key==='packs')d.append(element('p','','Bóng đá · 1 pack'));
   d.append(element('p','',voucher(p)?'Cho đơn từ 0đ trên website':p.key==='top'?'25 chiếc/bịch':p.amount+'.000đ/giải'));
   card.append(d);grid.append(card)
  }
@@ -349,6 +349,17 @@ function receipt(row,options,admin=false){
  }
  if(admin)card.append(element('b','','Tài khoản #'+row.cid));
  if(row.claimed)card.append(element('p','ok','Đã trao quà'));
+ if(p.key==='top'||p.key==='packs'){
+  if(!row.claimed){
+   card.append(element('p',row.stacked?'ok':'body',row.stacked?'Đã thêm vào Stack':'Đang kiểm tra Stack'));
+   if(row.stacked&&!admin){
+    const stack=element('a','link','Xem Stack của tôi');
+    stack.href='/dau-gia?kho=1';
+    card.append(stack)
+   }
+  }
+  return card
+ }
  if(voucher(p)&&row.code){
   card.append(element('p','body','Mã giảm giá'),copyCode(row.code,true,admin));
   if(!admin){
@@ -372,7 +383,7 @@ function receipt(row,options,admin=false){
  }
  card.append(element('p','sub','Mã nhận quà'),copyCode(row.id));
  if(!admin&&!row.claimed){
-  const note=element('p','body','Gửi mã nhận quà cho SCM để '+(p.key==='packs'?'chọn môn thể thao và ':'')+'nhận quà. ');
+  const note=element('p','body','Gửi mã nhận quà cho SCM để nhận quà. ');
   const phone=element('a','link','0924 225 621');phone.href='tel:0924225621';note.append(phone);card.append(note);
  }
  return card
@@ -381,6 +392,7 @@ const errors={
  invalid:'Yêu cầu chưa hợp lệ. Vui lòng tải lại trang.',
  session:'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.',
  forbidden:'Tài khoản chưa được phép thực hiện thao tác này.',
+ stack_only:'Quà này được giao qua Stack. Hãy mở mục quản lý Stack.',
  account:'Chưa xác minh được tài khoản. Hãy kiểm tra thông tin đăng nhập.',
  orders_unavailable:'Chưa kiểm tra được lịch sử mua hàng. Hãy thử lại sau ít phút.',
  disabled:'Chương trình lì xì hiện chưa mở.',upcoming:'Nhận lì xì trong ngày 01/01/2027.',
@@ -405,10 +417,15 @@ function manager(root,options,onSnapshot){
   const filtered=data.filter(row=>[row.cid,row.id,byKey.get(row.prize).tier,byKey.get(row.prize).detail]
     .join(' ').toLowerCase().includes(query));
   message.textContent=filtered.length+' kết quả · '+data.filter(row=>row.claimed).length+'/'+data.length+' quà đã trao';
+  const held=data.filter(row=>!row.claimed&&(row.prize==='top'||row.prize==='packs'));
+  const count=key=>held.filter(row=>row.stacked&&row.prize===key).length;
+  const missing=held.filter(row=>!row.stacked).length;
+  message.textContent+=' · Trong Stack: '+count('top')+' bịch Toploader, '+count('packs')+' pack SLABAY bóng đá'+
+    (missing?' · Cần kiểm tra '+missing+' quà':'');
   rows.replaceChildren();
   for(const row of filtered){
    const card=receipt(row,options,true);
-   if(!row.claimed){
+   if(!row.claimed&&row.prize!=='top'&&row.prize!=='packs'){
     const send=button('manager-action','Xác nhận đã trao',()=>{
      if(busy)return;
      if(window.confirm('Bạn đã trao '+byKey.get(row.prize).detail+' cho tài khoản #'+row.cid+'?\nMã nhận quà '+row.id+'\nThao tác này sẽ ghi nhận đã trao quà.'))load(row.id)

@@ -1,0 +1,103 @@
+"""Real SQLite custody and shipping with a local fake Sapo. Never contact a carrier."""
+import unittest
+from unittest.mock import patch
+
+from scm_identity import Stop
+import scm_newyear as ny
+import scm_ny_stack as gifts
+import scm_shipping as shipping
+import test_scm_shipping as fixture
+
+
+class GiftParcels(unittest.TestCase):
+    setUp = fixture.Parcels.setUp
+    act = fixture.Parcels.act
+    add = fixture.Parcels.add
+    send = fixture.Parcels.send
+
+    def award(self, slot=2, cid=fixture.USER, attempt=1):
+        with self.db.tx() as tx:
+            tx.do("""INSERT INTO scma_ny2027_spin_v2
+                     (slot,id,cid,request_id,attempt,granted,prize,at)
+                     VALUES(?,?,?,?,?,?,?,?)""",
+                  slot, f'{slot:02x}'*16, cid, f'{slot+100:032x}', attempt, 2, ny.SLOTS[slot-1], ny.START+1)
+            gifts.grant(tx, tx.one('SELECT * FROM scma_ny2027_spin_v2 WHERE slot=?', slot))
+            return tx.one('SELECT token FROM scma_partner_stack WHERE oid=?', 'ny27-'+str(slot))['token']
+
+    def test_pack_with_paid_shipping_and_no_store_order(self):
+        token = self.award()
+        ticket = self.f.paid([token])
+        ids = ['s'+ticket]
+        with patch.object(shipping, '_read', side_effect=AssertionError('No gift order on Sapo')):
+            plan = self.act('preview', ids=ids)
+            self.assertEqual(plan['recipient'], fixture.sample.RECIPIENT)
+            self.assertEqual((plan['cod'], plan['shippingPaid'], plan['goodsValue']), (0, 20000, 0))
+            self.assertEqual((plan['anchorId'], plan['sapoUrl'], plan['sapoOrderCount']), ('', '', 0))
+            self.assertEqual((len(plan['lines']), plan['lines'][0]['quantity']), (1, 1))
+            self.assertEqual(plan['lines'][0]['variant'], gifts.PRODUCTS['packs'][2])
+            self.assertEqual(plan['giftCount'], 1)
+            # A refund racing the handoff must stop dispatch, gift or not.
+            self.f.fee_order['refunds'] = [{}]
+            with self.assertRaisesRegex(Stop, 'review'):
+                self.send(plan, ids)
+            self.f.fee_order.pop('refunds')
+            self.assertTrue(self.send(plan, ids)['saved'])
+            self.assertTrue(self.send(plan, ids)['saved'])
+        self.f.check_group(ticket, 'sent', 1)
+        with self.db.tx() as tx:
+            award = tx.one('SELECT claimed_at,claimed_by FROM scma_ny2027_spin_v2 WHERE slot=2')
+            self.assertIsNotNone(award['claimed_at'])
+            self.assertEqual(award['claimed_by'], fixture.STAFF)
+
+    def test_real_order_and_gifts_keep_one_anchor_and_no_extra_charge(self):
+        self.award(3)
+        self.award(13, attempt=2)
+        ids = ['o601', 'hny27-3', 'hny27-13']
+        rows = self.act()['rows']
+        self.assertTrue(set(ids[1:]) <= {r.get('stackId') for r in rows})
+        with patch.object(shipping, '_read', wraps=shipping._read) as read:
+            plan = self.act('preview', ids=ids)
+            self.assertEqual((plan['giftCount'], plan['sapoOrderCount'], plan['anchorId']), (2, 1, '601'))
+            self.assertEqual((plan['goodsValue'], plan['shippingPaid'], plan['cod']), (120000, 20000, 0))
+            self.assertIsNone(plan['weightGrams'])
+            self.assertEqual(len(plan['lines']), 3)
+            self.assertCountEqual(plan['orders'], plan['lineOrders'])
+            self.assertEqual(plan['binding'], self.act('preview', ids=ids)['binding'])
+            with self.db.tx() as tx:
+                self.assertEqual(shipping.sapo_sync._reserved(tx, plan['binding'], fixture.USER), {'601': None})
+            self.assertTrue(self.send(plan, ids)['saved'])
+            self.assertEqual({c.args[1] for c in read.call_args_list}, {'601'})
+        with self.db.tx() as tx:
+            self.assertEqual(len(tx.rows("SELECT * FROM scma_partner_stack WHERE oid LIKE 'ny27-%' AND state='collected'")), 2)
+        with self.assertRaises(Stop):
+            self.act('preview', ids=ids[1:])
+
+    def test_reserved_gift_cannot_switch_buyer_or_contents(self):
+        self.award(2)
+        self.award(5, cid='333')
+        with self.assertRaisesRegex(Stop, 'different_customer'):
+            self.act('preview', ids=['o601','hny27-5'])
+        for bad in ('ony27-2','hny27-1','hny27-14','hny27-02'):
+            with self.assertRaisesRegex(Stop, 'invalid'):
+                self.act('preview', ids=[bad])
+        ids = ['o601','hny27-2']
+        plan = self.act('preview', ids=ids)
+        with self.db.tx() as tx:
+            tx.do("UPDATE scma_partner_stack SET lines='[]' WHERE oid='ny27-2'")
+        with self.assertRaises(Stop):
+            self.send(plan, ids)
+        with self.db.tx() as tx:
+            self.assertIsNone(tx.one('SELECT sent FROM scma_pack WHERE id=?',plan['binding'])['sent'])
+
+    def test_held_gift_alone_has_no_address_for_dispatch(self):
+        token = self.award(7)
+        ids = ['hny27-7']
+        plan = self.act('preview', ids=ids)
+        self.assertTrue(plan['stackOnly'])
+        self.assertIsNone(plan['recipient'])
+        self.assertEqual(plan['addressIssue'], 'ship_address')
+        with self.assertRaisesRegex(Stop, 'ship_address'):
+            self.act('send', ids=ids, confirm='send', confirmStack=True,
+                     binding=plan['binding'], carrier='SPX Express', tracking='SPX010003')
+        self.act('release', ids=ids, confirm='release', binding=plan['binding'])
+        self.assertTrue(any(r['id']==token and r['state']=='kept' for r in self.f.mine()))

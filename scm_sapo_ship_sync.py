@@ -19,6 +19,7 @@ import scm_shipping_orders as feed
 from scm_evidence import canonical_id, instant, vnd
 from scm_identity import ADMIN, Stop, require
 from scm_winpay import provider_id
+import scm_ny_stack as gifts
 
 
 SCHEMA = """
@@ -75,6 +76,9 @@ def _reserved(tx, pack, customer):
             r = tx.one('SELECT * FROM scma_partner_stack WHERE token=?', key[1:])
             require(r and r['customer'] == customer and r['valid'] and
                     r['state'] == 'kept' and stack.ready(tx, r), 'changed')
+            if gifts.is_gift(r['oid']):
+                gifts.verify(tx,r)
+                continue
             oid = provider_id(r['oid'])
             counts[oid] = counts.get(oid, 0) + sum(i['quantity'] for i in json.loads(r['lines']))
     return counts

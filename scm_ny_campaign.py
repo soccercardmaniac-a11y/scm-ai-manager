@@ -7,6 +7,7 @@ import time
 from starlette.responses import Response
 import scm_identity as auth
 import scm_newyear as draw
+import scm_ny_stack as gifts
 import scm_offer_codes as codes
 from scm_evidence import canonical_id, vnd, instant
 from scm_identity import require, Stop
@@ -178,6 +179,8 @@ def reconcile(engine, pace=0):
 
 
 def recovery_worker(engine):
+    if LIVE and engine.db and engine.db.now()>=draw.START:
+        gifts.reconcile(engine)
     while LIVE and engine.db and draw.START<=engine.db.now()<COUPON_END:
         try:
             reconcile(engine,1.2)
@@ -253,6 +256,7 @@ def _reserve(engine, actor, reward):
 def _decorate(engine, actor, out):
     entries=out.get('history',[])+out.get('winners',[])
     if out.get('result'): entries=entries+[out['result']]
+    gifts.decorate(engine.db,entries)
     if not any(x['prize']=='v10' for x in entries): return
     admin='winners' in out and out.get('owner') is True
     with engine.db.tx() as tx:
@@ -285,7 +289,7 @@ def handle(engine, secret, data):
         require(not manager,'forbidden',403)
         auth.throttle('ny2027draw:'+actor,8)
     if cmd['op']=='claim':require(LIVE and manager,'forbidden',403)
-    out=draw.handle(engine,actor,cmd,owner=manager,enabled=LIVE)
+    out=draw.handle(engine,actor,cmd,owner=manager,enabled=LIVE,stack_gifts=LIVE)
     # Only authenticated, explicit spin requests may cause an issuance.
     # A plain status lookup, admin list or a dry run never writes to Sapo.
     prize=out.get('result')

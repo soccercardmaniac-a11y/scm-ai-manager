@@ -7,6 +7,7 @@ from scm_evidence import canonical_id
 from scm_identity import require, Stop
 import scm_partner_orders as orders
 import scm_winpay
+import scm_ny_stack as gifts
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scma_partner_stack(
@@ -115,8 +116,11 @@ def ready(tx,r):
     return received(tx,r['seller'],r['oid'])
 
 
-def collect(tx,row,now,shipment=None):
+def collect(tx,row,now,shipment=None,*,actor='stack'):
     require(ready(tx,row),'ship_waiting')
+    if gifts.is_gift(row['oid']):
+        gifts.collect(tx,row,now,actor)
+        return
     if row['lot']:
         wins=_wins(tx,row['oid'],row['seller'])
         require(wins and wins[0]['lot']==row['lot'],'changed')
@@ -413,6 +417,7 @@ def _authorize(tx,cid,owner,token,op,now):
     require(row['state']==('kept' if op=='requestPickup' else 'requested'),'changed')
     require(not reserved(tx,row) and not locked(tx,'k'+token,now),'ship_busy')
     if op!='cancelPickup':require(ready(tx,row),'ship_waiting')
+    if gifts.is_gift(row['oid']):gifts.verify(tx,row)
     return row
 
 
@@ -455,16 +460,17 @@ def handle(engine,cid,owner,data):
         row=_authorize(tx,cid,owner,token,op,engine.db.now())
     # Nothing in the request can choose the Sapo order or supply its contents.
     oid=scm_winpay.provider_id(row['oid']) if row['origin']=='winner' else row['oid']
-    order=None if op=='cancelPickup' else _read(engine.provider,oid)
+    order=None if op=='cancelPickup' or gifts.is_gift(oid) else _read(engine.provider,oid)
     with engine.db.tx() as tx:
         now=engine.db.now()
         if row['lot']:_mirror(tx,row['customer'],None)
         row=_authorize(tx,cid,owner,token,op,engine.db.now())
-        valid=order is None or _verify(tx,row,order,now,op)
+        valid=(op=='cancelPickup' or gifts.is_gift(row['oid']) or
+               order is not None and _verify(tx,row,order,now,op))
         if not valid:
             tx.do('UPDATE scma_partner_stack SET valid=0 WHERE token=?',token)
         else:
-            if op=='releaseStack':collect(tx,row,now)
+            if op=='releaseStack':collect(tx,row,now,actor=cid)
             state={'requestPickup':'requested','cancelPickup':'kept','releaseStack':'collected'}[op]
             # Rotate references to defeat stale releases after cancellation.
             require(tx.do('UPDATE scma_partner_stack SET state=?,token=? WHERE token=? AND state=?',

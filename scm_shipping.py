@@ -11,6 +11,7 @@ import scm_desk
 import scm_parcel_photos as parcel_photos
 import scm_direct
 import scm_identity as auth
+import scm_ny_stack as gifts
 import scm_partner_stack as stack
 import scm_shipping_orders as feed
 import scm_spx_direct as direct_spx
@@ -43,7 +44,7 @@ CREATE TABLE IF NOT EXISTS scma_pack_event(
  pack TEXT NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,at INTEGER NOT NULL)
 """ + ";" + direct_spx.SCHEMA + ";" + sapo_sync.SCHEMA
 LEASE=900
-_ID=re.compile('(?:[oh][1-9][0-9]{0,18}|s[0-9a-f]{32})')
+_ID=re.compile('(?:[oh][1-9][0-9]{0,18}|hny27-(?:[2-9]|1[0-3])|s[0-9a-f]{32})')
 
 
 def _staff(engine,cid):
@@ -135,6 +136,7 @@ def _local(tx,remote,pictures=None,anchors=(),customer=None):
             del refunded[oid]
     for r in _rows(tx,customer):
         oid=provider_id(r['oid'])
+        gift=gifts.is_gift(oid)
         known.add(oid)
         key='s'+r['shipment'] if r['shipment'] else 'k'+r['token']
         source=by_order.get(oid)
@@ -167,11 +169,19 @@ def _local(tx,remote,pictures=None,anchors=(),customer=None):
         elif not stack.ready(tx,r):state='waiting'
         elif r['shipment']:state='ready'
         else:state='held'
+        if gift and state not in ('sent','collected','review'):
+            try:gifts.verify(tx,r)
+            except Stop:state='review'
         number=_num(source) if same else r['number']
         row=result.setdefault(key,dict(id=key,customer=r['customer'],label=labels.get(r['customer'],''),
             number=number,orders=[],created=r['started'] or r['created'],kind='stack',state=state,
             lines=[],tracking=tracking,carrier=carrier,_count=0,_n=r['n']))
-        row['paid']=bool(row.get('paid',True) and same and source.get('financial_status')=='paid')
+        # A complimentary pack has no purchase receipt. Only its actual
+        # shipping fee (if any) can contribute to the paid indicator.
+        if not gift:
+            row['paid']=bool(row.get('paid',True) and same and source.get('financial_status')=='paid')
+        elif r['shipment'] and state!='review':
+            row.setdefault('paid',True)
         if r['shipment'] and r['stage'] not in ('paid','accepted','sent'):row['paid']=False
         if state=='review' and same and _unavailable(source):
             row['reviewReason']='fulfillment' if (source.get('fulfillments') or
@@ -187,10 +197,11 @@ def _local(tx,remote,pictures=None,anchors=(),customer=None):
             row['state']='waiting' if {state,row['state']}=={'waiting','ready'} else 'review'
         if number not in row['orders']:row['orders'].append(number)
         lines=json.loads(r['lines'])
-        if pictures is not None:pictures.add(r,lines)
+        if pictures is not None and not gift:pictures.add(r,lines)
         row['lines'].extend(lines)
         row['_count']+=1
     for row in result.values():
+        row.setdefault('paid',False)
         count,n=row.pop('_count'),row.pop('_n')
         if n and count!=n:row['state']='review'
         if row['state']=='review':
@@ -582,6 +593,7 @@ def _signature(secret,data):
 
 
 def _read(engine,oid):
+    require(canonical_id(oid)==oid and oid,'changed')
     return scm_direct._read(engine,oid)
 
 
@@ -645,13 +657,28 @@ def _booking(orders,plan,tracking,external=None,linked=None):
 _weight=direct_spx.weight
 
 
+def _gift_buyers(tx,requested):
+    # Resolve each explicitly selected gift from local custody only. Never
+    # create a synthetic Sapo receipt or accept customer identity from the UI.
+    buyers=set()
+    for oid in requested:
+        if not gifts.is_gift(oid):continue
+        row=tx.one("""SELECT * FROM scma_partner_stack WHERE seller='scm'
+                     AND origin='retail' AND oid=? AND valid=1 AND state='kept'""",oid)
+        require(row,'changed')
+        gifts.verify(tx,row)
+        buyers.add(row['customer'])
+    return buyers
+
+
 def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,*,legacy_held=None):
     qset=_paid(tx,ids)
     immediate=[key[1:] for key in ids if key.startswith('o')]
     requested={key[1:] for key in ids if key.startswith('h')}
     rows=[feed.verify(tx,orders[oid],now) for oid in immediate]
     buyers={r['customer'] for r in rows}|{q['customer'] for q,_ in qset}
-    buyers.update(stack.buyer(orders[oid]) for oid in requested)
+    buyers.update(stack.buyer(orders[oid]) for oid in requested if not gifts.is_gift(oid))
+    buyers.update(_gift_buyers(tx,requested))
     require(None not in buyers and len(buyers)==1,'different_customer')
     cid=next(iter(buyers))
     recipients=[r['recipient'] for r in rows]
@@ -672,13 +699,21 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,*,legacy_
     require(len(set(map(comparable,recipients)))<=1,'different_address')
     extra=_selected_stack(tx,cid,requested if legacy_held is None else legacy_held,previous)
     all_stack=picked+extra
-    require(all(provider_id(r['oid']) in orders for r in all_stack),'changed')
+    commercial=[r for r in all_stack if not gifts.is_gift(r['oid'])]
+    require(all(provider_id(r['oid']) in orders for r in commercial),'changed')
     for oid in set(orders)-set(immediate):
         require(feed.verify_stack(tx,orders[oid],now)['customer']==cid,'different_customer')
     postage._verify(tx,all_stack,orders,now)
     counts={}
+    awards={}
     for r in all_stack:
         items.append('k'+r['token'])
+        if gifts.is_gift(r['oid']):
+            require(r['customer']==cid and r['oid'] not in awards,'changed')
+            awards[r['oid']]=r['number']
+            lines.append(json.loads(r['lines'])[0])
+            line_orders.append(r['number'])
+            continue
         stored=json.loads(r['lines'])
         oid=provider_id(r['oid'])
         counts[oid]=counts.get(oid,0)+sum(line['quantity'] for line in stored)
@@ -687,7 +722,7 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,*,legacy_
         line_orders.extend([_num(orders[oid])]*len(stored))
     # A Sapo source may be split into several lots. Never create a shipping
     # label against a partially selected receipt, or mark other Stack as sent.
-    sources=list(dict.fromkeys(immediate+[provider_id(r['oid']) for r in all_stack]))
+    sources=list(dict.fromkeys(immediate+[provider_id(r['oid']) for r in commercial]))
     require(set(sources)==set(orders) and len(items)==len(set(items)),'changed')
     if previous is not None:require(set(items)==previous,'changed')
     complete=set(immediate)|{oid for oid,n in counts.items()
@@ -699,6 +734,7 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,*,legacy_
     issue=''
     if stack_only:
         try:
+            require(sources,'ship_address')
             recipients=[scm_direct._recipient(orders[oid]) for oid in sources]
             require(len(set(map(comparable,recipients)))==1,'different_address')
         except Stop as exc:
@@ -714,8 +750,10 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,*,legacy_
         proof.append([[l.get(k) for k in ('id','variant_id','product_id','sku','quantity','price')]
                       for l in o['line_items']])
         evidence.append(proof)
+    if awards:
+        evidence.extend(['ny27',r['oid'],r['fingerprint']] for r in all_stack if r['oid'] in awards)
     data=[actor,cid,sorted(items),recipients,lines,evidence,anchor]
-    additional=[_num(orders[provider_id(r['oid'])]) for r in extra]
+    additional=[r['number'] if r['oid'] in awards else _num(orders[provider_id(r['oid'])]) for r in extra]
     # Never quote an entire Sapo receipt as the value of a partial parcel.
     shipping=sum(vnd(o['shipping_lines'][0]['price']) for o in orders.values())
     total=sum(vnd(o['total_price']) for o in orders.values())-shipping
@@ -725,14 +763,15 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,*,legacy_
     if whole and anchor and recipients:
         try:sapo_eligible=comparable(scm_direct._recipient(orders[anchor]))==comparable(recipients[0])
         except Stop:pass
-    result=dict(recipient=recipients[0] if recipients else None,lines=lines,orders=[_num(orders[k]) for k in sources],
+    result=dict(recipient=recipients[0] if recipients else None,lines=lines,orders=[_num(orders[k]) for k in sources]+list(awards.values()),
           lineOrders=line_orders,stackOnly=stack_only,addressIssue=issue,anchorId=anchor or '',sapoEligible=sapo_eligible,
           goodsValue=total if whole else None,shippingPaid=shipping+postage.FEE*len(qset),cod=0,
-          weightGrams=sum(weights) if whole and all(weights) else None,
+          weightGrams=sum(weights) if whole and not awards and all(weights) else None,
           anchor=_num(orders[anchor]) if anchor else '',
           sapoUrl=auth.ADMIN+'orders/'+anchor+'#scm-ship-spx' if anchor else '',
           extraCount=sum(l['quantity'] for r in extra for l in json.loads(r['lines'])),
           includedStack=list(dict.fromkeys(additional)))
+    if awards:result.update(giftCount=len(awards),sapoOrderCount=len(sources))
     return cid,items,anchor or '',data,result,qset,extra
 
 
@@ -740,13 +779,13 @@ def _collect(tx,actor,pack,qset,extra,now,carrier,tracking):
     for q,held in qset:
         key=q['id']
         for r in held:
-            stack.collect(tx,r,now,shipment=key)
+            stack.collect(tx,r,now,shipment=key,actor=actor)
         require(tx.do("""UPDATE scma_shipment SET state='sent',sent_at=?,carrier=?,tracking=?,
                 name='',phone='',address='' WHERE id=? AND state IN ('paid','accepted')""",
                 now,carrier,tracking,key).rowcount==1,'changed')
         postage._event(tx,key,actor,'sendShip',now)
     for r in extra:
-        stack.collect(tx,r,now)
+        stack.collect(tx,r,now,actor=actor)
         tx.do('INSERT INTO scma_stack_bundle VALUES(?,?,?,?)',r['seller'],r['oid'],r['origin'],pack)
     for r in extra+[r for q,held in qset for r in held]:
         require(tx.do("""UPDATE scma_partner_stack SET state='collected',token=?
@@ -870,6 +909,7 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
         else:
             stack._mirror(tx,actor,'scm')
             paid=_paid(tx,ids)
+            gift_buyers=_gift_buyers(tx,(i[1:] for i in ids if i.startswith('h')))
     if op=='release':
         if anchor:
             o=_read(engine,anchor)
@@ -883,8 +923,9 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
     immediate=[k[1:] for k in ids if k.startswith('o')]
     requested=[k[1:] for k in ids if k.startswith('h')]
     require(set(immediate).isdisjoint(requested),'invalid')
-    orders={oid:_read(engine,oid) for oid in immediate+requested}
-    customers={stack.buyer(o) for o in orders.values()}|{q['customer'] for q,_ in paid}
+    commercial=[oid for oid in requested if not gifts.is_gift(oid)]
+    orders={oid:_read(engine,oid) for oid in immediate+commercial}
+    customers={stack.buyer(o) for o in orders.values()}|{q['customer'] for q,_ in paid}|gift_buyers
     require(None not in customers and len(customers)==1,'different_customer')
     customer=next(iter(customers))
     # Validate only the selected receipts. Never use a buyer-wide order
@@ -896,8 +937,8 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
         if immediate and paid:require(data.get('manualStack') is True,'manual_stack_required')
         with db.tx() as tx:
             for oid in immediate:feed.verify(tx,orders[oid],db.now())
-            for oid in requested:feed.verify_stack(tx,orders[oid],db.now())
-            missing=[oid for oid in requested if stack._missing(tx,orders[oid])]
+            for oid in commercial:feed.verify_stack(tx,orders[oid],db.now())
+            missing=[oid for oid in commercial if stack._missing(tx,orders[oid])]
         for oid in missing:
             try:stack._discover(engine,customer,oid)
             except Exception:raise Stop('incomplete_stack') from None
@@ -915,6 +956,7 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
     sources={provider_id(r['oid']) for _,rows in paid for r in rows}
     if legacy_held is not None:sources.update(legacy_held)
     for oid in sorted(sources):
+        if gifts.is_gift(oid):continue
         require(canonical_id(oid)==oid and oid not in immediate,'changed')
         if oid not in orders:orders[oid]=_read(engine,oid)
     fees={}
@@ -980,7 +1022,7 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
             if rev:out['parcelPhoto']=rev
             out.update(binding=key,remaining=expires-now,expires=expires)
             if binding and binding!=key:out['resumeToken']=binding
-            if verified is None and 'direct' in out:
+            if verified is None and 'direct' in out and not out.get('giftCount'):
                 after.callback(direct_spx.enrich_weight,engine.provider,list(orders.values()),out)
             if copied and verified is None:
                 after.callback(_sapo_progress,engine,key,out)

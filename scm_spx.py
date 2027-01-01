@@ -104,7 +104,7 @@ def issue(secret,engine,actor,data):
         if action=='book':
             payload.update(quoteId=data['quoteId'],total=data['total'])
             if data.get('syncSapo') is True:
-                payload.update(syncSapo=True,orderCount=len(preview['orders']))
+                payload.update(syncSapo=True,orderCount=preview.get('sapoOrderCount',len(preview['orders'])))
         else:payload.update(quoteId=secrets.token_hex(16))
     with db.tx() as tx:
         now=db.now()

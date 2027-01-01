@@ -13,6 +13,7 @@ from scm_bank import GATEWAY, body, match, norm, text
 from scm_evidence import canonical_id, instant, vnd
 from scm_identity import Stop, require
 from scm_partner_stack import buyer
+import scm_ny_stack as gifts
 
 
 VN = timezone(timedelta(hours=7))
@@ -217,7 +218,7 @@ def _phase(now, enabled, available):
     return 'open' if available else 'soldout'
 
 
-def _draw(tx, now, cid, rid, owner, enabled, limit=None):
+def _draw(tx, now, cid, rid, owner, enabled, limit=None, *, stack_gifts=False):
     # Only the SQLite shop ledger supports this campaign. Under the same
     # write lock as the draw, refuse to start a second pool if version 1
     # unexpectedly awarded anything. Never reset an existing prize history.
@@ -249,6 +250,8 @@ def _draw(tx, now, cid, rid, owner, enabled, limit=None):
                  VALUES(?,?,?,?,?,?,?,?)""",
               slot,reward,cid,rid,len(mine)+1,limit,SLOTS[slot-1],now)
         prior = tx.one('SELECT * FROM scma_ny2027_spin_v2 WHERE id=?', reward)
+        if stack_gifts:
+            gifts.grant(tx,prior)
         mine.append(prior)
         available -= 1
         phase = _phase(now, enabled, available)
@@ -265,7 +268,7 @@ def _draw(tx, now, cid, rid, owner, enabled, limit=None):
     return out
 
 
-def handle(engine, actor, data, *, owner=False, enabled=False):
+def handle(engine, actor, data, *, owner=False, enabled=False, stack_gifts=False):
     """actor is the verified CID, or None for public stock only. No identity from data."""
     require(actor is None or type(actor) is str and canonical_id(actor) == actor, 'session', 401)
     require(type(owner) is bool and type(enabled) is bool, 'invalid', 400)
@@ -284,6 +287,8 @@ def handle(engine, actor, data, *, owner=False, enabled=False):
             if op == 'claim':
                 row = tx.one('SELECT prize FROM scma_ny2027_spin_v2 WHERE id=?',data['id'])
                 require(row, 'invalid', 400)
+                # Stack pickup/dispatch is the only hand-off for these live awards.
+                require(not stack_gifts or row['prize'] not in gifts.PRODUCTS, 'stack_only')
                 tx.do("""UPDATE scma_ny2027_spin_v2 SET claimed_at=?,claimed_by=?
                          WHERE id=? AND claimed_at IS NULL""", db.now(), actor, data['id'])
             rows = tx.rows('SELECT * FROM scma_ny2027_spin_v2 ORDER BY at DESC,id')
@@ -291,7 +296,7 @@ def handle(engine, actor, data, *, owner=False, enabled=False):
                         winners=[dict(_public(r), cid=r['cid']) for r in rows])
     rid = data.get('requestId')
     with db.tx() as tx:
-        cached = _draw(tx, db.now(), actor, rid, owner, enabled)
+        cached = _draw(tx, db.now(), actor, rid, owner, enabled, stack_gifts=stack_gifts)
     if cached is not None:
         return cached
     limit = _limit(engine, actor)
@@ -299,7 +304,7 @@ def handle(engine, actor, data, *, owner=False, enabled=False):
     # external reads. Never lock the wallet or auction ledger across HTTP.
     with db.tx() as tx:
         require(engine.db is db, 'offline', 503)
-        result = _draw(tx, db.now(), actor, rid, owner, enabled, limit or 1)
+        result = _draw(tx, db.now(), actor, rid, owner, enabled, limit or 1, stack_gifts=stack_gifts)
         if limit is None and result['phase'] == 'open' and len(result['history']) < 2:
             result['paymentPending'] = True
         return result

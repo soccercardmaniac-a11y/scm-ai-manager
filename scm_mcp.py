@@ -33,7 +33,7 @@ MAX_OUT = 8192
 REVIEW = auth.HOST + '/dau-gia?quan-tri=1&muc=mcp#'
 REF = re.compile('[0-9a-f]{24}')
 STATUS = ('state','ledger','audit','backup','scheduler','shipping_desk',
-          'shipment_sync','shipment_recovery','stack_shipping','winner_cart','payment_hours','outbid_mail','offer_mail')
+          'shipment_sync','shipment_recovery','stack_shipping','gift_stack','winner_cart','payment_hours','outbid_mail','offer_mail')
 # Do not include dynamic errors, customer records or internal job data in a public response.
 def _flags(data, names):
     if not isinstance(data,dict):return {}

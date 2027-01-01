@@ -97,7 +97,7 @@ const incomplete=r=>{const sync=reportOf(r);return !!sync&&(sync.pending>0||sync
 const bucket=r=>r.state==='orderRefunded'?'refundedReceipt':r.state==='orderCancelled'?'cancelledReceipt':r.state==='collected'?'pickup':(r.kind==='stack'?'stack':'ship')+(['transit','delivered','returning','returned','missing'].includes(phase(r))?'Sent':'Open');
 const buckets={shipOpen:'Giao ngay',stackOpen:'Keep Stack · Chưa gửi',stackSent:'Keep Stack · Đã gửi',shipSent:'Giao ngay · Đã gửi',pickup:'Đã nhận tại kho',cancelledReceipt:'Đơn đã hủy',refundedReceipt:'Đơn đã hoàn tiền'};
 const activePack=r=>reserved(r)&&!['cancelled','returned','returning','review'].includes(phase(r));
-const canResume=r=>activePack(r)&&tokenOK(r.binding)&&Array.isArray(r.resumeIds)&&r.resumeIds.length>0&&r.resumeIds.length<=40&&r.resumeIds.every(id=>typeof id==='string'&&/^(?:[oh][1-9][0-9]{0,18}|s[a-f0-9]{32})$/.test(id));
+const canResume=r=>activePack(r)&&tokenOK(r.binding)&&Array.isArray(r.resumeIds)&&r.resumeIds.length>0&&r.resumeIds.length<=40&&r.resumeIds.every(id=>typeof id==='string'&&/^(?:[oh][1-9][0-9]{0,18}|hny27-(?:[2-9]|1[0-3])|s[a-f0-9]{32})$/.test(id));
 const affected=r=>r.kind==='stack'?'Keep Stack':'Giao ngay';
 const errors={
  forbidden:'Tài khoản này chưa được cấp quyền giao hàng.',session:'Phiên đăng nhập đã hết hạn. Hãy đăng nhập lại.',
@@ -146,7 +146,7 @@ const reason=e=>Object.hasOwn(errors,e.message)?errors[e.message]:errors.service
 const qty=lines=>lines.reduce((n,l)=>n+Number(l.quantity),0);
 const orderNumbers=r=>r.orders?.length?r.orders:[r.number];
 const uniqueOrders=rows=>new Set(rows.flatMap(orderNumbers)).size;
-const heldStack=r=>!!r&&!hasCode(r)&&!reserved(r)&&r.kind==='stack'&&r.state==='held'&&r.canPack===true&&/^h[1-9][0-9]{0,18}$/.test(r.stackId);
+const heldStack=r=>!!r&&!hasCode(r)&&!reserved(r)&&r.kind==='stack'&&r.state==='held'&&r.canPack===true&&/^h(?:[1-9][0-9]{0,18}|ny27-(?:[2-9]|1[0-3]))$/.test(r.stackId);
 // A single receipt can span several auction lots. Submit its ID only once.
 const shipKey=r=>heldStack(r)?r.stackId:r.id;
 const selectable=r=>!hasCode(r)&&!reserved(r)&&(r.state==='ready'||heldStack(r));
@@ -228,6 +228,7 @@ function areaFor(d){
 }
 function directHTML(plan){
  const {direct:d,recipient:r,weightGrams:g,orders}=plan;
+ const sapoCount=plan.sapoOrderCount??orders.length;
  if(d.state==='pending')return '<section class="direct-box"><h3>Chờ SPX xác nhận</h3><p>'+errors.spx_unknown+'</p><button id="checkDirect">'+icon('refresh')+' Cập nhật kết quả</button><p class="direct-note" role="status"></p></section>';
  if(d.state==='booked'){
   const details=[gramsOK(g)?g+' g':'',amountOK(d.rate)?'Cước SPX '+money(d.rate):'',Array.isArray(d.dimensions)?d.dimensions.join(' × ')+' cm':''].filter(Boolean).join(' · ');
@@ -245,7 +246,7 @@ function directHTML(plan){
   '<div id="offers" hidden><p id="directOrigin"></p><label>Lịch lấy hàng<select id="directPickup"></select></label>'+
    '<fieldset><legend>Cước và ưu đãi</legend><div id="offersList"></div></fieldset><small id="missed"></small>'+
    '<div class="prices"><div>Cước gốc<b id="directBase"></b></div><div>Giảm giá<b id="directDiscount"></b></div><div>SCM trả SPX<b id="directTotal"></b></div></div>'+
-   '<small id="directUntil"></small><p id="quoteDelivery"></p><label class="check"><input type="checkbox" id="directConfirm">Tôi xác nhận tạo một vận đơn, thu hộ 0₫. Sapo có thể ghi nhận '+orders.length+' đơn đã giao cho hãng ngay khi đồng bộ mã.</label>'+
+   '<small id="directUntil"></small><p id="quoteDelivery"></p><label class="check"><input type="checkbox" id="directConfirm">Tôi xác nhận tạo một vận đơn, thu hộ 0₫. Sapo có thể ghi nhận '+sapoCount+' đơn đã giao cho hãng ngay khi đồng bộ mã.</label>'+
    '<button class="primary" id="directBook" disabled>'+icon('truck')+' Tạo vận đơn SPX</button></div>':
   '<p class="direct-disabled">Chưa kết nối API SPX. Bạn có thể chép thông tin để tạo kiện trên SPX, sau đó nhập mã bên dưới.</p>';
  return '<section class="direct-box"><div class="spread"><h3>'+icon('truck')+' SPX Express</h3><span class="pill '+(d.enabled?'ready':'waiting')+'">'+service+'</span></div>'+
@@ -261,7 +262,7 @@ function directHTML(plan){
    '<details id="manualSPX"'+(!d.enabled?' open':'')+'><summary>Đã có mã từ SPX</summary><div>'+
     '<label>Mã vận đơn SPX<input id="manualTracking" type="text" placeholder="SPX…" autocomplete="off" maxlength="50" spellcheck="false" autocapitalize="characters"></label>'+
     '<small id="badCode" hidden>Kiểm tra lại mã SPX. Mã phải bắt đầu bằng SPX và dài từ 8 đến 49 ký tự.</small>'+
-   '<label class="check"><input id="registerCheck" type="checkbox">Tôi đã đối chiếu mã cho '+orders.length+' đơn. Sapo có thể ghi nhận đã giao cho hãng ngay khi đồng bộ mã.</label>'+
+   '<label class="check"><input id="registerCheck" type="checkbox">Tôi đã đối chiếu mã cho '+sapoCount+' đơn. Sapo có thể ghi nhận đã giao cho hãng ngay khi đồng bộ mã.</label>'+
     '<button id="registerCode" class="primary" disabled>'+icon('ok')+' Lưu mã và đồng bộ Sapo</button><small>Chỉ ghi nhận vận đơn đã có. Không đặt thêm chuyến.</small></div></details>'+
    '<p class="direct-note" role="status"></p></section>'
 }
@@ -1247,6 +1248,9 @@ export async function mount(host,ticket){
   const {recipient:r,orders,lines,sapoUrl,anchor,anchorId,extraCount,includedStack,tracking:existing,carrier:company,
    stackOnly,spxPending,goodsValue,shippingPaid,weightGrams}=plan;
   const live=()=>!disposed&&prepared===plan;
+  const sapoCount=plan.sapoOrderCount??orders.length;
+  const giftOnly=plan.giftCount>0&&sapoCount===0;
+  const parcelSummary=(sapoCount?sapoCount+' đơn':'')+(plan.giftCount?(sapoCount?' · ':'')+plan.giftCount+' quà':'');
   const lineOrders=orders.length>1&&Array.isArray(plan.lineOrders)&&plan.lineOrders.length===lines.length&&
    plan.lineOrders.every(n=>typeof n==='string'&&orders.includes(n))?plan.lineOrders:null;
   const d=plan.direct;
@@ -1260,25 +1264,26 @@ export async function mount(host,ticket){
   const canQuote=!!link&&(plan.sapoEligible===true||(plan.sapoEligible===undefined&&plan.ids.includes('o'+anchorId)))&&link.endsWith('/'+anchorId)&&plan.cod===0&&amountOK(goodsValue)&&goodsValue>0;
   const preferSapo=canQuote&&isDraft&&(stayOnSapo||!d.enabled);
   const split=!!(direct||canQuote||printUrl||spxPending);
-  const problem=plan.addressIssue==='different_address'?'Các đơn có thông tin giao hàng khác nhau.':plan.addressIssue==='ship_phone'?'Số điện thoại chưa hợp lệ.':'Thiếu địa chỉ nhận hàng hợp lệ.';
+  const problem=giftOnly?'Chờ khách yêu cầu giao hàng hoặc gộp quà với đơn của khách.':plan.addressIssue==='different_address'?'Các đơn có thông tin giao hàng khác nhau.':plan.addressIssue==='ship_phone'?'Số điện thoại chưa hợp lệ.':'Thiếu địa chỉ nhận hàng hợp lệ.';
   const destination=r?receiverText(r):
-   '<b>Chỉ soạn hàng</b><p>'+problem+' Xác nhận lại với khách và cập nhật thông tin trước khi giao.</p>';
+   '<b>Chỉ soạn hàng</b><p>'+problem+(giftOnly?'':' Xác nhận lại với khách và cập nhật thông tin trước khi giao.')+'</p>';
   const trackingCheck='<button id="checkTracking">'+icon('refresh')+' Lấy mã vận đơn từ Sapo</button><p id="lookup" role="status"></p>';
   const addressCheck=stackOnly&&r?'<label class="check"><input type="checkbox" id="confirmStack">Khách đã đồng ý gửi các món Keep Stack đến địa chỉ trên.</label>':'';
   const prices='<div class="prices"><div>Giá trị hàng<b>'+money(goodsValue)+'</b></div><div>Phí ship khách đã trả<b>'+money(shippingPaid)+'</b></div><div>Thu hộ (COD)<b>0₫</b></div></div>';
   const optIn=!direct&&plan.canSyncSapo===true&&directCode(existing)&&!plan.sync&&tokenOK(plan.binding);
   const syncMarkup=!direct&&existing?'<div id="sapoSync">'+(optIn?
-    '<section class="sync-panel"><strong>Đồng bộ mã cho '+orders.length+' đơn</strong>'+
+    '<section class="sync-panel"><strong>Đồng bộ mã cho '+sapoCount+' đơn</strong>'+
     '<label class="check"><input id="syncCheck" type="checkbox">Tôi đã đối chiếu toàn bộ kiện. Sapo có thể chuyển các đơn kèm theo sang trạng thái đã giao hàng khi nhận mã.</label>'+
     '<button type="button" class="retry-sync" disabled>'+icon('refresh')+' Đồng bộ mã có sẵn với Sapo</button><p class="sync-status" role="status"></p></section>':
     syncPanel(plan.sync))+'</div>':'';
   const sizes=['Dài','Rộng','Cao'].map((label,i)=>'<label>'+label+' (cm)<input type="number" id="sapoSize'+i+'" min="1" max="60" step="1" inputmode="numeric" autocomplete="off"></label>').join('');
-  const confirmSync='Nếu tạo vận đơn, đồng bộ cùng mã cho '+orders.length+' đơn trên Sapo.';
+  const confirmSync='Nếu tạo vận đơn, đồng bộ cùng mã cho '+sapoCount+' đơn trên Sapo.';
   const booking=existing?
    '<section class="booked bundled"><b>Vận đơn '+trackingHTML(plan)+'</b><p>Đối chiếu mã trên kiện trước khi bàn giao cho hãng.</p>'+
    (printUrl?'<button id="printLabel" class="primary" hidden>'+icon('print')+' In phiếu giao hàng</button><a class="order-link" target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="'+esc(printUrl)+'">Mở đơn trên Sapo để in '+icon('external')+'</a><p id="printStatus" role="status"></p>':'')+'</section>'+syncMarkup:
    spxPending?'<p class="lease">'+errors.spx_pending+'</p>'+trackingCheck+
     (plan.canResetSPX===true?'<section id="resetSPX"><label class="check"><input id="resetCheck" type="checkbox">Tôi đã kiểm tra Sapo và SPX, chưa có vận đơn.</label><button id="resetBooking" disabled>Cho phép tạo lại vận đơn</button></section>':''):
+   giftOnly?'<p>Kiện quà có yêu cầu giao hàng. Tạo vận đơn riêng và nhập mã khi bàn giao.</p>':
    !link?'<p>Kiện chỉ lấy một phần đơn gốc. Hãy dùng vận đơn riêng cho đúng các món trên phiếu.</p>':
    '<section id="spxRates"><div class="spread"><h3>'+icon('truck')+' Tạo vận đơn</h3><span id="helperBadge" class="pill held" hidden></span></div>'+
    '<div class="rate-inputs"><div id="spx-channel"><b>SPX trực tiếp qua Sapo'+(anchor?' · '+esc(anchor):'')+'</b><small>Shop trả cước · Thu hộ 0₫</small></div>'+
@@ -1309,8 +1314,9 @@ export async function mount(host,ticket){
    '<li '+(step===i+1?'aria-current="step"':i+1<step?'class="done"':'')+'><span>'+(i+1<step?icon('ok'):i+1)+'</span>'+text+'</li>').join('')+'</ol>';
   dlg.classList.toggle('direct-mode',split);
   dlg.classList.toggle('label-ready',!!existing);
-  dlg.innerHTML='<header><h2 id="title">'+(existing?'Bàn giao · '+orders.length+' đơn · '+qty(lines)+' món':'Giao hàng · 1 kiện')+'</h2><button id="close" aria-label="Đóng" autofocus>'+icon('close')+'</button></header>'+
-   guide+'<div class="pad"><div class="contents-pane"><div class="spread"><h3>'+orders.length+' đơn · '+qty(lines)+' món · 1 kiện</h3><button id="print">'+icon('print')+' In phiếu soạn</button></div>'+
+  dlg.innerHTML='<header><h2 id="title">'+(existing?'Bàn giao · '+parcelSummary+' · '+qty(lines)+' món':'Giao hàng · 1 kiện')+'</h2><button id="close" aria-label="Đóng" autofocus>'+icon('close')+'</button></header>'+
+   guide+'<div class="pad"><div class="contents-pane"><div class="spread"><h3>'+parcelSummary+' · '+qty(lines)+' món · 1 kiện</h3><button id="print">'+icon('print')+' In phiếu soạn</button></div>'+
+   (plan.giftCount&&sapoCount?'<div class="bundled">Cân cả kiện gồm quà. SCM lưu mã vận đơn cho quà và chỉ đồng bộ các đơn bán hàng với Sapo.</div>':'')+
    (extraCount?'<div class="bundled">Đã chọn <b>'+esc(extraCount)+' món Keep Stack</b> · '+esc((includedStack||[]).join(', '))+'</div>':'')+
    '<div class="packing"><b>'+esc(orders.join(', '))+'</b><ul>'+products(lines,true,lineOrders)+'</ul></div>'+
    prices+(isDraft?originalAddress:destinationMarkup)+(split?'<section id="parcel-camera"></section>':'')+'</div>'+
@@ -1360,10 +1366,10 @@ export async function mount(host,ticket){
    }
    if(handed){
     find('#handoff').hidden=!activeHandoff();
-    if(liveQueue)find('#handoffSync').textContent=!wholePack(plan)?
+    if(liveQueue)find('#handoffSync').textContent=giftOnly?'SCM lưu mã vận đơn trong Stack của khách.':!wholePack(plan)?
      'Kiện chưa đủ điều kiện đồng bộ cả đơn. SCM chỉ lưu bàn giao các món trên phiếu. Kiểm tra thủ công trên Sapo.':
      sendToSapo(plan,tracking.value.trim().toUpperCase(),carrier.value.trim())?
-     'Khi xác nhận, SCM lưu mã SPX cho cả kiện và đồng bộ '+orders.length+' đơn với Sapo.':
+     'Khi xác nhận, SCM lưu mã SPX cho cả kiện và đồng bộ '+sapoCount+' đơn với Sapo.':
      'Chỉ tự đồng bộ Sapo với mã SPX hợp lệ.';
     find('#send').disabled=draft||!activeHandoff()||!handed.checked||carrier.value.trim().length<2||!/^[A-Za-z0-9][A-Za-z0-9-]{3,49}$/.test(tracking.value.trim())
    }

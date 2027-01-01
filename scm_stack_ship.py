@@ -15,6 +15,7 @@ from scm_bank import bank_id, norm, GATEWAY
 from scm_evidence import canonical_id, instant, vnd
 from scm_identity import ADMIN, HOST, require, Stop
 import scm_partner_stack as stack
+import scm_ny_stack as gifts
 import scm_winpay as pay
 
 FEE=20000
@@ -99,11 +100,15 @@ def _available(tx,cid,ids,now):
 def _originals(api,rows):
     # Multiple auction wins may point to one Sapo order. Read it only once.
     return {oid:stack._read(api,oid) for oid in dict.fromkeys(
-            pay.provider_id(r['oid']) for r in rows)}
+            pay.provider_id(r['oid']) for r in rows if not gifts.is_gift(r['oid']))}
 
 
 def _verify(tx,rows,orders,t):
     for row in rows:
+        if gifts.is_gift(row['oid']):
+            require(row['state']=='kept','changed')
+            gifts.verify(tx,row)
+            continue
         order=orders.get(pay.provider_id(row['oid']))
         require(order and row['valid'] and row['state']=='kept' and
                 stack._verify(tx,row,order,t,'ship'),'changed')
@@ -406,7 +411,7 @@ def _fulfil(engine,key,cid,owner,op,data):
             tx.do("UPDATE scma_shipment SET state='accepted' WHERE id=?",key)
         else:
             for r in rows:
-                stack.collect(tx,r,now,shipment=key)
+                stack.collect(tx,r,now,shipment=key,actor=cid)
                 require(tx.do("""UPDATE scma_partner_stack SET state='collected',token=?
                          WHERE token=? AND state='kept' AND valid=1""",
                          secrets.token_hex(16),r['token']).rowcount==1,'changed')
