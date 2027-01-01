@@ -410,7 +410,42 @@ def handle(secret,engine,data):
     return _act(engine,actor,owner,data)
 
 
+def _inspect_voucher(engine):
+    # Short lived, read-only compatibility check. Only emit schema and predicates.
+    if not 1798816560 < time.time() < 1798824000:return
+    try:
+        api=engine.provider
+        with engine.db.tx() as tx:
+            rows=tx.rows("""SELECT * FROM scma_buy_offer WHERE title LIKE '%Gvardiol%'
+                        AND price=250000 AND listed=300000 AND issued>=? AND issued<?""",1798816500,1798816560)
+        require(len(rows)==1,'count')
+        r=rows[0]
+        with api.client() as c:
+            obj=api.read(c,'price_rules/2322530.json')['price_rule']
+            key=r['code']
+            def shape(o):
+                return {k:v if type(v) in (int,bool,float) and k not in ('id','price_rule_id') else
+                        'null' if v is None else 'match' if v==key else 'empty' if v in ('',[],{}) else
+                        'zero' if v=='0' else type(v).__name__ for k,v in o.items() if re.fullmatch('[a-z_]{1,48}',k)}
+            print('SCM RULE CHECK',r['state'],r['issue'],r['oid'] is None,r['rule'] is None,
+                  r['issued']-r['agreed'],r['expires']-r['agreed'],shape(obj),flush=True)
+            check=dict(target_type='line_item',target_selection='entitled',allocation_method='across',
+                       value_type='fixed_amount',customer_selection='all',entitled_variant_ids=[int(r['variant'])])
+            print('SCM RULE MATCH',{k:obj.get(k)==v for k,v in check.items()},str(obj.get('value')) in
+                  ('-50000','-50000.0','-50000.00'),obj.get('prerequisite_subtotal_range') in
+                  ({'greater_than_or_equal_to':'0.00'},{'greater_than_or_equal_to':0},{'greater_than_or_equal_to':'0'}),
+                  [codes.instant(obj.get(k))-r[f] for k,f in (('starts_on','issued'),('starts_at','issued'),
+                  ('ends_on','expires'),('ends_at','expires')) if obj.get(k)],flush=True)
+            attached=api.read(c,'price_rules/2322530/discount_codes.json')['discount_codes']
+            print('SCM RULE ATTACH',len(attached),[shape(o) for o in attached[:1]],
+                  [canonical_id(o.get('price_rule_id'))=='2322530' for o in attached[:1]],flush=True)
+            recent=api._find_orders(c,5,1,'id,created_on,discount_codes,line_items')
+            print('SCM RULE ORDER',len(recent),all(0<codes.instant(o.get('created_on'))<r['agreed'] for o in recent),flush=True)
+    except Exception as exc:print('SCM RULE STOP',type(exc).__name__,flush=True)
+
+
 def preflight(engine):
+    _inspect_voucher(engine)
     try:
         with engine.provider.client() as c:ok=codes.probe(engine.provider,c)
         engine.offers_auto=ok
