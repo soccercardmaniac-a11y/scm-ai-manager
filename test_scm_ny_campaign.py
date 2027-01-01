@@ -190,3 +190,45 @@ class Campaign(unittest.TestCase):
             row.update(change)
             with self.assertRaises(auth.Stop):
                 promo._check_discount(row,'42',mock_codes.CODE)
+
+    def _lost(self):
+        self.p.fail[1]=OSError('no confirmation')
+        self.call('spin',requestId='f'*32)
+        self.p.fail.clear()
+        other='SCM27'+'DD'*9
+        self.p.sample=[dict(title=other,id=77)]
+        with self.app.db.tx() as tx:
+            tx.do("""INSERT INTO scma_ny2027_spin_v2(slot,id,cid,request_id,attempt,granted,prize,at)
+                   VALUES(15,'other','10101','old',1,1,'v10',?)""",self.now)
+            tx.do("INSERT INTO scma_ny2027_voucher_v2 VALUES('other',?,'active',?,?,'77')",other,self.now,ny.END)
+
+    def test_missing_after_two_snapshots_preserves_code_and_quota(self):
+        self._lost()
+        promo.reconcile(self.app)
+        self.assertEqual(len(self.p.writes),1)
+        self.now+=145
+        self.p.attach=True
+        promo.reconcile(self.app)
+        self.assertEqual(self.call()['history'][0]['code'],mock_codes.CODE)
+        self.assertEqual(len(self.call()['history']),1)
+        self.assertEqual(len(self.p.writes),2)
+        promo.reconcile(self.app)
+        self.assertEqual(len(self.p.writes),2)
+        self.assertEqual(self.p.rule['usage_limit'],1)
+        self.assertEqual(self.p.rule['ends_on'],promo.codes._iso(ny.END))
+
+    def test_missing_fails_closed_on_partial_or_ambiguous_result(self):
+        self._lost()
+        self.now+=180
+        known=self.p.sample
+        for rows in [[],[dict(title='unrelated',id=5)],known+[dict(title=mock_codes.CODE,id=92)]]:
+            self.p.sample=rows
+            promo.reconcile(self.app)
+            self.assertEqual(len(self.p.writes),1)
+        self.p.sample=known
+        self.p.fail[2]=OSError('unknown')
+        promo.reconcile(self.app)
+        self.now+=180
+        promo.reconcile(self.app)
+        self.assertEqual(len(self.p.writes),2)
+        self.assertNotIn('code',self.call()['history'][0])

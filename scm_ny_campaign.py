@@ -90,9 +90,52 @@ def _scan(api, client, wanted):
     return {k:next(iter(v)) for k,v in exact.items() if len(v)==1}
 
 
+def _cover_gap(engine, ticket, client, pace):
+    # A stale, unfulfilled win only. Before one compensating write, independently
+    # confirm absence twice using Sapo's full inventory, with every other known
+    # active receipt present. Truncated catalogs, duplicates or timeouts fail closed.
+    api,db=engine.provider,engine.db
+    code=ticket['code']
+    if not LIVE or not draw.START<=ticket['issued']<=db.now()-120 or ticket['rule_id'] is not None:
+        return None
+    with db.tx() as tx:
+        known={v['code']:v['rule_id'] for v in tx.rows("""SELECT code,rule_id FROM
+            scma_ny2027_voucher_v2 WHERE state='active' AND expires=?""",COUPON_END)}
+    if not known:return None
+    for _ in range(2):
+        if pace:time.sleep(pace*2)
+        rows=api.read(client,'price_rules.json',limit=250,page=1)['price_rules']
+        require(type(rows) is list and 0<len(rows)<250,'listing')
+        listed=set()
+        for item in rows:
+            require(type(item) is dict and canonical_id(item.get('id')) and
+                    isinstance(item.get('title'),str), 'listing')
+            title=item['title'].strip().upper()
+            attached=str(item.get('code') or '').strip().upper()
+            require(code not in (title,attached),'listing')
+            if title in known:
+                require(title not in listed and canonical_id(item['id'])==known[title],'listing')
+                listed.add(title)
+        require(listed==set(known),'listing')
+    with db.tx() as tx:
+        now=db.now()
+        require(db is engine.db and LIVE and now<COUPON_END-5,'expiry')
+        tx.do("""CREATE TABLE IF NOT EXISTS scma_ny2027_repair_v2(
+              id TEXT PRIMARY KEY REFERENCES scma_ny2027_voucher_v2(id), at BIGINT NOT NULL)""")
+        if tx.one('SELECT 1 FROM scma_ny2027_repair_v2 WHERE id=?',ticket['id']):return None
+        if not tx.one("""SELECT 1 FROM scma_ny2027_voucher_v2 v JOIN scma_ny2027_spin_v2 s ON v.id=s.id
+             WHERE v.id=? AND v.code=? AND s.prize='v10' AND s.claimed_at IS NULL AND s.at>=? AND s.at<?
+             AND v.state IN ('issuing','review') AND v.rule_id IS NULL AND v.issued=? AND v.expires=?""",
+             ticket['id'],code,draw.START,draw.END,ticket['issued'],COUPON_END):return None
+        tx.do('INSERT INTO scma_ny2027_repair_v2 VALUES(?,?)',ticket['id'],now)
+        tx.do("UPDATE scma_ny2027_voucher_v2 SET state='review',issued=? WHERE id=?",now,ticket['id'])
+    # Reuse the immutable reservation, including its expiry, and never spin again.
+    # On any ambiguous response, future passes can only read this exact code.
+    return _issue(api,code,now,COUPON_END)
+
+
 def reconcile(engine, pace=0):
-    # Read back existing receipts only. Never create a second Sapo rule, retry
-    # an ambiguous write, or associate a code by a customer's phone or email.
+    # Existing rules are never altered, replaced or assigned by phone/email.
     db,api=engine.db,engine.provider
     now=db.now()
     if not LIVE or not draw.START<=now<COUPON_END:return
@@ -112,11 +155,17 @@ def reconcile(engine, pace=0):
             if db.now()>=COUPON_END or db is not engine.db:break
             code=ticket['code']
             rid=matches.get(code)
-            if not rid or not re.fullmatch(r'SCM27[A-F0-9]{18}',code):
-                engine.ny_check='listing'
+            if not re.fullmatch(r'SCM27[A-F0-9]{18}',code):
+                engine.ny_check='identity'
                 continue
             try:
-                _restore_one(api,client,ticket,rid)
+                if rid:
+                    _restore_one(api,client,ticket,rid)
+                else:
+                    rid=_cover_gap(engine,ticket,client,pace)
+                    if not rid:
+                        engine.ny_check='listing'
+                        continue
                 with db.tx() as tx:
                     tx.do("""UPDATE scma_ny2027_voucher_v2 SET state='active',rule_id=?
                       WHERE id=? AND code=? AND rule_id IS NULL AND state IN ('review','issuing')
@@ -131,7 +180,7 @@ def reconcile(engine, pace=0):
 def recovery_worker(engine):
     while LIVE and engine.db and draw.START<=engine.db.now()<COUPON_END:
         try:
-            reconcile(engine,0.55)
+            reconcile(engine,1.2)
         except Exception:
             engine.ny_check='provider'
         time.sleep(60)
