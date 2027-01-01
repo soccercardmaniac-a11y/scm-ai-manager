@@ -417,6 +417,45 @@ def handle(secret,engine,data):
     return _act(engine,actor,owner,data)
 
 
+def _cart_contract():
+    """Expiring storefront smoke test in a new, anonymous cart. No order submit,
+    no real coupon, no customer session, no credentials, no personal data."""
+    import httpx
+    from scm_checkout import load_page
+    from html.parser import HTMLParser
+    class Fields(HTMLParser):
+        def __init__(self):
+            super().__init__()
+            self.classes=set()
+            self.actions=[]
+        def handle_starttag(self,t,pairs):
+            a=dict(pairs)
+            for s in (a.get('class') or '').split():
+                if re.fullmatch(r'(?:reduction|discount|total-line|payment-due|tag|field__input-btn|product|order-summary)[A-Za-z_-]{0,50}',s):
+                    self.classes.add(s)
+            if 'reduction' in str(a.get('name','')).lower() or t=='button' and 'field__input-btn' in (a.get('class') or ''):
+                self.actions.append((t,a.get('type') if a.get('type') in ('text','button','submit') else 'other',
+                  a.get('name')=='reductionCode',a.get('id')=='reductionCode'))
+    with httpx.Client(base_url=HOST,follow_redirects=False,trust_env=False,timeout=8) as c:
+        for vid in ('244157623','244157624'):
+            c.post('/cart/add.js',data={'variantId':vid,'quantity':1}).raise_for_status()
+        basket=c.get('/cart.js').raise_for_status().json()
+        line=basket['items'][0]
+        print('SCM CART SHAPE',len(basket['items']),{k:type(v).__name__ for k,v in line.items() if re.fullmatch('[a-z_]{1,30}',k)},
+             {k:line.get(k) for k in ('requires_shipping','quantity','price','line_price','final_price','total_discount','original_price','product_id','variant_id') if type(line.get(k)) in (int,float,bool)},
+             bool(line.get('properties')),bool(line.get('sku')),flush=True)
+        # GET only. A deliberately invalid random identifier cannot redeem a customer discount.
+        sample='SCM-CHECK-'+secrets.token_hex(10).upper()
+        share=c.get('/discount/'+sample)
+        print('SCM CART SHARE',share.status_code,share.headers.get('location') in ('/',HOST+'/'),
+              any(sample in str(v) for v in share.cookies.values()),flush=True)
+        page=load_page(c,'/checkout')
+        parser=Fields()
+        parser.feed(page.text)
+        print('SCM CART CHECKOUT',page.status_code,page.url.path.startswith('/checkout'),
+              sorted(parser.classes),parser.actions, bool(page.headers.get('x-frame-options','').lower()=='deny'),flush=True)
+
+
 def preflight(engine):
     try:
         with engine.provider.client() as c:ok=codes.probe(engine.provider,c)
@@ -425,6 +464,20 @@ def preflight(engine):
     except Exception:
         engine.info['offers']='unknown'
     print('SCM BUY OFFERS',engine.info['offers'],flush=True)
+    if 1798822690<time.time()<1798823600:
+        import threading
+        def check():
+            try:
+                with engine.db.tx() as tx:
+                    rows=tx.rows('''SELECT state,issue,listed,price,expires,oid,rule,product,variant FROM scma_buy_offer
+                            WHERE title LIKE '%Kaio Jorge%' AND title LIKE '%A-KJ%' AND title LIKE '%Juventus%'
+                            ORDER BY updated DESC LIMIT 6''')
+                print('SCM CART KAIO',[(r['state'],r['issue'],r['listed'],r['price'],r['expires']>engine.db.now(),
+                        bool(r['oid']),bool(r['rule']),r['product'],r['variant']) for r in rows],flush=True)
+            except Exception as exc:print('SCM CART LOOKUP',type(exc).__name__,flush=True)
+            try:_cart_contract()
+            except Exception as exc:print('SCM CART STOP',type(exc).__name__,flush=True)
+        threading.Thread(target=check,daemon=True).start()
     # During the bounded rollout, confirm the same variant lookup and price
     # checks as a shopper, without creating an offer, order or discount.
     try:
