@@ -46,7 +46,8 @@ def connection(checks, theme):
     ok = checks.get('products') == checks.get('themes') == 'ok'
     return dict(system='SCM AI Manager', status='connected', mode='scm_compact_v2',
                 sapo_connected=ok, write_enabled=False, changes='owner_review',
-                themes={'auction_release':_flags(a,STATUS)},
+                themes={'auction_release':_flags(a,STATUS),
+                        'home_access':_flags(theme.get('home_access'),('state','reason','guest','login','register'))},
                 grading=_flags(theme.get('grading',{}), ('state', 'sync')),
                 tools=['scm_brief','scm_request','scm_result'])
 

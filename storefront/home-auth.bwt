@@ -1,0 +1,20 @@
+{% unless customer %}
+<style>
+#scm-home-auth{position:relative;z-index:2;display:flex;justify-content:flex-end;gap:10px;padding-top:16px}
+#scm-home-auth a{box-sizing:border-box;display:inline-flex;align-items:center;justify-content:center;gap:8px;min-height:44px;padding:9px 18px;font:700 15px/1.35 var(--font,Arial,sans-serif);border-radius:9px;border:1px solid #93c4f7;background:#0a214d;color:#fff;text-decoration:none}
+#scm-home-auth svg{flex:none}
+#scm-home-auth a:last-child{background:#59e5f4;border-color:#59e5f4;color:#061b36}
+#scm-home-auth a:hover{background:#fff;color:#07449a;border-color:#fff}
+#scm-home-auth a:focus-visible{outline:3px solid #fff;outline-offset:3px}
+#scm-home-auth + .sc-stage{padding-top:20px}
+@media(max-width:720px){
+ #scm-home-auth{padding-top:14px;gap:8px}
+ #scm-home-auth a{flex:1 1 0;gap:6px;padding:9px 4px;font-size:14px}
+ #scm-home-auth + .sc-stage{padding-top:24px}
+}
+</style>
+<nav class="s-wrap" id="scm-home-auth" aria-label="SCM ID">
+ <a href="/account/login"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><path d="M14 3h5a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2h-5M3 12h12m-5-5 5 5-5 5"/></svg><span data-sc-en="Sign in">Đăng nhập</span></a>
+ <a href="/account/register"><svg width="18" height="18" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true"><circle cx="9" cy="7" r="4"/><path d="M2 21v-2a5 5 0 0 1 5-5h4a5 5 0 0 1 5 5v2m3-14v6m-3-3h6"/></svg><span data-sc-en="Sign up">Đăng ký</span></a>
+</nav>
+{% endunless %}
