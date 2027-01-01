@@ -83,7 +83,9 @@ class Campaign(unittest.TestCase):
         self.assertNotIn('code',a['result'])
         self.assertEqual(self.call('spin',requestId='b'*32)['result'],a['result'])
         self.assertEqual(len(self.p.writes),2)
-        self.assertEqual(self.call()['available'],199)
+        self.assertNotIn('available', self.call())
+        with patch.object(auth,'is_manager',return_value=True):
+            self.assertEqual(self.call()['available'],199)
 
     def test_minimum_or_wrong_limit_blocks_code(self):
         self.p.before={'prerequisite_subtotal_range':{'greater_than_or_equal_to':'20000'}}
@@ -95,7 +97,9 @@ class Campaign(unittest.TestCase):
     def test_gate_and_physical_prize(self):
         with patch.object(promo,'LIVE',False):
             self.assertRaisesRegex(auth.Stop,'disabled',self.call,'spin',requestId='d'*32)
-            self.assertEqual(self.call()['available'],200)
+            self.assertNotIn('available', self.call())
+            with patch.object(auth,'is_manager',return_value=True):
+                self.assertEqual(self.call()['available'],200)
         with patch.object(ny.secrets,'choice',return_value=9):
             self.assertEqual(self.call('spin',requestId='d'*32)['result']['prize'],'top')
         self.assertEqual(self.p.writes,[])
@@ -110,7 +114,12 @@ class Campaign(unittest.TestCase):
                 self.assertEqual(s.headers['access-control-allow-origin'],auth.HOST)
             def post(data,org=auth.HOST):
                 return c.post('/scm/auction/v1',json=dict(op='newYear',**data),headers={'origin':org})
-            self.assertFalse(post(dict(action='status')).json()['verified'])
+            public = post(dict(action='status')).json()
+            self.assertFalse(public['verified'])
+            self.assertNotIn('available',public)
+            status = post(dict(action='status',proof=self.proof('421234'))).json()
+            self.assertTrue(status['verified'])
+            self.assertNotIn('available',status)
             self.assertEqual(post(dict(action='status'),'https://example.com').status_code,403)
             self.assertEqual(post(dict(action='spin',requestId='5'*32)).status_code,401)
             self.assertEqual(post(dict(action='spin',proof='not-valid',requestId='5'*32)).status_code,401)
@@ -120,3 +129,4 @@ class Campaign(unittest.TestCase):
             self.assertTrue(r['verified'])
             self.assertEqual(r['result']['prize'],'v10')
             self.assertEqual(r['remaining'],1)
+            self.assertNotIn('available',r)

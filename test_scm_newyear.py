@@ -92,16 +92,20 @@ class NewYear(TestCase):
         self.now = ny.START
         self.assertEqual(self.spin('51')['remaining'],0)
         self.now = ny.END-1
-        self.assertEqual(self.spin('52')['available'],198)
+        self.assertNotIn('available',self.spin('52'))
+        self.assertEqual(self.call('99',manager=True)['available'],198)
         self.now = ny.END
         self.assertEqual(len(self.call('51')['history']),1)
 
-    def test_public_aggregate_only_and_no_forged_fields(self):
-        self.spin('51')
+    def test_only_manager_sees_inventory_and_no_forged_fields(self):
+        self.assertNotIn('available',self.spin('51'))
+        self.assertNotIn('available',self.call('51'))
+        self.assertEqual(self.call('99',manager=True)['available'],199)
         guest = self.call(None)
-        self.assertEqual((guest['available'],guest['remaining'],guest['limit'],guest['history']),(199,0,0,[]))
+        self.assertEqual((guest['remaining'],guest['limit'],guest['history']),(0,0,[]))
         self.assertFalse(guest['owner'])
-        self.assertNotIn('winners', guest)
+        self.assertEqual(set(guest), {'now','start','end','enabled','phase','owner',
+                                     'limit','remaining','history'})
         for actor in (None,'051',51,True,''):
             with self.assertRaisesRegex(Stop,'session'):
                 self.spin(actor)
@@ -211,7 +215,7 @@ class NewYear(TestCase):
         with patch.object(ny,'_public',side_effect=ValueError):
             with self.assertRaises(ValueError):
                 self.spin('55')
-        self.assertEqual(self.call(None)['available'],200)
+        self.assertEqual(self.call('99',manager=True)['available'],200)
 
     def test_replay_after_restart_sapo_failure_and_midnight(self):
         rid = 'e'*32
@@ -223,7 +227,7 @@ class NewYear(TestCase):
         self.now = ny.END
         self.assertEqual(self.spin('58',rid)['result'],first)
         self.assertEqual(self.call('58')['history'],[first])
-        self.assertEqual(self.call(None)['available'],199)
+        self.assertEqual(self.call('99',manager=True)['available'],199)
 
     def test_concurrent_idempotence_per_account(self):
         self.api.orders = [order()]
@@ -239,7 +243,32 @@ class NewYear(TestCase):
         with ThreadPoolExecutor(max_workers=8) as pool:
             self.assertEqual(list(pool.map(other, range(10))).count('spent'),9)
         self.assertEqual(len(self.call()['history']),2)
-        self.assertEqual(self.call(None)['available'],198)
+        self.assertEqual(self.call('99',manager=True)['available'],198)
+
+    def test_empty_preview_tables_keep_their_schema_but_do_not_block_new_prizes(self):
+        with self.db.tx() as tx:
+            tx.do("CREATE TABLE scma_ny2027_spin(id TEXT PRIMARY KEY,prize TEXT CHECK(prize='slab'))")
+            tx.do("CREATE TABLE scma_ny2027_voucher(id TEXT REFERENCES scma_ny2027_spin(id))")
+        self.engine.db = Ledger(self.path,'test',clock=lambda:self.now)
+        with patch.object(ny.secrets,'choice',return_value=4):
+            self.assertEqual(self.spin('51')['result']['prize'],'top')
+        with patch.object(ny.secrets,'choice',return_value=14):
+            self.assertEqual(self.spin('52')['result']['prize'],'v10')
+        with self.engine.db.tx() as tx:
+            self.assertFalse(tx.one('SELECT * FROM scma_ny2027_spin'))
+            self.assertEqual(tx.one("PRAGMA foreign_key_list(scma_ny2027_voucher_v2)")['table'],
+                             'scma_ny2027_spin_v2')
+
+    def test_prior_real_spins_prevent_a_second_pool(self):
+        with self.db.tx() as tx:
+            tx.do("CREATE TABLE scma_ny2027_spin(id TEXT PRIMARY KEY)")
+            tx.do("INSERT INTO scma_ny2027_spin VALUES(?)", 'old-receipt')
+        with self.assertRaisesRegex(Stop,'offline'):
+            self.spin('51')
+        self.assertFalse(self.api.reads)
+        with self.db.tx() as tx:
+            self.assertFalse(tx.one('SELECT * FROM scma_ny2027_spin_v2'))
+            self.assertEqual(tx.one('SELECT id FROM scma_ny2027_spin')['id'],'old-receipt')
 
     def test_exact_inventory_concurrent_last_slot_and_claims(self):
         def attempt(n):
@@ -249,8 +278,10 @@ class NewYear(TestCase):
                 return exc.reason
         with ThreadPoolExecutor(max_workers=8) as pool:
             counts = Counter(pool.map(attempt, range(212)))
-        self.assertEqual(counts, dict(box=1,packs=2,slab=5,top=10,v10=182,soldout=12))
+        self.assertEqual(counts, dict(box=1,packs=2,top=10,v10=200-1-2-10,soldout=12))
         self.assertEqual(self.call(None)['phase'],'soldout')
+        self.assertNotIn('available',self.call(None))
+        self.assertEqual(self.call('99',manager=True)['available'],0)
         winners = self.call('91','winners',manager=True)['winners']
         self.assertEqual(len(set(r['id'] for r in winners)),200)
         self.assertEqual(len(set(r['cid'] for r in winners)),200)
@@ -261,7 +292,7 @@ class NewYear(TestCase):
             self.call('92','claim',manager=True,id=item['id'])
             self.assertTrue(self.call(item['cid'])['history'][0]['claimed'])
             with self.db.tx() as tx:
-                stored = tx.one('SELECT claimed_by FROM scma_ny2027_spin WHERE id=?',item['id'])
+                stored = tx.one('SELECT claimed_by FROM scma_ny2027_spin_v2 WHERE id=?',item['id'])
             self.assertEqual(stored['claimed_by'],'91')
         with self.assertRaisesRegex(Stop,'invalid'):
             self.call('91','claim',manager=True,id='1'*32)

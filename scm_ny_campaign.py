@@ -1,4 +1,4 @@
-"""January 1st wheel, signed storefront adapter and once-only coupon issuance."""
+"""SCM New Year gift packs, signed storefront adapter and once-only coupon issuance."""
 from pathlib import Path
 import secrets
 import time
@@ -14,8 +14,8 @@ from scm_identity import require, Stop
 LIVE = False
 COUPON_END = draw.END
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS scma_ny2027_voucher(
- id TEXT PRIMARY KEY REFERENCES scma_ny2027_spin(id),
+CREATE TABLE IF NOT EXISTS scma_ny2027_voucher_v2(
+ id TEXT PRIMARY KEY REFERENCES scma_ny2027_spin_v2(id),
  code TEXT NOT NULL UNIQUE, state TEXT NOT NULL CHECK(state IN ('issuing','review','active')),
  issued BIGINT NOT NULL, expires BIGINT NOT NULL, rule_id TEXT UNIQUE)
 """
@@ -74,12 +74,12 @@ def _reserve(engine, actor, reward):
     db = engine.db
     with db.tx() as tx:
         now = db.now()
-        require(tx.one("""SELECT 1 FROM scma_ny2027_spin WHERE id=? AND cid=?
+        require(tx.one("""SELECT 1 FROM scma_ny2027_spin_v2 WHERE id=? AND cid=?
                        AND prize='v10' AND at>=? AND at<?""",reward,actor,draw.START,draw.END),'forbidden',403)
-        if tx.one('SELECT 1 FROM scma_ny2027_voucher WHERE id=?',reward):return
+        if tx.one('SELECT 1 FROM scma_ny2027_voucher_v2 WHERE id=?',reward):return
         if now>=COUPON_END:return
         code = 'SCM27'+secrets.token_hex(9).upper()
-        tx.do("INSERT INTO scma_ny2027_voucher VALUES(?,?,'issuing',?,?,NULL)",reward,code,now,COUPON_END)
+        tx.do("INSERT INTO scma_ny2027_voucher_v2 VALUES(?,?,'issuing',?,?,NULL)",reward,code,now,COUPON_END)
     try:
         rid=_issue(engine.provider,code,now,COUPON_END)
     except Exception:
@@ -87,7 +87,7 @@ def _reserve(engine, actor, reward):
         # winning receipt so SCM can handle a pending issue manually.
         rid=None
     with db.tx() as tx:
-        tx.do("""UPDATE scma_ny2027_voucher SET state=?,rule_id=?
+        tx.do("""UPDATE scma_ny2027_voucher_v2 SET state=?,rule_id=?
                  WHERE id=? AND code=? AND state='issuing'""",
               'active' if rid else 'review',rid,reward,code)
 
@@ -98,8 +98,8 @@ def _decorate(engine, actor, out):
     if not any(x['prize']=='v10' for x in entries): return
     admin='winners' in out and out.get('owner') is True
     with engine.db.tx() as tx:
-        rows=tx.rows("""SELECT v.*,s.cid FROM scma_ny2027_voucher v
-                      JOIN scma_ny2027_spin s ON v.id=s.id WHERE s.prize='v10' AND (s.cid=? OR ?=1)""",
+        rows=tx.rows("""SELECT v.*,s.cid FROM scma_ny2027_voucher_v2 v
+                      JOIN scma_ny2027_spin_v2 s ON v.id=s.id WHERE s.prize='v10' AND (s.cid=? OR ?=1)""",
                      actor,int(admin))
     index={x['id']:x for x in rows}
     for entry in entries:

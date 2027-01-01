@@ -15,20 +15,24 @@ from scm_partner_stack import buyer
 VN = timezone(timedelta(hours=7))
 START = int(datetime(2027, 1, 1, tzinfo=VN).timestamp())
 END = START + 86400
-STOCK = {'box': 1, 'packs': 2, 'slab': 5, 'top': 10, 'v10': 182}
+CAPACITY = 200
+STOCK = {'box': 1, 'packs': 2, 'top': 10}
+STOCK['v10'] = CAPACITY - sum(STOCK.values())
 SLOTS = tuple(prize for prize, count in STOCK.items() for _ in range(count))
 _TOKEN = re.compile('[0-9a-f]{32}')
 _SERVICES = ('SCM-WIN-SHIP-', 'SCM-AUCTION-HOLD', 'SCM-TOPUP', 'SCM-DEPOSIT',
              'SCM-HOLD', 'SCMA-WIN-', 'SCM-WALLET-', 'SCM-THU-COC-', 'SCM-QR-RIENG-')
 
+# SQLite keeps the original CHECK constraint on CREATE IF NOT EXISTS.
+# Version the award and voucher tables together, leaving preview data intact.
 SCHEMA = """
-CREATE TABLE IF NOT EXISTS scma_ny2027_spin(
+CREATE TABLE IF NOT EXISTS scma_ny2027_spin_v2(
  slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 200),
  id TEXT NOT NULL UNIQUE, cid TEXT NOT NULL, request_id TEXT NOT NULL,
  attempt INTEGER NOT NULL CHECK(attempt IN (1,2)),
  granted INTEGER NOT NULL CHECK(granted IN (1,2) AND granted>=attempt),
  prize TEXT NOT NULL CHECK(prize=CASE WHEN slot=1 THEN 'box' WHEN slot<=3 THEN 'packs'
-     WHEN slot<=8 THEN 'slab' WHEN slot<=18 THEN 'top' ELSE 'v10' END),
+     WHEN slot<=13 THEN 'top' ELSE 'v10' END),
  at BIGINT NOT NULL, claimed_at BIGINT, claimed_by TEXT,
  CHECK((claimed_at IS NULL AND claimed_by IS NULL) OR
        (claimed_at IS NOT NULL AND claimed_by IS NOT NULL)),
@@ -158,9 +162,14 @@ def _phase(now, enabled, available):
 
 
 def _draw(tx, now, cid, rid, owner, enabled, limit=None):
-    mine = tx.rows('SELECT * FROM scma_ny2027_spin WHERE cid=? ORDER BY attempt',cid) if cid else []
+    # Only the SQLite shop ledger supports this campaign. Under the same
+    # write lock as the draw, refuse to start a second pool if version 1
+    # unexpectedly awarded anything. Never reset an existing prize history.
+    if tx.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scma_ny2027_spin'"):
+        require(not tx.one('SELECT 1 FROM scma_ny2027_spin LIMIT 1'), 'offline', 503)
+    mine = tx.rows('SELECT * FROM scma_ny2027_spin_v2 WHERE cid=? ORDER BY attempt',cid) if cid else []
     prior = next((row for row in mine if row['request_id'] == rid), None)
-    taken = {row['slot'] for row in tx.rows('SELECT slot FROM scma_ny2027_spin')}
+    taken = {row['slot'] for row in tx.rows('SELECT slot FROM scma_ny2027_spin_v2')}
     available = len(SLOTS) - len(taken)
     phase = _phase(now, enabled, available)
     if rid and not prior:
@@ -181,16 +190,19 @@ def _draw(tx, now, cid, rid, owner, enabled, limit=None):
         # reroll on refresh, retries, a network timeout or a voucher failure.
         slot = secrets.choice([i for i in range(1, len(SLOTS)+1) if i not in taken])
         reward = secrets.token_hex(16)
-        tx.do("""INSERT INTO scma_ny2027_spin(slot,id,cid,request_id,attempt,granted,prize,at)
+        tx.do("""INSERT INTO scma_ny2027_spin_v2(slot,id,cid,request_id,attempt,granted,prize,at)
                  VALUES(?,?,?,?,?,?,?,?)""",
               slot,reward,cid,rid,len(mine)+1,limit,SLOTS[slot-1],now)
-        prior = tx.one('SELECT * FROM scma_ny2027_spin WHERE id=?', reward)
+        prior = tx.one('SELECT * FROM scma_ny2027_spin_v2 WHERE id=?', reward)
         mine.append(prior)
         available -= 1
         phase = _phase(now, enabled, available)
     remaining = min(available, max(0, limit-len(mine))) if phase == 'open' else 0
     out = dict(now=now, start=START, end=END, enabled=enabled, phase=phase, owner=owner,
-               available=available, limit=limit, remaining=remaining, history=[_public(r) for r in mine])
+               limit=limit, remaining=remaining, history=[_public(r) for r in mine])
+    # Customers see only their own entitlements and whether gifts remain.
+    if owner:
+        out['available'] = available
     if prior:
         out['result'] = _public(prior)
     return out
@@ -213,11 +225,11 @@ def handle(engine, actor, data, *, owner=False, enabled=False):
         require(owner, 'forbidden', 403)
         with db.tx() as tx:
             if op == 'claim':
-                row = tx.one('SELECT prize FROM scma_ny2027_spin WHERE id=?',data['id'])
+                row = tx.one('SELECT prize FROM scma_ny2027_spin_v2 WHERE id=?',data['id'])
                 require(row, 'invalid', 400)
-                tx.do("""UPDATE scma_ny2027_spin SET claimed_at=?,claimed_by=?
+                tx.do("""UPDATE scma_ny2027_spin_v2 SET claimed_at=?,claimed_by=?
                          WHERE id=? AND claimed_at IS NULL""", db.now(), actor, data['id'])
-            rows = tx.rows('SELECT * FROM scma_ny2027_spin ORDER BY at DESC,id')
+            rows = tx.rows('SELECT * FROM scma_ny2027_spin_v2 ORDER BY at DESC,id')
             return dict(owner=True, winners=[dict(_public(r), cid=r['cid']) for r in rows])
     rid = data.get('requestId')
     with db.tx() as tx:

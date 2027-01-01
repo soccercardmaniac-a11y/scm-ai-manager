@@ -913,15 +913,21 @@ modal.addEventListener('cancel',e=>{if(busy)e.preventDefault()});
 modal.addEventListener('close',()=>{phoneScreen='';phoneSignature='';editing=null;body.replaceChildren();pick('error').textContent='';if(!busy&&Date.now()-lastReload>3000)reload()});
 if(ship||params.get('doi-tac')==='1'||isStack){management(true);return}
 if(params.get('quan-tri')==='1'){management();return}
-if(params.get('vong-quay')==='2027'){
- document.title='Vòng quay năm mới 2027 | SCM Hobby Store';
+if(params.get('li-xi')==='2027'||params.get('vong-quay')==='2027'){
+ if(params.has('vong-quay')){
+  const clean=new URL(location.href);
+  clean.searchParams.delete('vong-quay');
+  clean.searchParams.set('li-xi','2027');
+  try{window.history.replaceState(window.history.state,'',clean)}catch{}
+ }
+ document.title='Mở pack lì xì SCM 2027 | SCM Hobby Store';
  const host=make('div');
  root.removeAttribute('aria-labelledby');
- root.setAttribute('aria-label','Vòng quay năm mới');
+ root.setAttribute('aria-label','Mở pack lì xì SCM');
  root.querySelector('.sl-wrap').replaceChildren(host);
- host.textContent='Đang kiểm tra lượt quay…';
- import(base+'ny-entry.js?v=20270101').then(m=>m.start(host,ask,logged)).catch(()=>{
-  host.replaceChildren(p('Chưa tải được vòng quay. Hãy tải lại trang để xem lượt và quà của bạn.'),button('Tải lại',()=>location.reload()))
+ host.textContent='Đang kiểm tra lượt mở lì xì…';
+ import(base+'ny-entry.js?v=20270101-lixi').then(m=>m.start(host,ask,logged)).catch(()=>{
+  host.replaceChildren(p('Chưa tải được pack lì xì. Hãy tải lại trang để xem lượt và quà của bạn.'),button('Tải lại',()=>location.reload()))
  });
  return
 }

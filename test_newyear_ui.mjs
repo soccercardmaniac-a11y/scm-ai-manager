@@ -15,27 +15,49 @@ class Stub{
  focus(){}
 }
 globalThis.document={createElement:()=>new Stub()};
-globalThis.location={href:'https://scmhobbystore.com/dau-gia?vong-quay=2027'};
+globalThis.location={href:'https://scmhobbystore.com/dau-gia?li-xi=2027'};
 globalThis.window={matchMedia:()=>({matches:true}),confirm:()=>false};
 const fixture=async opt=>{
  const el=new Stub();
  const cleanup=await mount({shadowRoot:el,isConnected:true},opt);
  return Object.assign(k=>el.querySelector(k),{el,cleanup})
 };
-const initial={available:200,phase:'open',limit:2,remaining:2,history:[]};
+const initial={phase:'open',limit:2,remaining:2,history:[]};
 const prize=(name,fields={})=>({id:'c'.repeat(32),prize:name,at:1798780000,claimed:false,...fields});
-test('Only the explicit demo can render simulated spins. The UI shows current prizes.',async()=>{
+test('Only the explicit demo can render simulated gifts. The UI shows current prizes.',async()=>{
  let calls=0;
  const $=await fixture({preview:true,api:()=>{calls++}});
  assert.equal($('.preview').hidden,false);
- assert.match($.el.innerHTML,/35PT/);
+ assert.match($.el.innerHTML,/Mở pack <span>lì xì SCM/);
+ assert.equal($('.open-pack').textContent,'Mở thử');
+ assert.equal($('.pack')['aria-label'],'Mở thử pack lì xì SCM');
  assert.doesNotMatch($.el.innerHTML,/30K|30.000đ/);
- assert.equal($('.grid').nodes.length,5);
- await $('.hub').onclick();
+ assert.equal($('.grid').nodes.length,4);
+ await $('.pack').onclick();
  assert.equal($('.mine').textContent,1);assert.equal($('dialog').open,true);
- $('dialog').close();
- await $('.spin').onclick();assert.equal($('.spin').disabled,true);
+ await $('.pack').onclick();assert.equal($('.mine').textContent,1);
+ $('dialog').close();assert.equal($('.pack')['data-open'],'no');
+ await $('.open-pack').onclick();assert.equal($('.open-pack').disabled,true);
  assert.equal(calls,0);$.cleanup()
+});
+test('Four-tier display keeps the slab collage and never prints voucher stock',async()=>{
+ const slabs=Array.from({length:12},(_,i)=>'https://example.com/'+i+'.jpg');
+ const $=await fixture({preview:true,slabs});
+ const cards=$('.grid').nodes;
+ assert.match($.el.innerHTML,/100% có giải/);
+ assert.doesNotMatch($.el.innerHTML,/40K|1 SLAB|Thẻ lẻ|Quà may mắn/);
+ assert.doesNotMatch($.el.innerHTML,/quay|wheel|rotor|200 lượt|200 phần|số lượng voucher|[0-9]+ voucher/i);
+ assert.match($.el.innerHTML,/class="pack-logo"/);
+ assert.deepEqual(cards.map(c=>c.nodes[1].nodes[0].textContent),
+  ['Giải nhất','Giải nhì','Giải ba','Giải khuyến khích']);
+ assert.deepEqual(cards.map(c=>c.nodes[1].nodes[0].nodes.map(item=>item.textContent)),
+  [['× 1'],['× 2'],['× 10'],[]]);
+ assert.ok(cards[1].nodes[0].nodes.filter(el=>el.className==='fan').length>=9);
+ assert.equal(cards[2].nodes[1].nodes[1].textContent,'1 bịch Toploader SCM 35PT');
+ assert.equal(cards[2].nodes[1].nodes[2].textContent,'25 chiếc/bịch');
+ assert.equal(cards[3].nodes[1].nodes[1].textContent,'Voucher 10.000đ');
+ assert.equal(cards[3].nodes[1].nodes[2].textContent,'Cho đơn từ 0đ trên website');
+ $.cleanup()
 });
 test('Network uncertainty retries a single token, including double clicks',async()=>{
  const calls=[];const result=prize('packs');
@@ -43,29 +65,52 @@ test('Network uncertainty retries a single token, including double clicks',async
   if(op==='status')return initial;
   calls.push(args.requestId);
   if(calls.length===1)throw Error('offline');
-  return {...initial,remaining:1,available:199,history:[result],result}
+  return {...initial,remaining:1,history:[result],result}
  }});
- await Promise.all([$('.spin').onclick(),$('.hub').onclick()]);
- assert.equal(calls.length,1);assert.match($('.spin').textContent,/Kiểm tra lại/);
- await $('.spin').onclick();assert.match(calls[0],/^[0-9a-f]{32}$/);
+ await Promise.all([$('.open-pack').onclick(),$('.pack').onclick()]);
+ assert.equal(calls.length,1);assert.match($('.open-pack').textContent,/Kiểm tra lại/);
+ await $('.open-pack').onclick();assert.match(calls[0],/^[0-9a-f]{32}$/);
  assert.deepEqual(calls,[calls[0],calls[0]]);assert.equal($('.winning').hidden,false);$.cleanup()
 });
-test('All five prize pointers use the server receipt, including an exhausted final draw',async()=>{
+test('All four lucky pack reveals use the server receipt, including the final pack',async()=>{
  let i=0;
- for(const name of ['box','packs','slab','top','v10']){
+ for(const name of ['box','packs','top','v10']){
   const result=prize(name);
   const $=await fixture({logged:true,api:async op=>op==='status'?initial:
-   {...initial,remaining:0,available:0,phase:'soldout',history:[result],result}});
-  assert.equal($('.preview').hidden,true);await $('.spin').onclick();
-  assert.equal($('.rotor').style.transform,'rotate('+(360-72*i++)%360+'deg)');
-  assert.equal($('.spin').disabled,true);assert.equal($('dialog').open,true);$.cleanup()
+   {...initial,remaining:0,phase:'soldout',history:[result],result}});
+  assert.equal($('.preview').hidden,true);assert.equal($('.open-pack').textContent,'MỞ LÌ XÌ');await $('.open-pack').onclick();
+  assert.equal($('.celebrate h2').textContent,['Giải nhất','Giải nhì','Giải ba','Giải khuyến khích'][i]);
+  assert.equal($('.pack')['data-open'],'yes');
+  assert.equal($('.gift-label').textContent,['BOX BARÇA','2 PACK SLAB','TOPLOADER','VOUCHER'][i]);
+  assert.equal($('.gift-value').textContent,['350K','80K','35PT','10K'][i++]);
+  assert.equal($('.open-pack').disabled,true);assert.equal($('dialog').open,true);$.cleanup()
  }
 });
-test('Guests, ineligible and closed states cannot call spin',async()=>{
+test('Unsealing blocks double opening until the result is dismissed, also on cleanup',async()=>{
+ const original=window.matchMedia;
+ window.matchMedia=()=>({matches:false});
+ let issued=0;
+ const result=prize('box');
+ const $=await fixture({logged:true,api:async op=>{
+  if(op==='status')return initial;
+  issued++;return {...initial,remaining:1,history:[result],result}
+ }});
+ try{
+  const opening=$('.pack').onclick();
+  await new Promise(done=>setImmediate(done));
+  assert.equal($('.pack')['data-open'],'yes');
+  assert.equal($('.open-pack').disabled,true);
+  await $('.open-pack').onclick();
+  assert.equal(issued,1);
+  $.cleanup();await opening;
+  assert.notEqual($('dialog').open,true);
+ }finally{window.matchMedia=original}
+});
+test('Guests, ineligible and closed states cannot open packs',async()=>{
  for(const s of [{logged:false},{phase:'upcoming'},{phase:'disabled'},{phase:'ended'},{phase:'soldout'},{limit:0},{limit:1}]){
   const calls=[];
   const $=await fixture({logged:s.logged!==false,api:async op=>{calls.push(op);return {...initial,...s,remaining:0}}});
-  assert.equal($('.spin').disabled,true);await $('.hub').onclick();assert.deepEqual(calls,['status']);$.cleanup()
+  assert.equal($('.open-pack').disabled,true);await $('.pack').onclick();assert.deepEqual(calls,['status']);$.cleanup()
  }
 });
 test('Owner list is only fetched on demand. Recipient confirmation precedes marking.',async()=>{
@@ -74,7 +119,7 @@ test('Owner list is only fetched on demand. Recipient confirmation precedes mark
   return op==='status'?{...initial,owner:true}:{owner:true,winners:[{...row,claimed:op==='claim'}]}
  }});
  assert.equal(calls.length,1);
- assert.equal($(".spin").disabled,true);await $(".hub").onclick();assert.equal(calls.length,1);
+ assert.equal($(".open-pack").disabled,true);await $(".pack").onclick();assert.equal(calls.length,1);
  const panel=$(".owner");panel.open=true;panel.ontoggle();
  await new Promise(r=>setImmediate(r));
  const mark=panel.querySelector('.history').nodes[0].nodes.at(-1);

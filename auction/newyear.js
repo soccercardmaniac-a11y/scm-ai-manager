@@ -1,11 +1,10 @@
-// New Year 2027. The server draws first. The wheel displays that receipt.
+// SCM New Year 2027. Only the server can issue a gift. Its receipt opens the foil pack.
 // Nothing from the account, winner list or voucher history enters local storage.
 const prizes=[
  {key:'box',tier:'Giải nhất',n:1,label:'BOX BARÇA',name:'DAKA Barça Top Audience',amount:350,detail:'1 box DAKA Barça Top Audience'},
  {key:'packs',tier:'Giải nhì',n:2,label:'2 PACK SLAB',name:'2 pack slab ngẫu nhiên',amount:80,detail:'2 pack slab ngẫu nhiên, chọn bóng đá hoặc bóng rổ'},
- {key:'slab',tier:'Giải ba',n:5,label:'1 SLAB',name:'Chọn 1 slab',amount:40,detail:'Chọn 1 slab trị giá 40.000đ trong mục Thẻ lẻ'},
- {key:'top',tier:'Giải khuyến khích',n:10,label:'TOPLOADER',name:'1 bịch toploader SCM 35PT',detail:'1 bịch toploader SCM 35PT'},
- {key:'v10',tier:'Quà may mắn',n:182,label:'VOUCHER',name:'Voucher 10.000đ',amount:10,detail:'Voucher 10.000đ cho đơn từ 0đ trên website'}
+ {key:'top',tier:'Giải ba',n:10,label:'TOPLOADER',name:'1 bịch Toploader SCM 35PT',detail:'1 bịch Toploader SCM 35PT (25 chiếc)'},
+ {key:'v10',tier:'Giải khuyến khích',label:'VOUCHER',name:'Voucher 10.000đ',amount:10,detail:'Voucher 10.000đ cho đơn từ 0đ trên website'}
 ];
 const byKey=new Map(prizes.map((p,i)=>[p.key,{...p,i}]));
 const voucher=p=>p.key==='v10';
@@ -28,12 +27,10 @@ function pictureURL(value){
 }
 function expiry(at){
  if(!Number.isFinite(at)||at<=0||at>=100000000000)return '';
+ if(at%86400===61200)return 'Voucher dùng đến hết ngày '+new Date((at-1)*1000).toLocaleDateString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',day:'2-digit',month:'2-digit',year:'numeric'})+' (giờ Việt Nam).';
  return 'Hạn dùng voucher đến '+new Date(at*1000).toLocaleString('vi-VN',{
   timeZone:'Asia/Ho_Chi_Minh',hour12:false,hour:'2-digit',minute:'2-digit',day:'2-digit',month:'2-digit',year:'numeric'
  })+' (giờ Việt Nam).'
-}
-function link(txt,url,cls='link'){
- const a=element('a',cls,txt);a.href=safeURL(url)||'/';return a
 }
 function image(url,alt=''){
  const img=element('img');img.alt=alt;img.decoding='async';img.referrerPolicy='no-referrer';
@@ -53,29 +50,77 @@ function icon(key){
  const inner=key==='box'?'<path d="m-20 -9 20-9 20 9v19L0 20l-20-10zM-20-9 0 1l20-10M0 1v19M-10-13l20 9v9"/>':
  key==='top'?'<rect x="-16" y="-17" width="25" height="30" rx="2"/><path d="M-11-11H4V8h-15zM15-11v29H-9"/>':
  key==='packs'?'<path d="m-19-11 13-5m-13 5 6 27 9-2M-5-13l20-3 5 29-20 3zm1 5 20-3M0 11l19-3"/><path d="m7-6 3 4 5 1-4 3v5L7 5 3 8 4 3 0 0l5-1z" fill="currentColor" stroke="none"/>':
- key==='slab'?'<rect x="-13" y="-18" width="26" height="36" rx="3"/><path d="M-13-8h26M-8-13H1M6-13h1M-7 11c0-7 14-7 14 0"/><circle cy="0" r="3"/>':
  '<path d="M-19-13h38v8a5 5 0 0 0 0 10v8h-38V5a5 5 0 0 0 0-10zM-7 7 7-7"/><circle cy="-5" cx="-6" r="2.1"/><circle cy="5" cx="6" r="2.1"/>';
  return '<g stroke="currentColor" fill="none" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round">'+inner+'</g>'
 }
-function wheel(){
- const sectors=prizes.map((p,i)=>'<g transform="rotate('+72*i+')" style="color:#fff0bc"><path d="M0 0 -137 -188.58A233 233 0 0 1 137 -188.58Z" fill="url(#ny-'+['red','navy','red','navy','wine'][i]+')" stroke="#ffcf78" stroke-width="2"/><g transform="translate(0 -190)">'+icon(p.key)+'</g><text y="-147" font-size="16" font-weight="800" letter-spacing="1.1" fill="#fff6da">'+p.label+'</text><text y="-104" font-size="46" font-weight="950" letter-spacing="-2" fill="url(#ny-gold)">'+(p.key==='top'?'35PT':p.amount+'K')+'</text></g>').join('');
- return '<svg viewBox="-280 -280 560 560" aria-hidden="true" focusable="false" text-anchor="middle">'+
- '<defs><linearGradient id="ny-gold" x1="0" x2="0.18" y1="0" y2="1"><stop stop-color="#fff9d8"/><stop offset=".37" stop-color="#ffdc84"/><stop offset=".65" stop-color="#e89436"/><stop offset=".87" stop-color="#ffdb81"/><stop offset="1" stop-color="#bb6a27"/></linearGradient>'+
- ['red','navy','wine'].map((col,i)=>'<linearGradient id="ny-'+col+'" x1="0" x2="0.25" y1="0" y2="1"><stop stop-color="'+['#e9223d','#193658','#9a1633'][i]+'"/><stop offset=".75" stop-color="'+['#9a0d1b','#06162f','#520822'][i]+'"/></linearGradient>').join('')+'</defs>'+
- '<circle r="273" fill="url(#ny-gold)" stroke="#fff2be" stroke-width="2"/><circle r="262" fill="#672029" stroke="#97270f" stroke-width="3"/>'+
- radial(40,i=>'<circle cy="-250" r="6.4" stroke="#cd792d" stroke-width="2" fill="'+(i%2?'#ffcb61':'#fffcd2')+'"/>')+
- '<circle r="239" fill="url(#ny-gold)"/>'+sectors+
- '<circle r="224" fill="none" stroke="#ffdb8d" stroke-width="1.5" stroke-dasharray="1 8" opacity=".8"/><circle r="82" fill="#200518" opacity=".28"/></svg>'
+function packet(){
+ const serration=Array.from({length:30},()=> 'l5 4 5-4').join('');
+ const seam='<path d="M120 62'+serration+'V99H120Z" fill="url(#ny-foil)" stroke="#970b1c"/><path d="M122 70h296v24H122Z" fill="url(#ny-crimp)"/><path d="M120 72h300M120 92h300" stroke="url(#ny-metal)" stroke-width="1.5"/>';
+ const leaves=radial(5,i=>'<path d="M0 2Q-18-5-11-17Q-5-25 0-20Q5-25 11-17Q18-5 0 2" fill="url(#ny-metal)" stroke="#fff1bc" stroke-width=".65"/><path d="M0-3V-13" stroke="#9e421b" stroke-width="1"/>');
+ const points=[[73,105,1],[455,75,.6],[477,182,1.42],[58,344,.64],[86,419,1],[469,444,.78],[51,211,.49],[446,320,.5],[97,334,.35],[405,46,.58]];
+ const flowers=[[174,173,1.07],[154,213,.47],[371,381,.98],[348,407,.48],[390,350,.46]];
+ return `<svg viewBox="0 0 540 556" aria-hidden="true" focusable="false" text-anchor="middle">
+  <defs>
+   <linearGradient id="ny-metal" x1="0" y1="0" x2=".88" y2="1"><stop stop-color="#fff9bd"/><stop offset=".18" stop-color="#ef9f38"/><stop offset=".44" stop-color="#fff7bb"/><stop offset=".56" stop-color="#ffc448"/><stop offset=".83" stop-color="#cf7423"/><stop offset="1" stop-color="#ffec98"/></linearGradient>
+   <linearGradient id="ny-foil"><stop stop-color="#890319"/><stop offset=".035" stop-color="#ff5945"/><stop offset=".075" stop-color="#b6001d"/><stop offset=".26" stop-color="#ec142a"/><stop offset=".42" stop-color="#ff4241"/><stop offset=".68" stop-color="#cd0224"/><stop offset=".91" stop-color="#93001c"/><stop offset=".96" stop-color="#f7353e"/><stop offset="1" stop-color="#800215"/></linearGradient>
+   <linearGradient id="ny-flash" x1="0" y1="0" x2=".85" y2="1"><stop stop-color="#fff2db" stop-opacity="0"/><stop offset=".22" stop-color="#ffeba4" stop-opacity=".12"/><stop offset=".36" stop-color="#ffefde" stop-opacity="0"/><stop offset=".72" stop-color="#420018" stop-opacity=".28"/><stop offset="1" stop-color="#760017" stop-opacity=".82"/></linearGradient>
+   <pattern id="ny-crimp" width="5" height="26" patternUnits="userSpaceOnUse"><path d="M1 0v26" stroke="#670611" stroke-width="1.5"/><path d="M3 0v26" stroke="#ffb450" stroke-opacity=".63"/></pattern>
+   <pattern id="ny-wave" width="40" height="20" patternUnits="userSpaceOnUse">
+    <path fill="none" stroke="#ffd985" stroke-width=".9" d="M0 21a20 20 0 0 1 40 0m-35 0a15 15 0 0 1 30 0m-25 0a10 10 0 0 1 20 0m-15 0a5 5 0 0 1 10 0"/>
+   </pattern>
+   <radialGradient id="ny-halo"><stop stop-color="#ffec81" stop-opacity=".9"/><stop offset=".7" stop-color="#ff991c" stop-opacity=".36"/><stop offset="1" stop-color="#ff8112" stop-opacity="0"/></radialGradient>
+   <path id="ny-star" d="M0-22Q1-1 15 0Q1 1 0 22Q-1 1-15 0Q-1-1 0-22" fill="#fff8be"/>
+   <g id="ny-bloom">${leaves}<circle r="4" fill="#9e1421"/><circle r="2.1" fill="#fff0b0"/></g>
+  </defs>
+  <ellipse cx="270" cy="281" rx="268" ry="270" fill="url(#ny-halo)"/>
+  ${points.map(([x,y,k])=>'<use href="#ny-star" transform="translate('+x+' '+y+') scale('+k+')"/>').join('')}
+  <g class="packet">
+   <rect x="120" y="98" width="300" height="364" fill="#74031a"/>
+   <g class="surprise">
+    <rect x="136" y="104" width="268" height="320" rx="13" fill="#fffbdf" stroke="url(#ny-metal)" stroke-width="5"/>
+    <rect x="144" y="112" width="252" height="304" rx="10" fill="#111b3d" stroke="#a26217" stroke-width="2"/>
+    <g transform="translate(270 151)" class="gift-icon" color="#ffdc76"></g>
+    <text class="gift-label" x="270" y="207" fill="#fff9da" font-size="25" font-weight="850"></text>
+    <text class="gift-value" x="270" y="269" fill="url(#ny-metal)" font-size="65" font-weight="950"></text>
+   </g>
+   <rect x="120" y="98" width="300" height="364" fill="url(#ny-foil)"/>
+   <rect x="120" y="98" width="300" height="364" fill="url(#ny-flash)"/>
+   <path d="M130 108H410V452H130Z" stroke="url(#ny-metal)" stroke-width="2" fill="none"/>
+   <path d="M136 114H404V446H136Z" stroke="#ffdfa3" stroke-width="1" fill="none"/>
+   <path d="M137 313Q216 362 270 331T403 316V445H137Z" fill="url(#ny-wave)" opacity=".32"/>
+   <path d="M121 98h298" stroke="#ffda75" stroke-width="2" stroke-dasharray="6 5"/>
+   <path d="M138 253q6-35 44-90q-13-21-35-27M402 318q-18 58-61 89q19 4 54 29" stroke="url(#ny-metal)" fill="none" stroke-width="4"/>
+   <g transform="translate(270 274)">
+    <circle r="109" fill="none" stroke="url(#ny-metal)" stroke-width="2"/>
+    <circle r="102" fill="#960a21" stroke="url(#ny-metal)" stroke-width="6"/>
+    <circle r="93" fill="#b40020" stroke="#ffdf84" stroke-width="2" stroke-dasharray="2 5"/>
+    <path d="M-86 9Q-33 42 86-8A86 86 0 0 1-86 9" fill="#8c0019" opacity=".6"/>
+    <use href="#ny-star" transform="translate(0 -66) scale(.51)"/>
+    <text y="9" fill="#6a0a18" font-size="62" font-weight="950" font-style="italic" letter-spacing="-4">LÌ XÌ</text>
+    <text y="6" fill="url(#ny-metal)" stroke="#ffdf80" stroke-width="1" font-size="62" font-weight="950" font-style="italic" letter-spacing="-4">LÌ XÌ</text>
+    <text y="51" fill="#ffe092" font-size="30" font-weight="850" letter-spacing="4">2027</text>
+   </g>
+   ${flowers.map(([x,y,k])=>'<use href="#ny-bloom" transform="translate('+x+' '+y+') scale('+k+')"/>').join('')}
+   <rect x="231" y="122" width="78" height="47" rx="7" fill="#fff8dc" stroke="url(#ny-metal)" stroke-width="2"/>
+   <text class="brand-fallback" x="270" y="153" fill="#af001b" font-size="22" font-weight="950">SCM</text>
+   <image class="pack-logo" x="236" y="126" width="68" height="39" preserveAspectRatio="xMidYMid meet"/>
+   <path d="M197 410h146" stroke="url(#ny-metal)" stroke-width="1.4"/>
+   <use href="#ny-bloom" transform="translate(270 410) scale(.72)"/>
+   <g transform="translate(0 560) scale(1 -1)">${seam}</g>
+   <g class="tear">${seam}</g>
+  </g>
+  <g class="confetti">${points.map(([x,y,k],i)=>'<use href="#ny-star" transform="translate('+(65+x*.76)+' '+(32+y*.44)+') rotate('+(i%3*20)+') scale('+k+')"/>').join('')}</g>
+ </svg>`
 }
 const styles=`
 :host{display:block;isolation:isolate;font:15px/1.5 system-ui,-apple-system,"Segoe UI",Arial,sans-serif;font-variant-numeric:tabular-nums;color:#151f32;--red:#ae1023;--gold:#ffc658;--ink:#111e36;--line:#e7dfd6;text-align:left;color-scheme:light}
 *{box-sizing:border-box} [hidden]{display:none!important} h1,h2,h3,p,figure{margin:0}button,a{font:inherit;-webkit-tap-highlight-color:transparent}button{background:none;border:none;cursor:pointer;color:inherit;padding:0}button:disabled{cursor:default}button:focus-visible,a:focus-visible,summary:focus-visible{outline:3px solid #0e9ce0;outline-offset:4px}a{color:inherit}img{display:block;max-width:100%}
 .wrap{max-width:1160px;margin:0 auto;padding:14px clamp(8px,2vw,26px) 36px;background:#fcfaf7;border-radius:26px;container-type:inline-size}
 .preview{background:#ffefba;color:#682000;font-weight:800;text-align:center;padding:12px;border:1px solid #e2ba4b;border-radius:14px;margin-bottom:12px}
-.hero{display:grid;position:relative;isolation:isolate;grid-template-columns:1fr 1.12fr;grid-template-areas:"title game" "action game";align-items:center;border-radius:24px;overflow:hidden;padding:clamp(20px,4cqw,48px) clamp(22px,5.5cqw,60px);gap:20px;color:#fffae3;background:radial-gradient(ellipse at 74% 48%,#d7312c 2%,#a41023a8 35%,transparent 65%),radial-gradient(ellipse at 0 0,#a71022 4%,transparent 75%),linear-gradient(140deg,#5b0621,#42091e 55%,#1e061b)}
+.hero{display:grid;position:relative;isolation:isolate;grid-template-columns:1fr 1.12fr;grid-template-areas:"title packet" "action packet";align-items:center;border-radius:24px;overflow:hidden;padding:clamp(20px,4cqw,48px) clamp(22px,5.5cqw,60px);gap:20px;color:#fffae3;background:radial-gradient(ellipse at 74% 48%,#d7312c 2%,#a41023a8 35%,transparent 65%),radial-gradient(ellipse at 0 0,#a71022 4%,transparent 75%),linear-gradient(140deg,#5b0621,#42091e 55%,#1e061b)}
 .hero:before{content:'';position:absolute;z-index:-1;inset:7px;border:1px solid #ffc25b77;border-radius:18px;pointer-events:none}
 .hero:after{content:'';position:absolute;z-index:-2;inset:0;opacity:.19;background:repeating-conic-gradient(from 10deg at 72% 50%,#ee785c55 0deg,transparent 7deg,transparent 14deg)}
-.burst{position:absolute;z-index:-1;pointer-events:none;color:#ffdd86;opacity:.34;width:23%}.burst svg,.wheel svg,.pointer svg{display:block;width:100%}.b1{top:-13%;left:30%}.b2{right:-8%;bottom:-15%;width:36%}.b3{bottom:-5%;left:-10%;opacity:.19}
+.burst{position:absolute;z-index:-1;pointer-events:none;color:#ffdd86;opacity:.34;width:23%}.burst svg,.pack svg{display:block;width:100%}.b1{top:-13%;left:30%}.b2{right:-8%;bottom:-15%;width:36%}.b3{bottom:-5%;left:-10%;opacity:.19}
 .trim{display:flex;align-items:center;gap:12px;font-size:12px;line-height:1.25;font-weight:800;letter-spacing:1.8px;text-transform:uppercase;color:#ffecb9}
 .trim img{width:50px;height:50px;border-radius:50%;object-fit:contain;background:#fff}
 .title{grid-area:title;align-self:end;position:relative}
@@ -83,16 +128,19 @@ h1{margin:20px 0 13px;font-size:clamp(42px,6.5cqw,76px);font-weight:950;line-hei
 h1 span{display:block;color:#ffd366;font-style:italic}
 .date{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:clamp(13px,1.6cqw,17px);font-weight:750}
 .date strong{font-size:.82em;letter-spacing:1.2px;background:#ffdd88;color:#651025;border-radius:5px;padding:5px 9px}
-.play{grid-area:game;position:relative;align-self:center;width:100%;max-width:500px;justify-self:center}
-.wheel{filter:drop-shadow(0 14px 0 #4b0921) drop-shadow(0 18px 13px #25031980);position:relative}
-.rotor{transform-origin:50% 50%;aspect-ratio:1;display:block}
-.pointer{position:absolute;top:-3.2%;left:44.3%;width:11.4%;filter:drop-shadow(0 3px 3px #23031088)}
-.hub{position:absolute;inset:36.8%;width:26.4%;height:26.4%;border-radius:50%;display:grid;place-items:center;background:linear-gradient(145deg,#fff8c9,#ffd172 23%,#ca6428 54%,#fff5ac 85%);box-shadow:inset 0 0 0 2px #ffeea9,0 6px 8px #34101b88;border:2px solid #812605}
-.hub b{display:grid;place-items:center;position:absolute;inset:8%;border-radius:50%;font-weight:950;letter-spacing:-.03em;font-size:clamp(14px,2.1cqw,24px);background:radial-gradient(circle at 50% 20%,#e52c3b,#a20b1d 65%);box-shadow:0 3px 1px #5d0411,inset 0 0 0 1px #fff1b4a0;color:#fff1b2}
-.hub:enabled:hover b,.cta:enabled:hover{filter:brightness(1.1)}
+.pack{display:block;grid-area:packet;position:relative;align-self:center;width:100%;max-width:500px;justify-self:center;filter:drop-shadow(2px 16px 11px #2e031a65);border-radius:18px}
+.pack svg{overflow:visible}.packet{transform-origin:270px 278px;transform:rotate(-5deg)}.tear{transform-origin:120px 99px}.confetti{opacity:0;transform-origin:270px 162px}
+.pack:enabled:hover .packet{transform:rotate(-3deg) translateY(-5px)}.pack:enabled:hover,.cta:enabled:hover{filter:brightness(1.08)}
+.pack[data-open="yes"] .packet{transform:translateY(73px) scale(.82);animation:lift .58s ease-out}
+.pack[data-open="yes"] .tear{opacity:0;animation:unseal .53s ease-in both}
+.pack[data-open="yes"] .surprise{transform:translateY(-201px);animation:reveal .65s .34s cubic-bezier(.16,.83,.25,1.13) both}
+.pack[data-open="yes"] .confetti{animation:twinkle 1s .34s ease-out both}
+@keyframes unseal{from{opacity:1;transform:none}45%{opacity:1;transform:rotate(-12deg) translate(9px,-12px)}to{opacity:0;transform:rotate(-20deg) translate(94px,-94px)}}
+@keyframes lift{from{transform:rotate(-5deg)}25%{transform:rotate(-8deg) scale(1.03)}to{transform:translateY(73px) scale(.82)}}
+@keyframes reveal{from{transform:none}to{transform:translateY(-201px)}}
+@keyframes twinkle{from{opacity:0;transform:scale(.38)}30%{opacity:1}to{opacity:0;transform:scale(1.25)}}
 .action{grid-area:action;align-self:start;position:relative;max-width:410px;width:100%}
-.stats{display:flex;align-items:center;justify-content:space-between;gap:6px;font-size:14px;color:#fff0d2;font-weight:650}.stats b{font-size:20px;color:#ffe189}
-.track{height:5px;border-radius:6px;background:#3c061d;margin:8px 0 15px}.track i{display:block;height:100%;background:#ffce62;border-radius:6px;transition:width .35s}
+.stats{display:flex;align-items:center;justify-content:space-between;gap:6px;flex-wrap:wrap;margin-bottom:12px;font-size:14px;color:#fff0d2;font-weight:650}.stats b{font-size:20px;color:#ffe189}
 .cta{display:flex;width:100%;min-height:55px;align-items:center;justify-content:center;font-size:18px;text-decoration:none;text-align:center;border-radius:13px;padding:11px 16px;line-height:1.25;color:#591124;font-weight:900;background:linear-gradient(#ffe797,#ffb139);box-shadow:inset 0 2px #fff3c5,0 4px #b8551a,0 8px 18px #2a031c77}
 .cta:disabled{background:#f8ded0bb;box-shadow:none;color:#642239}.info{font-size:14px;color:#ffefdc;margin-top:17px;line-height:1.55;min-height:1.55em}
 .refresh{color:#ffebbf;font-size:13px;text-decoration:underline;text-underline-offset:3px;margin-top:8px}
@@ -100,22 +148,19 @@ h1 span{display:block;color:#ffd366;font-style:italic}
 .heading{display:flex;align-items:baseline;justify-content:space-between;gap:12px;flex-wrap:wrap;margin:0 0 13px}
 h2{font-size:clamp(21px,2.5cqw,30px);font-weight:900;line-height:1.25;letter-spacing:-.035em;color:var(--ink)}
 .sub{font-size:13px;color:#655c5a}
-.grid{display:grid;grid-template-columns:repeat(10,minmax(0,1fr));gap:13px}
-.prize{display:flex;flex-direction:column;grid-column:span 3;border-radius:18px;overflow:hidden;border:1px solid var(--line);background:white;min-width:0}
-.prize.packs{grid-column:span 4}
+.grid{display:grid;grid-template-columns:repeat(2,minmax(0,1fr));gap:13px}
+.prize{display:flex;flex-direction:column;border-radius:18px;overflow:hidden;border:1px solid var(--line);background:white;min-width:0}
 .visual{position:relative;height:clamp(165px,19cqw,220px);overflow:hidden;display:grid;place-items:center;isolation:isolate;background:radial-gradient(at 49% 80%,#eb4f2d,#a10721 70%,#710b23)}
 .packs .visual{background:radial-gradient(at 50% 85%,#27639b,#122a4e 72%,#0c1931)}
-.slab .visual{background:radial-gradient(at 50% 80%,#f6bc56,#c55a23 80%,#9d301b)}
 .visual:before{content:'';position:absolute;z-index:-1;inset:0;opacity:.32;background:repeating-conic-gradient(from 10deg at center bottom,#ffe49c50 0,transparent 4deg,transparent 8deg)}
 .visual .burst{left:-10%;top:-25%;width:68%}
 .visual .photo{height:81%;width:80%;position:absolute;top:10%;left:10%;object-fit:contain;transform:rotate(-6deg);filter:drop-shadow(5px 11px 7px #1b071955);z-index:2}
-.slab .photo{transform:rotate(8deg)}
 .fan{position:absolute;bottom:7%;left:50%;width:23%;height:72%;transform-origin:50% 100%;filter:drop-shadow(-4px 6px 6px #09081788);border-radius:4px;object-fit:contain}
 .placeholder{position:absolute;width:70px;height:70px;color:#fff2bf;opacity:.48;z-index:-1}
 .descr{padding:16px;display:grid;gap:6px}
 .tag{font-size:12px;text-transform:uppercase;letter-spacing:1px;font-weight:850;color:var(--red);display:flex;gap:8px;align-items:center}.tag strong{border-radius:6px;background:#ffefe5;padding:2px 6px;letter-spacing:0}
 h3{font-size:clamp(17px,1.9cqw,22px);font-weight:850;line-height:1.24;letter-spacing:-.025em}.descr p,.body{color:#504b4a;font-size:14px}
-.prize.ticket{grid-column:span 5;align-items:center;display:grid;grid-template-columns:auto 1fr;position:relative}
+.prize.ticket{align-items:center;display:grid;grid-template-columns:auto 1fr;position:relative}
 .value{position:relative;display:grid;place-items:center;font-size:clamp(26px,4.3cqw,52px);font-weight:950;color:#ffde8f;height:100%;padding:0 clamp(13px,2.5cqw,32px);background:linear-gradient(140deg,#c51b2d,#720820);letter-spacing:-.06em}
 .top .value{width:clamp(110px,15cqw,175px);font-size:clamp(20px,3cqw,38px);padding:8px 13px}
 .top .value img{max-height:115px;max-width:100%;object-fit:contain;transform:rotate(-5deg);filter:drop-shadow(0 3px 5px #47081766)}
@@ -144,60 +189,53 @@ dialog .celebrate{position:relative;overflow:hidden;isolation:isolate;background
 dialog .receipt{border:0;background:none;border-radius:0;padding:20px}
 dialog .close{margin:0 20px 21px;width:calc(100% - 40px);box-shadow:0 3px #c36a1d}
 @container(max-width:760px){
- .hero{grid-template-areas:"title" "game" "action";grid-template-columns:1fr;justify-items:center;padding:23px clamp(16px,5cqw,35px) 22px;gap:15px;text-align:center}
+ .hero{grid-template-areas:"title" "packet" "action";grid-template-columns:1fr;justify-items:center;padding:23px clamp(16px,5cqw,35px) 22px;gap:15px;text-align:center}
  .title{width:100%}.trim,.date{justify-content:center;gap:8px}.trim{font-size:10px}.trim img{height:32px;width:32px}
  h1{font-size:clamp(32px,9.7cqw,48px);line-height:1.06;margin:10px 0 9px;letter-spacing:-.046em}.date{font-size:13px}.date strong{font-size:11px;padding:4px 8px}
- .play{max-width:390px;width:min(87cqw,46svh);margin:3px 0 9px}
- .hub b{font-size:clamp(13px,4.5cqw,20px)}.hero:after{background:repeating-conic-gradient(from 10deg at 50% 46%,#ee785c55 0deg,transparent 7deg,transparent 14deg)}
- .action{max-width:470px}.info{font-size:13px;margin-top:12px}.stats{font-size:13px}.stats b{font-size:18px}.track{margin:5px 0 10px}.cta{font-size:16px;min-height:49px}.burst{width:38%}.b1{left:-10%;top:-5%}.b2{right:-12%;bottom:12%}.b3{bottom:20%;left:-18%}
- .grid{grid-template-columns:repeat(2,minmax(0,1fr));gap:9px}.prize{grid-column:span 1;border-radius:13px}.prize.packs{grid-column:span 2;grid-row:2}.prize.ticket{grid-column:span 2;grid-template-columns:86px 1fr}
- .top .value{width:86px}.visual{height:clamp(120px,40cqw,195px)}.packs .visual{height:clamp(185px,58cqw,260px)}.descr{padding:12px;gap:4px}.tag{font-size:10px;letter-spacing:.5px;gap:5px}h3{font-size:16px}.descr p{font-size:13px}.tag strong{padding:2px 5px}
+ .pack{max-width:390px;width:min(87cqw,46svh);margin:-6px 0 -8px}
+ .hero:after{background:repeating-conic-gradient(from 10deg at 50% 46%,#ee785c55 0deg,transparent 7deg,transparent 14deg)}
+ .action{max-width:470px}.info{font-size:13px;margin-top:12px}.stats{font-size:13px}.stats b{font-size:18px}.cta{font-size:16px;min-height:49px}.burst{width:38%}.b1{left:-10%;top:-5%}.b2{right:-12%;bottom:12%}.b3{bottom:20%;left:-18%}
+ .grid{grid-template-columns:minmax(0,1fr);gap:9px}.prize{border-radius:13px}.prize.ticket{grid-template-columns:86px minmax(0,1fr)}
+ .top .value{width:86px}.visual{height:clamp(155px,46cqw,210px)}.packs .visual{height:clamp(185px,58cqw,260px)}.descr{padding:12px;gap:4px}.tag{font-size:10px;letter-spacing:.5px;gap:5px}h3{font-size:16px}.descr p{font-size:13px}.tag strong{padding:2px 5px}
  .rules{grid-template-columns:1fr;gap:8px}.rules p{font-size:14px}.rulebox,details.owner{padding:14px}.group{margin-top:20px}.heading{gap:5px}
 }
 @media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
 `;
 const template=`
  <section class="wrap">
- <p class="preview" hidden>BẢN XEM THỬ · Lượt quay mô phỏng, không phát quà thật.</p>
+ <p class="preview" hidden>BẢN XEM THỬ · Pack lì xì mô phỏng, không phát quà thật.</p>
  <div class="hero">
   <div class="burst b1">${fireworks()}</div><div class="burst b2">${fireworks()}</div><div class="burst b3">${fireworks()}</div>
   <div class="title">
    <div class="trim">SCM Hobby Store</div>
-   <h1>Vòng quay <span>năm mới</span></h1>
-   <div class="date"><strong>01.01.2027</strong>Quay là có quà</div>
+   <h1>Mở pack <span>lì xì SCM</span></h1>
+   <div class="date"><strong>01.01.2027</strong>100% có giải</div>
   </div>
-  <div class="play">
-   <div class="wheel">
-    <div class="rotor">${wheel()}</div>
-    <div class="pointer" aria-hidden="true"><svg viewBox="0 0 60 85"><path d="M30 81 4 35a27 27 0 1 1 52 0Z" fill="#ffda72" stroke="#fff1bb" stroke-width="3"/><path d="m30 71-18-37a19 19 0 1 1 36 0Z" fill="#990624"/><circle cx="30" cy="25" r="9" fill="#ffe290"/></svg></div>
-    <button type="button" class="hub" disabled aria-label="Quay nhận quà"><b>SCM</b></button>
-   </div>
-  </div>
+  <button type="button" class="pack" disabled aria-label="Mở pack lì xì SCM">${packet()}</button>
   <div class="action">
-   <div class="stats"><span>Còn <b class="global">—</b>/200 lượt</span><span>Bạn còn <b class="mine">—</b> lượt</span></div>
-   <div class="track" aria-hidden="true"><i style="width:0"></i></div>
-   <button type="button" class="cta spin" disabled>Đang kiểm tra lượt…</button>
-   <a class="cta login" hidden>Đăng nhập để quay</a>
+   <div class="stats"><span>Bạn còn <b class="mine">—</b> lượt mở</span><span>Số lượng có hạn</span></div>
+   <button type="button" class="cta open-pack" disabled>Đang kiểm tra lượt…</button>
+   <a class="cta login" hidden>Đăng nhập để mở lì xì</a>
    <p class="info" role="status" aria-live="polite"></p>
    <button class="refresh" type="button" hidden>Cập nhật lượt</button>
   </div>
  </div>
  <section class="group winning" hidden><div class="heading"><h2>Quà của bạn</h2><button type="button" class="minor reload">Cập nhật quà</button></div><div class="history"></div></section>
  <section class="group">
-  <div class="heading"><h2>200 phần quà</h2><p class="sub">Số lượng ban đầu của từng giải</p></div>
+  <div class="heading"><h2>Cơ cấu giải thưởng</h2><p class="sub">Mỗi pack đều có quà</p></div>
   <div class="grid"></div>
   <div class="rulebox">
    <h2>Cách tham gia</h2>
-   <div class="rules"><p><b>2 lượt quay</b>Đã thanh toán đơn mua hàng hợp lệ trên website SCM.</p>
-   <p><b>1 lượt quay</b>Tài khoản mới tạo trên web trong ngày 01/01/2027.</p></div>
-   <p class="body">Đăng nhập bằng tài khoản SCM. Mỗi tài khoản có tối đa 2 lượt. Nếu tài khoản mới đã dùng một lượt rồi mới mua hàng, bạn còn một lượt sau khi thanh toán. Đơn đã hủy hoặc hoàn tiền không được tính.</p>
-   <p class="body">Chương trình chỉ diễn ra ngày 01/01/2027 theo giờ Việt Nam và kết thúc sớm khi hết 200 lượt trên toàn website.</p>
-   <p class="body">Mỗi lượt nhận một phần quà ngẫu nhiên trong số quà còn lại. Các ô trên vòng quay minh họa loại quà. Xác suất trúng phụ thuộc vào số lượng từng giải còn lại.</p>
+   <div class="rules"><p><b>2 lượt mở</b>Đã thanh toán đơn mua hàng hợp lệ trên website SCM.</p>
+   <p><b>1 lượt mở</b>Tài khoản mới tạo trên web trong ngày 01/01/2027.</p></div>
+   <p class="body">Đăng nhập bằng tài khoản SCM. Mỗi tài khoản có tối đa 2 lượt. Nếu tài khoản mới đã mở một pack rồi mới mua hàng, bạn còn một lượt mở sau khi thanh toán. Đơn đã hủy hoặc hoàn tiền không được tính.</p>
+   <p class="body">Chương trình chỉ diễn ra ngày 01/01/2027 theo giờ Việt Nam và kết thúc sớm khi hết pack lì xì.</p>
+   <p class="body">Mỗi pack lì xì chứa một phần quà ngẫu nhiên trong số quà còn lại. Mở pack miễn phí. SCM không bán thêm lượt mở.</p>
    <p class="body">Xem lại kết quả tại mục Quà của bạn. Liên hệ SCM qua <a class="link" href="tel:0924225621">0924 225 621</a> kèm mã nhận quà để chọn và nhận quà hiện vật. Ảnh slab chỉ mang tính minh họa.</p>
   </div>
   <details class="owner" hidden><summary>Quản lý trao quà</summary><div class="bar"><p class="body owner-note" role="status"></p><button type="button" class="minor fetch">Làm mới danh sách</button><input class="search" aria-label="Tìm người nhận hoặc mã quà" type="search" placeholder="Mã tài khoản, mã nhận quà hoặc tên giải"></div><div class="history"></div></details>
  </section>
- <dialog aria-labelledby="ny-result"><div class="celebrate"><div class="burst b1">${fireworks()}</div><div class="burst b2">${fireworks()}</div><strong>Chúc mừng năm mới</strong><h2 id="ny-result">Bạn đã trúng quà!</h2></div><div class="award"></div><button type="button" class="cta close">Đóng</button></dialog>
+ <dialog aria-labelledby="ny-result"><div class="celebrate"><div class="burst b1">${fireworks()}</div><div class="burst b2">${fireworks()}</div><strong>Chúc mừng năm mới</strong><h2 id="ny-result">Lì xì của bạn</h2></div><div class="award"></div><button type="button" class="cta close">Đóng</button></dialog>
  </section>`;
 function prizeGrid(grid,options){
  const slabs=(options.slabs||[]).map(pictureURL).filter(Boolean).slice(0,12);
@@ -215,24 +253,23 @@ function prizeGrid(grid,options){
    const art=element('div','visual');
    art.innerHTML='<div class="burst">'+fireworks()+'</div><svg class="placeholder" viewBox="-24 -24 48 48" aria-hidden="true">'+icon(p.key)+'</svg>';
    if(p.key==='packs'){
-    const photos=slabs.slice(0,9);
+    const photos=slabs.slice(0,11);
     photos.forEach((url,i)=>{
      const f=image(url,'');f.className='fan';
      const offset=i-(photos.length-1)/2;
-     f.style.transform='translateX(calc(-50% + '+(offset*29)+'%)) rotate('+(offset*4.8)+'deg)';
+     f.style.transform='translateX(calc(-50% + '+(offset*24)+'%)) rotate('+(offset*3.6)+'deg)';
      f.style.zIndex=String(10-Math.floor(Math.abs(offset)));f.style.bottom=12-Math.abs(offset)*1.4+'%';art.append(f)
     })
    }else{
-    const url=p.key==='box'?pictureURL(options.box):slabs.at(-1);
+    const url=pictureURL(options.box);
     if(url){const img=image(url,p.name);img.className='photo';art.append(img)}
    }
    card.append(art)
   }
   const d=element('div','descr'),tag=element('div','tag',p.tier);
-  tag.append(element('strong','', '× '+p.n));
+  if(!voucher(p))tag.append(element('strong','', '× '+p.n));
   d.append(tag,element('h3','',p.name));
   if(p.key==='packs')d.append(element('p','','Chọn bóng đá hoặc bóng rổ'));
-  if(p.key==='slab')d.append(link('Tại mục Thẻ lẻ',options.cards||options.shop||'/trading-cards'));
   d.append(element('p','',voucher(p)?'Cho đơn từ 0đ trên website':p.key==='top'?'25 chiếc/bịch':p.amount+'.000đ/giải'));
   card.append(d);grid.append(card)
  }
@@ -259,7 +296,7 @@ function copyCode(value,coupon=false){
 function receipt(row,options,admin=false){
  const p=byKey.get(row.prize),card=element('article','receipt');
  const when=stamp(row.at)+' · 01/01/2027';
- card.append(element('p','tag',p.tier+' · '+(options.preview?'Quay thử':when)),element('h3','',p.detail));
+ card.append(element('p','tag',p.tier+' · '+(options.preview?'Mở thử':when)),element('h3','',p.detail));
  if(options.preview){
   card.append(element('p','body','Kết quả mô phỏng. Lượt thử này không phát quà.'));return card
  }
@@ -275,7 +312,6 @@ function receipt(row,options,admin=false){
  if(!admin&&!row.claimed&&(!voucher(p)||!row.code)){
   const note=element('p','body',voucher(p)?'Liên hệ SCM để nhận mã giảm giá. ':'Gửi mã nhận quà cho SCM để '+(p.key==='packs'?'chọn môn thể thao và ':'')+'nhận quà. ');
   const phone=element('a','link','0924 225 621');phone.href='tel:0924225621';note.append(phone);card.append(note);
-  if(p.key==='slab')card.append(link('Xem mục Thẻ lẻ',options.cards||options.shop||'/trading-cards'))
  }
  return card
 }
@@ -285,18 +321,18 @@ const errors={
  forbidden:'Tài khoản chưa được phép thực hiện thao tác này.',
  account:'Chưa xác minh được tài khoản. Hãy kiểm tra thông tin đăng nhập.',
  orders_unavailable:'Chưa kiểm tra được lịch sử mua hàng. Hãy thử lại sau ít phút.',
- disabled:'Vòng quay hiện chưa mở.',upcoming:'Vòng quay mở trong ngày 01/01/2027.',
- ended:'Chương trình đã kết thúc.',soldout:'Đã hết 200 lượt quay trên website.',
- ineligible:'Tài khoản chưa thuộc nhóm được nhận lượt quay.',
- spent:'Bạn đã dùng hết lượt quay. Xem lại quà của bạn bên dưới.',
+ disabled:'Chương trình lì xì hiện chưa mở.',upcoming:'Nhận lì xì trong ngày 01/01/2027.',
+ ended:'Chương trình đã kết thúc.',soldout:'SCM đã tặng hết các pack lì xì.',
+ ineligible:'Tài khoản chưa thuộc nhóm được nhận lượt mở.',
+ spent:'Bạn đã dùng hết lượt mở. Xem lại quà của bạn bên dưới.',
  offline:'Chưa kết nối được với SCM. Vui lòng thử lại.',
  slow:'Hệ thống đang bận. Hãy thử lại sau ít phút.'
 };
 const errorText=err=>Object.hasOwn(errors,err?.message)?errors[err.message]:errors.offline;
 const validRow=r=>r&&typeof r.id==='string'&&byKey.has(r.prize)&&Number.isFinite(r.at);
 const validStatus=s=>s&&['open','disabled','upcoming','ended','soldout'].includes(s.phase)&&
- Number.isInteger(s.available)&&s.available>=0&&s.available<=200&&[0,1,2].includes(s.limit)&&
- [0,1,2].includes(s.remaining)&&s.remaining<=Math.min(s.limit,s.available)&&
+ [0,1,2].includes(s.limit)&&
+ [0,1,2].includes(s.remaining)&&s.remaining<=s.limit&&(s.phase==='open'||s.remaining===0)&&
  Array.isArray(s.history)&&s.history.every(validRow);
 function manager(root,options){
  const panel=root.querySelector('.owner'),find=s=>panel.querySelector(s);
@@ -354,7 +390,7 @@ function demo(){
    s.result={id:'demo'+history.length,prize:['packs','v10'][history.length],at:0,claimed:false};
    history.push(s.result)
   }
-  return {...s,history:history.slice(),available:200-history.length,remaining:2-history.length}
+  return {...s,history:history.slice(),remaining:2-history.length}
  }
 }
 export async function mount(host,options){
@@ -366,42 +402,43 @@ export async function mount(host,options){
  const $=key=>root.querySelector(key);
  $('style').textContent=styles+moreStyles;
  const logo=pictureURL(options.logo);
- if(logo)$('.trim').prepend(image(logo));
+ if(logo){
+  $('.trim').prepend(image(logo));
+  const brand=$('.pack-logo'),fallback=$('.brand-fallback');
+  brand.onload=()=>fallback.setAttribute('visibility','hidden');
+  brand.setAttribute('href',logo)
+ }
  $('.preview').hidden=!preview;
  prizeGrid($('.grid'),options);
  const ends=expiry(options.couponEnd);
  if(ends) $('.rulebox').append(element('p','body',ends));
- const spin=$('.spin'),hub=$('.hub'),info=$('.info'),refresh=$('.refresh'),again=$('.reload'),login=$('.login');
- const rotor=$('.rotor'),popup=$('dialog'),showManager=manager(root,options);
+ const cta=$('.open-pack'),pack=$('.pack'),info=$('.info'),refresh=$('.refresh'),again=$('.reload'),login=$('.login');
+ const popup=$('dialog'),showManager=manager(root,options);
  const win=$('.winning'),account=win.querySelector('.history');
  login.href=safeURL(options.login)||'/account/login';
- let data=null,pending='',busy=false,rotation=0,closed=false,clock,sequence=null,broken='';
+ let data=null,pending='',busy=false,closed=false,clock,afterReveal,finishReveal,broken='';
  const reduced=()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
  function render(){
   const s=data,phase=s?.phase,open=phase==='open';
-  const missing=!s;
   const retry=!!pending;
   const admin=!preview&&s?.owner===true;
   const usable=logged&&!admin&&!busy&&(retry||open&&s.remaining>0&&!broken);
   const signin=!busy&&(broken==='session'||open&&!logged);
-  login.hidden=!signin;spin.hidden=signin;
-  spin.disabled=hub.disabled=!usable;refresh.disabled=busy;again.disabled=busy||retry;
-  $('.global').textContent=missing?'—':s.available;
+  login.hidden=!signin;cta.hidden=signin;
+  cta.disabled=pack.disabled=!usable;refresh.disabled=busy;again.disabled=busy||retry;
   $('.mine').textContent=logged&&s&&!admin?s.remaining:'—';
-  $('.track i').style.width=(s?s.available/2:0)+'%';
   refresh.hidden=preview||busy||retry;
   refresh.textContent=broken?'Thử lại':'Cập nhật lượt';
-  hub.querySelector('b').textContent=busy&&retry?'•••':usable?(retry?'XEM':'QUAY'):'SCM';
-  hub.setAttribute('aria-label',retry?'Kiểm tra kết quả lượt vừa quay':'Quay nhận quà');
-  spin.textContent=busy?(pending?'Đang quay…':'Đang kiểm tra lượt…'):retry?'Kiểm tra lại lượt vừa quay':
-   broken?'Chưa xác minh được lượt':!open?({soldout:'Đã hết 200 lượt',ended:'Đã kết thúc',upcoming:'Sắp diễn ra'}[phase]||'Chưa mở vòng quay'):
-   admin?'Tài khoản quản trị':s.remaining?(preview?'Quay thử':'Quay nhận quà'):s.limit?'Bạn đã hết lượt':'Chưa có lượt quay';
-  info.textContent=busy?(retry?'Đang xác nhận kết quả cùng SCM…':''):retry?'Chưa nhận được kết quả. Bấm kiểm tra lại để lấy đúng lượt vừa quay.':
+  pack.setAttribute('aria-label',retry?'Kiểm tra kết quả pack vừa mở':preview?'Mở thử pack lì xì SCM':'Mở pack lì xì SCM');
+  cta.textContent=busy?(pending?'Đang mở pack…':'Đang kiểm tra lượt…'):retry?'Kiểm tra lại pack vừa mở':
+   broken?'Chưa xác minh được lượt':!open?({soldout:'Đã hết pack lì xì',ended:'Đã kết thúc',upcoming:'Sắp diễn ra'}[phase]||'Chưa đến giờ mở lì xì'):
+   admin?'Tài khoản quản trị':s.remaining?(preview?'Mở thử':'MỞ LÌ XÌ'):s.limit?'Bạn đã hết lượt':'Chưa có lượt mở';
+  info.textContent=busy?(retry?'Đang xác nhận kết quả cùng SCM…':''):retry?'Chưa nhận được kết quả. Bấm kiểm tra lại để lấy đúng pack vừa mở.':
    broken?errorText(Error(broken)):!open?errors[phase]||errors.offline:
-   admin?'Bạn có thể quản lý trao quà ở cuối trang. Tài khoản quản trị không được quay.':
+   admin?'Bạn có thể quản lý trao quà ở cuối trang. Tài khoản quản trị không mở pack.':
    !logged?'Khách đã mua hàng có 2 lượt. Tài khoản mới có 1 lượt.':
    !s.limit?errors.ineligible:!s.remaining?errors.spent:preview?'Bản thử dành cho bạn. Kết quả không được ghi nhận.':
-   'Bạn có '+s.limit+' lượt. Mỗi lượt nhận một phần quà.';
+   'Nhấn vào pack lì xì để nhận quà của bạn.';
  }
  function accept(s){
   data=s;broken='';
@@ -426,21 +463,19 @@ export async function mount(host,options){
    if(broken==='session'||broken==='forbidden'){data=null;account.replaceChildren();win.hidden=true;showManager(false)}
   }finally{busy=false;if(!closed)render()}
  }
- async function land(row){
-  const end=(360-72*byKey.get(row.prize).i)%360;
-  const from=rotation,to=rotation+1800+((end-rotation+360)%360);
-  rotation=end;
-  rotor.style.transform='rotate('+end+'deg)';
-  if(!reduced()&&typeof rotor.animate==='function'){
-   try{
-    sequence=rotor.animate([{transform:'rotate('+from+'deg)'},{transform:'rotate('+to+'deg)'}],
-     {duration:3900,easing:'cubic-bezier(.13,.67,.14,1)'});
-    await sequence.finished
-   }catch{}finally{sequence=null}
+ async function reveal(row){
+  const p=byKey.get(row.prize);
+  $('.gift-icon').innerHTML=icon(p.key);
+  $('.gift-label').textContent=p.label;
+  $('.gift-value').textContent=p.key==='top'?'35PT':p.amount+'K';
+  pack.setAttribute('data-open','yes');
+  if(!reduced()){
+   await new Promise(resolve=>{finishReveal=resolve;afterReveal=setTimeout(resolve,1640)});
+   finishReveal=null
   }
  }
- async function draw(){
-  if(closed||busy||!logged||(!preview&&data?.owner)||(!pending&&(!data?.remaining||data.phase!=='open'||broken)))return;
+ async function openPack(){
+  if(closed||busy||popup.open||!logged||(!preview&&data?.owner)||(!pending&&(!data?.remaining||data.phase!=='open'||broken)))return;
   busy=true;
   try{
    if(!pending)pending=preview?'demo':requestId();
@@ -448,14 +483,14 @@ export async function mount(host,options){
    const s=await api('spin',{requestId:pending});
    if(closed)return;
    if(!validStatus(s)||!validRow(s.result)||!s.history.some(row=>row.id===s.result.id&&row.prize===s.result.prize))throw Error('offline');
-   await land(s.result);
+   await reveal(s.result);
    if(closed)return;
    pending='';accept(s);
-   $('.celebrate h2').textContent=preview?'Kết quả quay thử':byKey.get(s.result.prize).tier;
+   $('.celebrate h2').textContent=preview?'Kết quả mở thử':byKey.get(s.result.prize).tier;
    $('.award').replaceChildren(receipt(s.result,options));
    $('.close').textContent=s.remaining?'Còn '+s.remaining+' lượt · Đóng':'Đóng';
-   if(popup.showModal&&host.isConnected){try{popup.showModal()}catch{win.scrollIntoView?.({block:'center'})}}
-   else win.scrollIntoView?.({block:'center'})
+   if(popup.showModal&&host.isConnected){try{popup.showModal()}catch{/* Inline history remains available. */}}
+   if(!popup.open){pack.setAttribute('data-open','no');win.scrollIntoView?.({block:'center'})}
   }catch(e){
    const code=e?.message||'offline';
    if(['ended','disabled','upcoming','soldout','ineligible','spent','forbidden','session','invalid','account','orders_unavailable'].includes(code)){
@@ -467,10 +502,10 @@ export async function mount(host,options){
    }
   }finally{busy=false;if(!closed)render()}
  }
- spin.onclick=hub.onclick=draw;
+ cta.onclick=pack.onclick=openPack;
  refresh.onclick=again.onclick=reload;
  $('.close').onclick=()=>popup.close();
- popup.onclose=()=>{$('.award').replaceChildren();if(!spin.disabled)spin.focus()};
+ popup.onclose=()=>{pack.setAttribute('data-open','no');$('.award').replaceChildren();if(!cta.disabled)cta.focus()};
  await reload();
- return ()=>{closed=true;clearTimeout(clock);sequence?.cancel();if(popup.open)popup.close();root.replaceChildren()}
+ return ()=>{closed=true;clearTimeout(clock);clearTimeout(afterReveal);finishReveal?.();if(popup.open)popup.close();root.replaceChildren()}
 }
