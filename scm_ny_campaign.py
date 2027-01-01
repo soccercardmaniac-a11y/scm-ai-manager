@@ -289,7 +289,22 @@ def handle(engine, secret, data):
         require(not manager,'forbidden',403)
         auth.throttle('ny2027draw:'+actor,8)
     if cmd['op']=='claim':require(LIVE and manager,'forbidden',403)
+    # Keep the physical handoff list independent of the voucher ledger.
+    group=None
+    if cmd['op'] in ('winners','claim') and 'group' in cmd:
+        require(manager,'forbidden',403)
+        group=cmd.pop('group')
+        require(group=='gifts' or type(group) is int and 0<=group<10,'invalid',400)
     out=draw.handle(engine,actor,cmd,owner=manager,enabled=LIVE,stack_gifts=LIVE)
+    if group is not None:
+        if group=='gifts':
+            out['winners']=[r for r in out['winners'] if r['prize']!='v10']
+        else:
+            # Oldest pages first, so an opening during a review cannot shift existing pages.
+            codes_only=[r for r in reversed(out['winners']) if r['prize']=='v10']
+            out['winners']=codes_only[group*20:(group+1)*20]
+            out['more']=len(codes_only)>(group+1)*20
+
     # Only authenticated, explicit spin requests may cause an issuance.
     # A plain status lookup, admin list or a dry run never writes to Sapo.
     prize=out.get('result')
@@ -298,6 +313,7 @@ def handle(engine, secret, data):
     _decorate(engine,actor,out)
     if manager and out.get('owner') is True and 'inventory' in out:
         out['inventory']['coupons']=_owner_report(engine)
+        out['inventory']['custody']=gifts.summary(engine.db)
     return dict(out,verified=bool(actor),couponEnd=COUPON_END)
 
 

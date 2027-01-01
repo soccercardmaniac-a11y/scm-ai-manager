@@ -279,7 +279,7 @@ const template=`
  <section class="group">
   <div class="heading"><h2>Cơ cấu giải thưởng</h2><p class="sub">Mỗi pack đều có quà</p></div>
   <div class="grid"></div>
-  <details class="owner" hidden><summary>Quản lý trao quà</summary><div class="bar"><p class="body owner-note" role="status"></p><button type="button" class="minor fetch">Làm mới danh sách</button><input class="search" aria-label="Tìm người nhận hoặc mã quà" type="search" placeholder="Mã tài khoản, mã nhận quà hoặc tên giải"></div><div class="history"></div></details>
+  <details class="owner" hidden><summary>Quản lý trao quà</summary><div class="bar"><p class="body owner-note" role="status"></p><button type="button" class="minor fetch">Làm mới danh sách</button><button type="button" class="minor filter-vouchers">Xem voucher</button><input class="search" aria-label="Tìm người nhận hoặc mã quà" type="search" placeholder="Mã tài khoản, mã nhận quà hoặc tên giải"></div><div class="history"></div></details>
  </section>
  <dialog aria-labelledby="ny-result"><div class="celebrate"><div class="burst b1">${fireworks()}</div><div class="burst b2">${fireworks()}</div><strong>Chúc mừng năm mới</strong><h2 id="ny-result">Lì xì của bạn</h2></div><div class="award"></div><button type="button" class="cta close">Đóng</button></dialog>
  <dialog class="reveal-stage" aria-label="Đang mở pack lì xì"><div class="stage-halo"></div><p class="stage-label"></p></dialog>
@@ -411,16 +411,18 @@ const validStatus=s=>s&&['open','disabled','upcoming','ended','soldout'].include
 function manager(root,options,onSnapshot){
  const panel=root.querySelector('.owner'),find=s=>panel.querySelector(s);
  const field=find('.search'),refresh=find('.fetch'),message=find('.owner-note'),rows=find('.history');
- let data=[],busy=false;
+ const toggle=find('.filter-vouchers');
+ let data=[],busy=false,coupons=false;
+
  function paint(){
   const query=field.value.toLowerCase().trim();
   const filtered=data.filter(row=>[row.cid,row.id,byKey.get(row.prize).tier,byKey.get(row.prize).detail]
     .join(' ').toLowerCase().includes(query));
-  message.textContent=filtered.length+' kết quả · '+data.filter(row=>row.claimed).length+'/'+data.length+' quà đã trao';
+  message.textContent=filtered.length+(coupons?' voucher':' quà hiện vật')+' · '+data.filter(row=>row.claimed).length+'/'+data.length+' đã trao';
   const held=data.filter(row=>!row.claimed&&(row.prize==='top'||row.prize==='packs'));
   const count=key=>held.filter(row=>row.stacked&&row.prize===key).length;
   const missing=held.filter(row=>!row.stacked).length;
-  message.textContent+=' · Trong Stack: '+count('top')+' bịch Toploader, '+count('packs')+' pack SLABAY bóng đá'+
+  if(!coupons)message.textContent+=' · Trong Stack: '+count('top')+' bịch Toploader, '+count('packs')+' pack SLABAY bóng đá'+
     (missing?' · Cần kiểm tra '+missing+' quà':'');
   rows.replaceChildren();
   for(const row of filtered){
@@ -437,17 +439,33 @@ function manager(root,options,onSnapshot){
  }
  async function load(id){
   if(busy||panel.hidden||options.preview)return;
-  busy=true;refresh.disabled=true;field.disabled=true;rows.inert=true;
+  busy=true;refresh.disabled=true;toggle.disabled=true;field.disabled=true;rows.inert=true;
   message.textContent=id?'Đang ghi nhận…':'Đang lấy danh sách…';
   try{
-   const value=await options.api(id?'claim':'winners',id?{id}:{});
-   if(value?.owner!==true||!Array.isArray(value.winners)||!value.winners.every(validRow))throw Error('forbidden');
-   if(panel.open&&!panel.hidden){data=value.winners;paint();onSnapshot(value.inventory)}
+   let list=[],inventory;
+   for(let i=0;i<10;i++){
+    const group=coupons?i:'gifts';
+    const value=await options.api(id&&i===0?'claim':'winners',id&&i===0?{id,group}:{group});
+    if(value?.owner!==true||!Array.isArray(value.winners)||!value.winners.every(validRow))throw Error('forbidden');
+    if(!panel.open||panel.hidden)return;
+    inventory=value.inventory;
+    list.push(...value.winners);
+    if(!coupons||!value.more)break;
+   }
+   data=coupons?list.reverse():list;
+   paint();
+   onSnapshot(inventory)
   }catch(e){
    message.textContent=errorText(e)+(id?' Hãy làm mới danh sách để kiểm tra.':'');
    if(e.message==='forbidden'||e.message==='session'){data=[];rows.replaceChildren()}
-  }finally{busy=false;rows.inert=false;refresh.disabled=false;field.disabled=false}
+  }finally{busy=false;refresh.disabled=false;toggle.disabled=false;field.disabled=false;rows.inert=false}
  }
+ toggle.onclick=()=>{
+  if(busy)return;
+  coupons=!coupons;
+  toggle.textContent=coupons?'Xem quà hiện vật':'Xem voucher';
+  data=[];rows.replaceChildren();field.value='';load()
+ };
  refresh.onclick=()=>load();
  field.oninput=paint;
  panel.ontoggle=()=>{
@@ -524,6 +542,11 @@ export async function mount(host,options){
    stockNote.append(element('span','coupon-sync',' · Mã đã đồng bộ '+ready+'/'+total+
     (ready===total?'':issue[check]?' · Cần kiểm tra '+issue[check]:' · Đang đối soát')))
   }
+  const custody=inv.custody;
+  if(custody){
+   const note='Stack của '+custody.accounts+' tài khoản đang giữ '+custody.top+' bịch Toploader và '+custody.packs+' pack SLABAY bóng đá.';
+   stockNote.append(element('p','',note+(custody.review?' Cần đối soát '+custody.review+' quà.':'')))
+  }
   if(data.phase==='open')scheduleStock()
  }
  function scheduleStock(){
@@ -587,7 +610,12 @@ export async function mount(host,options){
    if(broken==='session'||broken==='forbidden'){data=null;account.replaceChildren();win.hidden=true;showManager(false);updateStock()}
    else if(data?.owner===true){
     stockNote.textContent='Chưa làm mới được. Đây là số liệu lần trước.';
-    if(data.phase==='open')scheduleStock()
+    const custody=inv.custody;
+  if(custody){
+   const note='Stack của '+custody.accounts+' tài khoản đang giữ '+custody.top+' bịch Toploader và '+custody.packs+' pack SLABAY bóng đá.';
+   stockNote.append(element('p','',note+(custody.review?' Cần đối soát '+custody.review+' quà.':'')))
+  }
+  if(data.phase==='open')scheduleStock()
    }
   }finally{busy=false;if(!closed)render()}
  }

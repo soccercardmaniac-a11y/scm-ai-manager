@@ -111,6 +111,26 @@ class NewYearStack(TestCase):
         with self.assertRaises(Stop):
             self.pickup('requestPickup',row['token'],'421235')
 
+    def test_manager_only_receipt_groups(self):
+        self.legacy(2,'421234')
+        self.legacy(4,'421234',attempt=2)
+        for i in range(14,40):self.legacy(i,str(i+200))
+        self.assertEqual(self.backfill(),'verified')
+        self.assertNotIn('inventory',self.call())
+        with self.assertRaises(Stop): self.call('winners',group='gifts')
+        with patch.object(sample.auth,'is_manager',return_value=True):
+            view=self.call('winners',user='111',group='gifts')
+            self.assertEqual(view['inventory']['custody'],dict(accounts=1,top=1,packs=1,review=0,delivered=0))
+            self.assertEqual(len(view['winners']),2)
+            self.assertTrue(all(x['stacked'] and 'code' not in x for x in view['winners']))
+            first=self.call('winners',user='111',group=0)
+            last=self.call('winners',user='111',group=1)
+            self.assertTrue(first['more'])
+            self.assertFalse(last['more'])
+            self.assertEqual(len({x['id'] for x in first['winners']+last['winners']}),26)
+            for field in (True,-1,10,'all'):
+                with self.assertRaises(Stop):self.call('winners',user='111',group=field)
+
     def test_failure_never_commits_partial_spin(self):
         with patch.object(ny.secrets,'choice',return_value=5), patch.object(stack,'_insert',side_effect=Stop('fail')):
             with self.assertRaises(Stop):

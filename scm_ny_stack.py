@@ -45,11 +45,6 @@ def verify(tx,r):
     _check(spin,r)
 
 
-def line(tx,r):
-    verify(tx,r)
-    return json.loads(r['lines'])[0]
-
-
 def collect(tx,r,now,actor):
     verify(tx,r)
     require(tx.do("""UPDATE scma_ny2027_spin_v2 SET claimed_at=?,claimed_by=?
@@ -116,3 +111,25 @@ def decorate(db,entries):
                 item['stacked']=True
             except Stop:
                 pass
+
+
+def summary(db):
+    # Only for a verified manager. Count distinct accounts and inspect actual
+    # custody, never infer deliveries from the number of prizes left.
+    report = dict(top=0,packs=0,delivered=0,review=0)
+    accounts=set()
+    with db.tx() as tx:
+        for spin in tx.rows("SELECT * FROM scma_ny2027_spin_v2 WHERE prize IN ('top','packs')"):
+            if spin['claimed_at'] is not None:
+                report['delivered']+=1
+                continue
+            row=_stored(tx,spin['slot'])
+            try:
+                require(row,'missing')
+                verify(tx,row)
+            except Stop:
+                report['review']+=1
+                continue
+            accounts.add(spin['cid'])
+            report[spin['prize']]+=1
+    return dict(report,accounts=len(accounts))
