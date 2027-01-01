@@ -34,6 +34,7 @@
   next.setAttribute('width','16');next.setAttribute('height','16');
   shortcut.href=anchor;count.className='ca-badge';
   shortcut.append(icon,document.createTextNode(label),count,next);row.append(shortcut);links.prepend(row)
+  if(typeof installMyCoupons==='function')installMyCoupons({links,account,auth:freshProof,post,t,en})
  }
  async function post(path,body,flags){
   const res=await fetch(api+path,{...flags,method:'POST',credentials:'omit',
@@ -44,6 +45,11 @@
  async function authenticate(flags){
   if(proof&&Date.now()<validUntil)return proof;
   const start=Date.now();
+  const verified=await freshProof(flags);
+  validUntil=start+55000;
+  return proof=verified
+ }
+ async function freshProof(flags){
   const {challenge,pages}=await post('auction/v1',{op:'challenge'},flags);
   if(!/^[a-f0-9]{48}$/.test(challenge)||!Array.isArray(pages)||pages.length!==2||pages[0]===pages[1]||
      !pages.every(n=>Number.isInteger(n)&&n>=100000000&&n<900000000))throw Error('service');
@@ -55,8 +61,7 @@
    return signed
   }));
   if(flags.signal.aborted)throw Error('cancelled');
-  validUntil=start+55000;
-  return proof={challenge,responses}
+  return {challenge,responses}
  }
  function schedule(delay=30000){
   clearTimeout(timer);

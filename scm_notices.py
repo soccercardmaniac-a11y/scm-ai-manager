@@ -61,9 +61,13 @@ def events(tx, cid, now, owner=False):
 def handle(secret, engine, data):
     require(type(data) is dict and type(data.get('proof')) is dict, 'session', 401)
     op = data.get('op')
-    require(op in ('count', 'list', 'read') and
+    require(op in ('count', 'list', 'read', 'coupons') and
             set(data) == ({'op', 'proof', 'ids'} if op == 'read' else {'op', 'proof'}), 'invalid', 400)
     cid = auth.verify(data['proof'], secret, time.time())
+    if op == 'coupons':
+        from scm_my_coupons import list_mine
+        auth.throttle('coupons:' + cid, 15)
+        return list_mine(engine, cid)
     auth.throttle('notices:' + cid, 60)
     ids = data.get('ids', [])
     if op == 'read':
@@ -103,8 +107,9 @@ def install(mcp, secret, engine):
     @mcp.custom_route('/scm/notices.js', methods=['GET'])
     async def notice_script(request):
         # One public module, one request, no account data.
-        return Response((DIR/'notice-panel.js').read_bytes() + b'\n;\n' + (DIR/'notices.js').read_bytes(),
-                        headers={'Access-Control-Allow-Origin': HOST, 'Cache-Control':'public, max-age=300',
+        return Response((DIR/'notice-panel.js').read_bytes() + b'\n;\n' + (DIR/'notices.js').read_bytes()
+                        + b'\n;\n' + (DIR/'my-coupons.js').read_bytes(),
+                        headers={'Access-Control-Allow-Origin': HOST, 'Cache-Control':'public, max-age=60',
                                  'X-Content-Type-Options':'nosniff'}, media_type='text/javascript')
 
     @mcp.custom_route('/scm/notices', methods=['POST', 'OPTIONS'])

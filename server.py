@@ -188,6 +188,8 @@ def inspect_store(client):
         return
     for key,expected in meta['targets'].items():
         value = get_asset(client,1190063,key)
+        if key==scm_lixi_home.INDEX:
+            value=scm_lixi_home.original(value)
         if key=='layouts/theme.bwt':
             import scm_social
             value=scm_social.original(value)
@@ -273,6 +275,7 @@ def startup():
         scm_offer_theme.run(client,api,get_asset,theme_info)
         scm_shop106.run(client,api,get_asset,theme_info)
         scm_notice_theme.run(client,api,get_asset,theme_info,auction_engine)
+        scm_lixi_home.run(client,api,get_asset,theme_info)
         job['state']='running'
         try:
             audit(client)
@@ -343,6 +346,8 @@ scm_featured.install(mcp,auction_engine)
 import scm_offers,scm_offer_theme
 import scm_shop106,scm_notices,scm_notice_theme
 scm_notices.install(mcp,SECRET,auction_engine)
+import scm_lixi_home
+scm_lixi_home.install(mcp)
 scm_offers.install(mcp,SECRET,auction_engine)
 import scm_mcp
 scm_mcp.install(mcp,auction_engine,SECRET)

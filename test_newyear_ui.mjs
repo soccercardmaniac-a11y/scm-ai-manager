@@ -164,3 +164,13 @@ test('Foil feedback never unseals a pack without a verified result',async()=>{
  assert.notEqual($('.pack')['data-open'],'yes');assert.equal($('.mine').textContent,2);
  assert.match($('style').textContent,/prefers-reduced-motion:reduce/);$.cleanup()
 });
+test('Voucher receipts link to the account without putting the code in the URL',async()=>{
+ const result=prize('v10',{code:'SCM27'+'AB'.repeat(9),expires:1798822800});
+ const $=await fixture({logged:true,api:async()=>({...initial,remaining:1,history:[result]})});
+ const receipt=$('.winning').querySelector('.history').nodes[0];
+ const links=receipt.nodes.flatMap(n=>n.nodes||[]).filter(a=>a.href);
+ assert.equal(links.length,1);
+ assert.equal(links[0].href,'/account#ma-giam-gia');
+ assert.equal(links[0].textContent,'Mã giảm giá của tôi');
+ $.cleanup()
+});

@@ -57,6 +57,25 @@ class Campaign(unittest.TestCase):
     def call(self,action='status',user='421234',**kw):
         return promo.handle(self.app,self.secret,dict(op='newYear',action=action,proof=self.proof(user) if user else '',**kw))
 
+    def test_received_voucher_is_automatically_in_signed_account(self):
+        import scm_notices
+        def wallet(cid, **extra):
+            return scm_notices.handle(self.secret,self.app,dict(op='coupons',proof=self.proof(cid),**extra))
+        self.assertEqual(wallet('421234')['items'],[])
+        row=self.call('spin',requestId='b'*32)['result']
+        self.assertEqual(wallet('421234')['items'][0]['code'],row['code'])
+        self.assertEqual(wallet('421234')['items'][0]['state'],'active')
+        self.assertEqual(wallet('421235')['items'],[])
+        with self.assertRaises(auth.Stop):
+            wallet('421235',cidOverride='421234')
+        with self.assertRaises(auth.Stop):
+            scm_notices.handle(self.secret,self.app,dict(op='coupons',proof={}))
+        self.p.code_changes['usage_count']=1
+        used=wallet('421234')['items'][0]
+        self.assertEqual(used['state'],'used')
+        self.assertNotIn('code',used)
+        self.assertEqual(len(self.p.writes),2)
+
     def test_voucher_delivery_and_scope(self):
         a=self.call('spin',requestId='a'*32)
         self.assertEqual(a['result']['code'],mock_codes.CODE)

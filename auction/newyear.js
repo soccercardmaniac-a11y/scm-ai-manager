@@ -309,7 +309,13 @@ function receipt(row,options,admin=false){
  if(row.claimed)card.append(element('p','ok','Đã trao quà'));
  if(voucher(p)&&row.code){
   card.append(element('p','body','Mã giảm giá'),copyCode(row.code,true));
-  if(!admin)card.append(element('p','body','Nhập mã tại bước thanh toán trên website SCM.'))
+  if(!admin){
+   const note=element('p','body','Đã lưu vào ');
+   const wallet=element('a','link','Mã giảm giá của tôi');
+   wallet.href='/account#ma-giam-gia';
+   note.append(wallet,'. Nhập mã khi thanh toán.');
+   card.append(note)
+  }
  }
  const validUntil=expiry(row.expires||options.couponEnd);
  if(voucher(p)&&validUntil)card.append(element('p','body',validUntil));
