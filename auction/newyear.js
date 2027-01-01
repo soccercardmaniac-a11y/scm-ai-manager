@@ -137,7 +137,8 @@ h1{margin:20px 0 13px;font-size:clamp(42px,6.5cqw,76px);font-weight:950;line-hei
 h1 span{display:block;color:#ffd366;font-style:italic}
 .date{display:flex;align-items:center;gap:10px;flex-wrap:wrap;font-size:clamp(13px,1.6cqw,17px);font-weight:750}
 .date strong{font-size:.82em;letter-spacing:1.2px;background:#ffdd88;color:#651025;border-radius:5px;padding:5px 9px}
-.pack{display:block;grid-area:packet;position:relative;align-self:center;width:100%;max-width:500px;justify-self:center;filter:drop-shadow(2px 16px 11px #2e031a65);border-radius:18px}
+.pack-place{grid-area:packet;display:grid;place-items:center;min-width:0;width:100%;position:relative}
+.pack{display:block;position:relative;align-self:center;width:100%;max-width:500px;justify-self:center;filter:drop-shadow(2px 16px 11px #2e031a65);border-radius:18px}
 .pack svg{overflow:visible}.packet{transform-origin:270px 278px;transform:rotate(-5deg)}.tear{transform-origin:120px 99px}.confetti{opacity:0;transform-origin:270px 162px}
 .pack:enabled:hover .packet{transform:rotate(-3deg) translateY(-5px)}.pack:enabled:hover,.cta:enabled:hover{filter:brightness(1.08)}
 .gleam,.edge-light{opacity:0}.edge-light{transform-origin:270px 98px}
@@ -213,7 +214,40 @@ dialog .close{margin:0 20px 21px;width:calc(100% - 40px);box-shadow:0 3px #c36a1
  .top .value{width:86px}.visual{height:clamp(155px,46cqw,210px)}.packs .visual{height:clamp(185px,58cqw,260px)}.descr{padding:12px;gap:4px}.tag{font-size:10px;letter-spacing:.5px;gap:5px}h3{font-size:16px}.descr p{font-size:13px}.tag strong{padding:2px 5px}
  details.owner{padding:14px}.group{margin-top:20px}.heading{gap:5px}
 }
-@media(prefers-reduced-motion:reduce){*{transition:none!important;animation:none!important}}
+/* A small foil glint also cues visitors and the manager before any draw. */
+.pack:not([data-wait="yes"]):not([data-open="yes"]) .gleam{animation:foil-sheen 2.1s .18s ease-in-out 2}
+.pack:not([data-wait="yes"]):not([data-open="yes"]) .packet{animation:float-in 2.1s ease-in-out 2}
+@keyframes float-in{0%,100%{transform:rotate(-5deg)}50%{transform:translateY(-8px) rotate(-2deg)}}
+@media(hover:hover){.pack:enabled:hover:not([data-open="yes"]) .gleam{animation:foil-sheen 1.3s ease-out}}
+.refresh-alt{margin-top:12px;font-size:14px;text-decoration:underline;color:#ffebbf;text-underline-offset:3px}
+dialog.reveal-stage{padding:0;width:100vw;max-width:none;height:100vh;height:100dvh;max-height:none;overflow:hidden;background:transparent;box-shadow:none;border-radius:0;color:#ffeaad;isolation:isolate}
+.reveal-stage[open]{display:flex;flex-direction:column;gap:8px;justify-content:center;align-items:center}
+.reveal-stage::backdrop{background:radial-gradient(ellipse at center,#c22b1cf7 0%,#78091ef5 40%,#210618fa 85%);backdrop-filter:blur(7px)}
+.reveal-stage .pack{display:block;width:min(90vw,71vh,560px);width:min(90vw,71dvh,560px);margin:0;max-width:none;flex:none;filter:drop-shadow(0 14px 18px #2803218c)}
+.stage-halo{position:absolute;inset:-90vmax;pointer-events:none;z-index:-1;opacity:.18;background:repeating-conic-gradient(#ffc45f66 0deg,transparent 6deg,transparent 14deg);animation:lantern 2.3s ease-out both}
+.stage-label{font-size:clamp(14px,2vw,19px);text-align:center;font-weight:800;letter-spacing:.05em}
+@keyframes lantern{from{opacity:0;transform:rotate(-7deg)}35%{opacity:.32}to{opacity:.12;transform:rotate(9deg)}}
+.reveal-stage .pack[data-open="yes"] .packet{animation-duration:.76s}
+.reveal-stage .pack[data-open="yes"] .tear{animation-duration:.72s}
+.reveal-stage .pack[data-open="yes"] .surprise{animation-duration:.92s;animation-delay:.43s}
+.reveal-stage .pack[data-open="yes"] .confetti{animation-duration:1.42s;animation-delay:.5s}
+.reveal-stage .pack[data-open="yes"] .edge-light{animation-duration:.88s}
+.overview{margin-top:18px;padding:clamp(14px,2cqw,24px);border:1px solid #e1d9ca;background:white;border-radius:18px}
+.overview .heading{align-items:center;margin-bottom:12px}
+.overview h2{font-size:clamp(19px,2.3cqw,25px)}
+.totals,.balance{display:grid;gap:10px;grid-template-columns:repeat(3,minmax(0,1fr))}
+.totals div{display:flex;flex-direction:column;padding:clamp(9px,1.5cqw,17px);border-radius:12px;color:#ffe4ad;background:linear-gradient(130deg,#7f1028,#a81423);font-size:clamp(12px,1.55cqw,16px);font-weight:650}
+.totals strong{color:#fff;font-size:clamp(25px,3.4cqw,36px);line-height:1.2;font-weight:850}
+.balance{margin:12px 0;grid-template-columns:repeat(4,minmax(0,1fr))}
+.balance div{padding:12px 14px;border:1px solid #ebe1d1;border-radius:11px;font-size:14px;font-weight:650;background:#fffbf4}
+.balance strong{display:block;color:#8e1428;font-size:17px;margin-top:3px}
+.balance .empty{color:#746759}
+.balance progress{display:block;width:100%;height:6px;margin-top:8px;accent-color:#aa1529;border:none;border-radius:5px;overflow:hidden}
+.balance progress::-webkit-progress-bar{background:#eee3d6}
+.balance progress::-webkit-progress-value{background:#b01229;border-radius:5px}
+.stock-note{margin-top:8px}
+@container(max-width:760px){.balance{grid-template-columns:repeat(2,minmax(0,1fr))}.balance div{font-size:13px;padding:10px}.totals,.balance{gap:6px}.totals div{justify-content:space-between}.overview .heading{gap:4px 10px}}
+@media(prefers-reduced-motion:reduce){.wrap:not([data-motion="yes"]) *{transition:none!important;animation:none!important}}
 `;
 const template=`
  <section class="wrap">
@@ -225,15 +259,21 @@ const template=`
    <h1>Mở pack <span>lì xì SCM</span></h1>
    <div class="date"><strong>01.01.2027</strong>100% có giải</div>
   </div>
-  <button type="button" class="pack" disabled aria-label="Mở pack lì xì SCM">${packet()}</button>
+  <div class="pack-place"><button type="button" class="pack" disabled aria-label="Mở pack lì xì SCM">${packet()}</button></div>
   <div class="action">
    <div class="stats"><span>Bạn còn <b class="mine">—</b> lượt mở</span><span>Số lượng có hạn</span></div>
    <button type="button" class="cta open-pack" disabled>Đang kiểm tra lượt…</button>
+   <button type="button" class="cta owner-demo" hidden>Xem thử hiệu ứng</button>
    <a class="cta login" hidden>Đăng nhập để mở lì xì</a>
+   <button type="button" class="motion-choice refresh-alt" hidden>Bật hiệu ứng mở pack</button>
    <p class="info" role="status" aria-live="polite"></p>
    <button class="refresh" type="button" hidden>Cập nhật lượt</button>
   </div>
  </div>
+ <section class="overview" hidden aria-label="Thống kê lì xì dành cho quản trị viên">
+  <div class="heading"><h2>Thống kê lì xì</h2><button type="button" class="minor refresh-stock">Cập nhật số liệu</button></div>
+  <div class="totals"></div><div class="balance"></div><p class="stock-note sub" role="status"></p>
+ </section>
  <section class="group winning" hidden><div class="heading"><h2>Quà của bạn</h2><button type="button" class="minor reload">Cập nhật quà</button></div><div class="history"></div></section>
  <section class="group">
   <div class="heading"><h2>Cơ cấu giải thưởng</h2><p class="sub">Mỗi pack đều có quà</p></div>
@@ -241,6 +281,7 @@ const template=`
   <details class="owner" hidden><summary>Quản lý trao quà</summary><div class="bar"><p class="body owner-note" role="status"></p><button type="button" class="minor fetch">Làm mới danh sách</button><input class="search" aria-label="Tìm người nhận hoặc mã quà" type="search" placeholder="Mã tài khoản, mã nhận quà hoặc tên giải"></div><div class="history"></div></details>
  </section>
  <dialog aria-labelledby="ny-result"><div class="celebrate"><div class="burst b1">${fireworks()}</div><div class="burst b2">${fireworks()}</div><strong>Chúc mừng năm mới</strong><h2 id="ny-result">Lì xì của bạn</h2></div><div class="award"></div><button type="button" class="cta close">Đóng</button></dialog>
+ <dialog class="reveal-stage" aria-label="Đang mở pack lì xì"><div class="stage-halo"></div><p class="stage-label"></p></dialog>
  </section>`;
 function prizeGrid(grid,options){
  const slabs=(options.slabs||[]).map(pictureURL).filter(Boolean).slice(0,12);
@@ -345,7 +386,7 @@ const validStatus=s=>s&&['open','disabled','upcoming','ended','soldout'].include
  [0,1,2].includes(s.limit)&&
  [0,1,2].includes(s.remaining)&&s.remaining<=s.limit&&(s.phase==='open'||s.remaining===0)&&
  Array.isArray(s.history)&&s.history.every(validRow);
-function manager(root,options){
+function manager(root,options,onSnapshot){
  const panel=root.querySelector('.owner'),find=s=>panel.querySelector(s);
  const field=find('.search'),refresh=find('.fetch'),message=find('.owner-note'),rows=find('.history');
  let data=[],busy=false;
@@ -374,7 +415,7 @@ function manager(root,options){
   try{
    const value=await options.api(id?'claim':'winners',id?{id}:{});
    if(value?.owner!==true||!Array.isArray(value.winners)||!value.winners.every(validRow))throw Error('forbidden');
-   if(panel.open&&!panel.hidden){data=value.winners;paint()}
+   if(panel.open&&!panel.hidden){data=value.winners;paint();onSnapshot(value.inventory)}
   }catch(e){
    message.textContent=errorText(e)+(id?' Hãy làm mới danh sách để kiểm tra.':'');
    if(e.message==='forbidden'||e.message==='session'){data=[];rows.replaceChildren()}
@@ -422,18 +463,58 @@ export async function mount(host,options){
  $('.preview').hidden=!preview;
  prizeGrid($('.grid'),options);
  const cta=$('.open-pack'),pack=$('.pack'),info=$('.info'),refresh=$('.refresh'),again=$('.reload'),login=$('.login');
- const popup=$('dialog'),showManager=manager(root,options);
+ const popup=$('dialog'),showManager=manager(root,options,updateStock);
+ const stage=$('.reveal-stage'),place=$('.pack-place'),demoButton=$('.owner-demo'),motionButton=$('.motion-choice');
+ const overview=$('.overview'),stockButton=$('.refresh-stock'),stockNote=$('.stock-note');
+ let stockClock,testing=false,allowMotion=false;
+ function updateStock(inv){
+  clearTimeout(stockClock);
+  const parts=inv?.prizes;
+  const valid=Number.isSafeInteger(inv?.capacity)&&inv.capacity>0&&Number.isSafeInteger(inv.opened)&&
+   Number.isSafeInteger(inv.available)&&inv.opened+inv.available===inv.capacity&&
+   prizes.every(({key})=>{const item=parts?.[key];return Number.isSafeInteger(item?.left)&&
+    Number.isSafeInteger(item.total)&&item.left>=0&&item.left<=item.total})&&
+   prizes.reduce((n,p)=>n+parts[p.key].left,0)===inv.available&&
+   prizes.reduce((n,p)=>n+parts[p.key].total,0)===inv.capacity;
+  const visible=!closed&&!preview&&data?.owner===true&&valid;
+  overview.hidden=!visible;
+  $('.totals').replaceChildren();$('.balance').replaceChildren();stockNote.textContent='';
+  if(!visible)return;
+  for(const [title,n] of [['Lượt đã mở',inv.opened],['Lượt còn lại',inv.available],['Quà còn lại',inv.available]]){
+   const tile=element('div');tile.append(element('span','',title),element('strong','',String(n)));$('.totals').append(tile)
+  }
+  const labels={box:'DAKA Barça',packs:'Pack slab',top:'Toploader 35PT',v10:'Voucher 10.000đ'};
+  for(const {key} of prizes){
+   const {left,total}=parts[key],item=element('div'),meter=element('progress');
+   meter.max=total;meter.value=left;meter.setAttribute('aria-label',labels[key]+' còn lại');
+   item.append(element('span','',labels[key]),element('strong',left?'':'empty','Còn '+left+' / '+total),meter);
+   $('.balance').append(item)
+  }
+  stockNote.textContent='Chỉ quản trị viên xem được · Tổng '+inv.capacity+' pack · '+(data.phase==='open'?'Tự cập nhật sau mỗi 30 giây':data.phase==='soldout'?'Đã hết pack':'Đã dừng phát quà');
+  if(data.phase==='open')scheduleStock()
+ }
+ function scheduleStock(){
+  clearTimeout(stockClock);
+  stockClock=setTimeout(()=>{
+   if(closed||data?.owner!==true||!host.isConnected)return;
+   if(document.hidden||busy||popup.open)scheduleStock();else reload()
+  },30000)
+ }
  const win=$('.winning'),account=win.querySelector('.history');
  login.href=safeURL(options.login)||'/account/login';
  let data=null,pending='',busy=false,closed=false,clock,afterReveal,finishReveal,broken='';
- const reduced=()=>!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
+ const reduced=()=>!allowMotion&&!!window.matchMedia?.('(prefers-reduced-motion: reduce)').matches;
  function render(){
   const s=data,phase=s?.phase,open=phase==='open';
   const retry=!!pending;
   const admin=!preview&&s?.owner===true;
   const usable=logged&&!admin&&!busy&&(retry||open&&s.remaining>0&&!broken);
   const signin=!busy&&(broken==='session'||open&&!logged);
-  login.hidden=!signin;cta.hidden=signin;
+  login.hidden=!signin;cta.hidden=signin||admin;
+  $('.stats').hidden=admin;demoButton.hidden=!admin;demoButton.disabled=busy;stockButton.disabled=busy;
+  motionButton.hidden=!reduced()||busy||!logged||(!admin&&!usable);
+  demoButton.textContent=testing?'Đang mở thử…':'Xem thử hiệu ứng';
+  if(admin&&busy&&!testing)stockNote.textContent='Đang cập nhật số liệu…';
   cta.disabled=pack.disabled=!usable;refresh.disabled=busy;again.disabled=busy||retry;
   $('.mine').textContent=logged&&s&&!admin?s.remaining:'—';
   refresh.hidden=preview||busy||retry||signin||admin;
@@ -445,7 +526,7 @@ export async function mount(host,options){
    admin?'Tài khoản quản trị':s.remaining?(preview?'Mở thử':'MỞ LÌ XÌ'):s.limit?'Bạn đã hết lượt':'Chưa có lượt mở';
   info.textContent=busy?(retry?'Đang xác nhận kết quả cùng SCM…':''):retry?'Chưa nhận được kết quả. Bấm kiểm tra lại để lấy đúng pack vừa mở.':
    broken?errorText(Error(broken)):!open?errors[phase]||errors.offline:
-   admin?'Bạn có thể quản lý trao quà ở cuối trang. Tài khoản quản trị không mở pack.':
+   admin?'Chế độ quản trị · Mở thử không trừ lượt, không phát quà.':
    !logged?'':s.paymentPending===true?(s.remaining?'Bạn vẫn có thể mở pack. Nhấn “Cập nhật lượt” để kiểm tra lượt thứ hai.':'Nhấn “Cập nhật lượt” để kiểm tra lại thanh toán cho lượt thứ hai.'):
    !s.limit?errors.ineligible:!s.remaining?errors.spent:preview?'Bản thử dành cho bạn. Kết quả không được ghi nhận.':
    'Nhấn vào pack lì xì để nhận quà của bạn.';
@@ -459,7 +540,7 @@ export async function mount(host,options){
   }
   account.replaceChildren(...s.history.map(row=>receipt(row,options)));
   win.hidden=!s.history.length;again.hidden=preview;
-  showManager(!preview&&s.owner===true)
+  showManager(!preview&&s.owner===true);updateStock(s.inventory)
  }
  async function reload(){
   if(busy||closed||pending)return;
@@ -470,19 +551,60 @@ export async function mount(host,options){
    if(!closed)accept(s)
   }catch(e){
    broken=e?.message||'offline';
-   if(broken==='session'||broken==='forbidden'){data=null;account.replaceChildren();win.hidden=true;showManager(false)}
+   if(broken==='session'||broken==='forbidden'){data=null;account.replaceChildren();win.hidden=true;showManager(false);updateStock()}
+   else if(data?.owner===true){
+    stockNote.textContent='Chưa làm mới được. Đây là số liệu lần trước.';
+    if(data.phase==='open')scheduleStock()
+   }
   }finally{busy=false;if(!closed)render()}
  }
- async function reveal(row){
+ function restoreStage(){
+  if(stage.open)stage.close();
+  if(pack.parentNode===stage){place.append(pack);place.style.minHeight=''}
+ }
+ async function reveal(row,trial=false){
   const p=byKey.get(row.prize);
   $('.gift-icon').innerHTML=icon(p.key);
   $('.gift-label').textContent=p.label;
   $('.gift-value').textContent=p.key==='top'?'35PT':p.amount+'K';
   pack.setAttribute('data-wait','no');
+  // Keep the original SVG and logo, avoiding duplicate IDs. The native dialog
+  // also escapes the storefront's clipping and narrow container on laptops.
+  try{
+   if(stage.showModal&&pack.parentNode===place&&host.isConnected){
+    place.style.minHeight=place.getBoundingClientRect().height+'px';
+    $('.stage-label').textContent=trial||preview?'MỞ THỬ · KHÔNG PHÁT QUÀ':'LÌ XÌ NĂM MỚI · SCM';
+    stage.prepend(pack);stage.showModal()
+   }
+  }catch{restoreStage()}
   pack.setAttribute('data-open','yes');
-  if(!reduced()){
-   await new Promise(resolve=>{finishReveal=resolve;afterReveal=setTimeout(resolve,1850)});
-   finishReveal=null
+  try{
+   if(!reduced()||stage.open){
+    await new Promise(resolve=>{finishReveal=resolve;afterReveal=setTimeout(resolve,reduced()?1150:2270)})
+   }
+  }finally{clearTimeout(afterReveal);finishReveal=null;restoreStage()}
+ }
+ stage.oncancel=e=>{e.preventDefault();finishReveal?.()};
+ motionButton.onclick=()=>{
+  allowMotion=true;$('.wrap').setAttribute('data-motion','yes');motionButton.hidden=true;
+  (data?.owner===true?demoButton:cta).focus()
+ };
+ stockButton.onclick=()=>{if(!preview&&data?.owner===true&&!busy&&!popup.open)return reload()};
+ demoButton.onclick=async()=>{
+  if(closed||busy||popup.open||preview||data?.owner!==true)return;
+  // Dedicated local demonstration. No API call or change to the live account.
+  const row={prize:'packs',at:0,claimed:false,id:'demo'};
+  testing=busy=true;render();
+  try{
+   await reveal(row,true);
+   if(closed)return;
+   $('.celebrate h2').textContent='Kết quả mở thử';
+   $('.award').replaceChildren(receipt(row,{preview:true}));
+   $('.close').textContent='Đóng';
+   if(host.isConnected&&popup.showModal)popup.showModal()
+  }finally{
+   testing=busy=false;if(!popup.open)pack.setAttribute('data-open','no');
+   if(!closed)render()
   }
  }
  async function openPack(){
@@ -517,7 +639,9 @@ export async function mount(host,options){
  cta.onclick=pack.onclick=openPack;
  refresh.onclick=again.onclick=reload;
  $('.close').onclick=()=>popup.close();
- popup.onclose=()=>{pack.setAttribute('data-open','no');$('.award').replaceChildren();if(!cta.disabled)cta.focus()};
+ popup.onclose=()=>{pack.setAttribute('data-open','no');$('.award').replaceChildren();
+  if(!closed){if(data?.owner===true)demoButton.focus();else if(!cta.disabled)cta.focus()}
+ };
  await reload();
- return ()=>{closed=true;clearTimeout(clock);clearTimeout(afterReveal);finishReveal?.();if(popup.open)popup.close();root.replaceChildren()}
+ return ()=>{closed=true;clearTimeout(stockClock);restoreStage();clearTimeout(clock);clearTimeout(afterReveal);finishReveal?.();if(popup.open)popup.close();root.replaceChildren()}
 }

@@ -198,6 +198,15 @@ def _public(row):
     return dict(id=row['id'], prize=row['prize'], at=row['at'], claimed=row['claimed_at'] is not None)
 
 
+def _inventory(taken):
+    # Owner-only snapshot of the same immutable slots used for the draw.
+    # A claim is fulfilment of an existing prize, not another opening.
+    prizes = {key: dict(total=n, left=n) for key, n in STOCK.items()}
+    for slot in taken:
+        prizes[SLOTS[slot-1]]['left'] -= 1
+    return dict(capacity=len(SLOTS), opened=len(taken), available=len(SLOTS)-len(taken), prizes=prizes)
+
+
 def _phase(now, enabled, available):
     if now >= END:
         return 'ended'
@@ -249,6 +258,8 @@ def _draw(tx, now, cid, rid, owner, enabled, limit=None):
     # Customers see only their own entitlements and whether gifts remain.
     if owner:
         out['available'] = available
+        if rid is None:
+            out['inventory'] = _inventory(taken)
     if prior:
         out['result'] = _public(prior)
     return out
@@ -276,7 +287,8 @@ def handle(engine, actor, data, *, owner=False, enabled=False):
                 tx.do("""UPDATE scma_ny2027_spin_v2 SET claimed_at=?,claimed_by=?
                          WHERE id=? AND claimed_at IS NULL""", db.now(), actor, data['id'])
             rows = tx.rows('SELECT * FROM scma_ny2027_spin_v2 ORDER BY at DESC,id')
-            return dict(owner=True, winners=[dict(_public(r), cid=r['cid']) for r in rows])
+            return dict(owner=True, inventory=_inventory({r['slot'] for r in rows}),
+                        winners=[dict(_public(r), cid=r['cid']) for r in rows])
     rid = data.get('requestId')
     with db.tx() as tx:
         cached = _draw(tx, db.now(), actor, rid, owner, enabled)

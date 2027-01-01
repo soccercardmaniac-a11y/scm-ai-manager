@@ -115,7 +115,39 @@ class NewYear(TestCase):
         self.api.unavailable = True
         status = self.call('99',manager=True)
         self.assertEqual((status['available'],status['remaining'],status['owner']), (200,0,True))
+        self.assertEqual(status['inventory'], dict(capacity=200, opened=0, available=200,
+                         prizes={key:dict(total=n,left=n) for key,n in ny.STOCK.items()}))
         self.assertFalse(self.api.reads)
+
+    def test_owner_inventory_counts_opened_prizes_once_even_after_claim_or_retry(self):
+        with patch.object(ny.secrets,'choice',side_effect=[1,3,5,19]):
+            for uid in ('55','56','57','58'):
+                token = secrets.token_hex(16)
+                first = self.spin(uid, token)
+                self.assertNotIn('inventory', first)
+                self.assertEqual(first, self.spin(uid, token))
+                self.assertNotIn('inventory', self.call(uid))
+        snapshot = self.call('99',manager=True)
+        counts = snapshot['inventory']
+        self.assertEqual(counts, dict(capacity=200,opened=4,available=196,
+                         prizes={k:dict(total=n,left=n-1) for k,n in ny.STOCK.items()}))
+        self.assertEqual(snapshot['available'],counts['available'])
+        self.assertEqual(self.call('99','winners',manager=True)['inventory'],counts)
+        claim=self.call('99','claim',manager=True,id=first['result']['id'])
+        self.assertEqual(claim['inventory'],counts)
+        self.now = ny.END
+        self.assertEqual(self.call('99',manager=True)['inventory'],counts)
+        self.assertNotIn('inventory', self.call(None))
+        self.assertNotIn('inventory', self.call('57'))
+
+    def test_inventory_requires_verified_owner(self):
+        with self.assertRaisesRegex(Stop, 'session'):
+            self.call(None,manager=True)
+        for args in (dict(inventory=True),dict(owner=True),dict(available=123)):
+            with self.assertRaisesRegex(Stop, 'invalid'):
+                self.call('55',**args)
+        self.assertNotIn('inventory', self.call('55',on=False))
+        self.assertNotIn('inventory', self.call(None,on=False))
 
     def test_only_manager_sees_inventory_and_no_forged_fields(self):
         self.assertNotIn('available',self.spin('51'))
@@ -377,6 +409,9 @@ class NewYear(TestCase):
         self.assertEqual(self.call(None)['phase'],'soldout')
         self.assertNotIn('available',self.call(None))
         self.assertEqual(self.call('99',manager=True)['available'],0)
+        inventory=self.call('99',manager=True)['inventory']
+        self.assertEqual(inventory['opened'],inventory['capacity'])
+        self.assertTrue(all(r['left']==0 for r in inventory['prizes'].values()))
         winners = self.call('91','winners',manager=True)['winners']
         self.assertEqual(len(set(r['id'] for r in winners)),200)
         self.assertEqual(len(set(r['cid'] for r in winners)),200)

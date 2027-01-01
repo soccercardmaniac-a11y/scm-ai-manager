@@ -24,7 +24,11 @@
  @media(hover:hover){a:hover svg{transform:translateY(-4px) rotate(4deg)}button:hover:after{background:#9e101b}}
  @media(max-width:767px){:host{left:calc(10px + env(safe-area-inset-left,0px));bottom:calc(74px + env(safe-area-inset-bottom,0px))}svg{width:64px;height:63px}span{padding:5px 10px;font-size:12px}button{top:-10px;right:-11px}}
  @media(max-height:430px){svg{width:54px;height:52px}}
- @media(prefers-reduced-motion:no-preference){.star{transform-box:fill-box;transform-origin:center;animation:glint 1.9s ease-in-out 3}.late{animation-delay:.5s}@keyframes glint{50%{opacity:.6;transform:scale(.69)}}}
+ @media(prefers-reduced-motion:no-preference){
+ :host([data-open]) a{animation:welcome 1.55s ease-in-out 3}
+ :host([data-open]) a:hover,:host([data-open]) a:focus-visible{animation:none}
+ @keyframes welcome{0%,100%{transform:translateY(0)}50%{transform:translateY(-7px)}}
+ .star{transform-box:fill-box;transform-origin:center;animation:glint 1.9s ease-in-out 3}.late{animation-delay:.5s}@keyframes glint{50%{opacity:.6;transform:scale(.69)}}}
  </style>
  <a>
  <svg viewBox="0 0 88 86" aria-hidden="true" focusable="false">

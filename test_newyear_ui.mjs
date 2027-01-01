@@ -174,3 +174,48 @@ test('Voucher receipts link to the account without putting the code in the URL',
  assert.equal(links[0].textContent,'Mã giảm giá của tôi');
  $.cleanup()
 });
+test('Owner inventory and isolated demonstration do not issue packs or touch the live stock',async()=>{
+ const calls=[];
+ const inv={capacity:200,opened:4,available:196,prizes:{
+  box:{left:1,total:1},packs:{left:1,total:2},top:{left:9,total:10},v10:{left:185,total:187}}};
+ const $=await fixture({logged:true,api:async op=>{
+  calls.push(op);
+  return {...initial,owner:true,available:196,inventory:inv,limit:0,remaining:0}
+ }});
+ try{
+  assert.equal($('.overview').hidden,false);
+  assert.deepEqual($('.totals').nodes.map(n=>n.nodes[1].textContent),['4','196','196']);
+  assert.equal($('.balance').nodes[1].nodes[1].textContent,'Còn 1 / 2');
+  assert.equal($('.owner-demo').hidden,false);
+  await $('.owner-demo').onclick();
+  assert.equal($('dialog').open,true);
+  assert.equal($('.celebrate h2').textContent,'Kết quả mở thử');
+  assert.equal($('.winning').hidden,true);assert.equal($('.open-pack').disabled,true);
+  assert.deepEqual(calls,['status']);
+  $('dialog').close();
+  await $('.refresh-stock').onclick();
+  assert.deepEqual(calls,['status','status']);
+ }finally{$.cleanup()}
+});
+test('No admin figures or simulated button for a regular account',async()=>{
+ const calls=[];
+ const $=await fixture({logged:true,api:async op=>{calls.push(op);return {...initial,owner:false}}});
+ assert.equal($('.overview').hidden,true);assert.equal($('.owner-demo').hidden,true);
+ await $('.owner-demo').onclick();await $('.refresh-stock').onclick();
+ assert.deepEqual(calls,['status']);$.cleanup()
+});
+test('The centre stage moves the same pack, then restores it before showing the result',async()=>{
+ const $=await fixture({preview:true});
+ const stage=$('.reveal-stage'),place=$('.pack-place'),pack=$('.pack');
+ place.getBoundingClientRect=()=>({height:320});
+ place.append=n=>{n.parentNode=place};stage.prepend=n=>{n.parentNode=stage};
+ pack.parentNode=place;
+ const opening=$('.open-pack').onclick();
+ await new Promise(done=>setImmediate(done));
+ assert.equal(stage.open,true);assert.equal(pack.parentNode,stage);
+ assert.equal(place.style.minHeight,'320px');assert.equal(pack['data-open'],'yes');
+ assert.notEqual($('dialog').open,true);
+ stage.oncancel({preventDefault(){}});await opening;
+ assert.equal(stage.open,false);assert.equal(pack.parentNode,place);
+ assert.equal($('dialog').open,true);$.cleanup()
+});
