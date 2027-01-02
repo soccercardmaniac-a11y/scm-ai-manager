@@ -140,6 +140,39 @@ class Campaign(unittest.TestCase):
         self.assertEqual(list_mine(self.app,'421234')['items'][0]['code'],mock_codes.CODE)
         self.assertFalse(list_mine(self.app,'421235')['items'])
 
+    def test_throttled_child_recovers_once_without_another_rule(self):
+        self.p.fail[2]=429
+        self.call('spin',requestId='a'*32)
+        self.p.sample=[dict(id=42,title=mock_codes.CODE)]
+        promo.reconcile(self.app)
+        self.assertEqual(len(self.p.writes),2)
+        self.now+=45
+        promo.reconcile(self.app)
+        promo.reconcile(self.app)
+        self.assertEqual(len(self.p.writes),3)
+        self.assertEqual(self.p.writes[1],self.p.writes[2])
+        self.assertEqual(list_mine(self.app,'421234')['items'][0]['state'],'active')
+
+    def test_audited_empty_rule_is_scoped_and_cannot_repeat_after_timeout(self):
+        self.now=ny.START+60
+        self.p.fail[2]=OSError('unknown')
+        self.call('spin',requestId='a'*32)
+        self.p.sample=[dict(id=42,title=mock_codes.CODE)]
+        with self.app.db.tx() as tx:
+            # Simulate legacy intent from before per-attempt tracking.
+            tx.do('DELETE FROM scma_ny2027_attach_status_d2')
+        self.now+=7200
+        promo.reconcile(self.app)
+        self.assertEqual(len(self.p.writes),2)
+        with patch.object(promo,'_EMPTY_AT_AUDIT',{'42'}):
+            self.p.fail[3]=OSError('unknown')
+            promo.reconcile(self.app)
+            self.now+=300
+            promo.reconcile(self.app)
+        self.assertEqual(len(self.p.writes),3)
+        self.assertEqual(self.p.writes[1],self.p.writes[2])
+        self.assertNotIn('code',list_mine(self.app,'421234')['items'][0])
+
     def test_uncertain_child_write_allows_read_only_recovery(self):
         self.p.fail[2]=OSError('timeout')
         self.call('spin',requestId='a'*32)

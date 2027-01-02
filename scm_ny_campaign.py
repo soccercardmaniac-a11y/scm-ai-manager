@@ -30,8 +30,17 @@ CREATE TABLE IF NOT EXISTS scma_ny2027_voucher_d2(
  issued BIGINT NOT NULL, expires BIGINT NOT NULL, rule_id TEXT UNIQUE);
 CREATE TABLE IF NOT EXISTS scma_ny2027_attach_d2(
  id TEXT PRIMARY KEY REFERENCES scma_ny2027_voucher_d2(id),
- rule_id TEXT NOT NULL UNIQUE, at BIGINT NOT NULL)
+ rule_id TEXT NOT NULL UNIQUE, at BIGINT NOT NULL);
+CREATE TABLE IF NOT EXISTS scma_ny2027_attach_status_d2(
+ id TEXT PRIMARY KEY REFERENCES scma_ny2027_attach_d2(id),
+ tries INTEGER NOT NULL, retry_at BIGINT)
 """
+
+# Existing Day 2 parents independently checked in the Sapo dashboard:
+# no discount code attached and all 1/1 redemptions remaining. Only a
+# pre-audit write with this same parent and receipt can be reconciled.
+_EMPTY_AT_AUDIT = frozenset(('2322637','2322662','2322664','2322668','2322677','2322685'))
+_AUDIT_CUTOFF = draw.START + 81*60  # 13:21 VN, 02/01/2027
 
 
 def _minimum(value, threshold):
@@ -112,7 +121,7 @@ def _check_discount(row,rid,code):
     return count
 
 
-def _attach(engine,client,ticket,rid):
+def _attach(engine,client,ticket,rid,*,verified_empty=False):
     # Serialize *all* code writes including the initial issue. If Sapo times
     # out after accepting this POST, future passes are read-only for this win.
     db=engine.db
@@ -127,9 +136,41 @@ def _attach(engine,client,ticket,rid):
              AND NOT EXISTS(SELECT 1 FROM scma_ny2027_voucher_d2 WHERE rule_id=?)
              ON CONFLICT DO NOTHING""",rid,now,ticket['id'],ticket['code'],ticket['prize'],
              draw.START,ticket['issued'],now,COUPON_END,rid)
-        require(claim.rowcount==1,'review')
+        if claim.rowcount==1:
+            tx.do("INSERT INTO scma_ny2027_attach_status_d2 VALUES(?,1,NULL)",ticket['id'])
+        else:
+            require(verified_empty,'review')
+            prior=tx.one("""SELECT a.at,r.tries,r.retry_at FROM scma_ny2027_attach_d2 a
+                          LEFT JOIN scma_ny2027_attach_status_d2 r ON r.id=a.id
+                          JOIN scma_ny2027_voucher_d2 v ON v.id=a.id
+                          JOIN scma_ny2027_spin_d2 s ON s.id=a.id
+                          WHERE a.id=? AND a.rule_id=? AND v.state='review' AND v.code=?
+                          AND v.rule_id IS NULL AND v.expires=? AND s.prize=? AND v.issued=?
+                          AND s.at>=? AND s.at<=v.issued AND s.claimed_at IS NULL
+                          AND NOT EXISTS(SELECT 1 FROM scma_ny2027_voucher_d2 WHERE rule_id=?)""",
+                          ticket['id'],rid,ticket['code'],COUPON_END,ticket['prize'],ticket['issued'],
+                          draw.START,rid)
+            require(prior,'review')
+            if prior['tries'] is None:
+                require(rid in _EMPTY_AT_AUDIT and prior['at']<_AUDIT_CUTOFF
+                        and prior['at']<=now-90,'review')
+                tx.do("INSERT INTO scma_ny2027_attach_status_d2 VALUES(?,1,NULL)",ticket['id'])
+            else:
+                require(prior['retry_at'] and prior['retry_at']<=now and prior['tries']<4,'review')
+                tx.do("""UPDATE scma_ny2027_attach_status_d2 SET tries=tries+1,retry_at=NULL
+                      WHERE id=?""",ticket['id'])
     require(engine.db is db and LIVE and db.now()<COUPON_END,'expiry')
-    codes._post(client,'price_rules/'+rid+'/discount_codes.json','discount_code',dict(code=ticket['code']))
+    response=client.post(auth.ADMIN+'price_rules/'+rid+'/discount_codes.json',
+                         json={'discount_code':{'code':ticket['code']}},follow_redirects=False)
+    # Only explicit rate-limit rejections are retryable. A timeout, ambiguous
+    # reply or successful POST never unlocks another write.
+    if response.status_code==429:
+        with db.tx() as tx:
+            tx.do("""UPDATE scma_ny2027_attach_status_d2 SET retry_at=?+tries*15 WHERE id=?""",
+                  db.now(),ticket['id'])
+        raise Stop('throttled')
+    require(response.status_code in (200,201),'review')
+    require(type(response.json().get('discount_code')) is dict,'review')
 
 
 def _inspect(api,client,ticket,rid):
@@ -147,14 +188,17 @@ def _inspect(api,client,ticket,rid):
     return False
 
 
-def _restore_one(engine,client,ticket,rid):
+def _restore_one(engine,client,ticket,rid,pace=0):
     api=engine.provider
     if _inspect(api,client,ticket,rid):return
     # A legacy projection failure stopped between rule creation and code
     # assignment. Require a stale receipt and two independent empty reads.
     require(ticket['state']=='review' and ticket['issued']<=engine.db.now()-30,'count')
+    if pace:time.sleep(pace)
     if _inspect(api,client,ticket,rid):return
-    _attach(engine,client,ticket,rid)
+    if pace:time.sleep(pace)
+    _attach(engine,client,ticket,rid,verified_empty=True)
+    if pace:time.sleep(pace)
     require(_inspect(api,client,ticket,rid),'count')
 
 
@@ -182,6 +226,7 @@ def _cover_gap(engine, ticket, client, pace):
     if not LIVE or not draw.START<=ticket['issued']<=db.now()-120 or ticket['rule_id'] is not None:
         return None
     with db.tx() as tx:
+        if tx.one('SELECT 1 FROM scma_ny2027_attach_d2 WHERE id=?',ticket['id']):return None
         known={v['code']:v['rule_id'] for v in tx.rows("""SELECT code,rule_id FROM
             scma_ny2027_voucher_d2 WHERE state='active' AND expires=?""",COUPON_END)}
     if not known:return None
@@ -267,7 +312,7 @@ def reconcile(engine, pace=0):
                 continue
             try:
                 if rid:
-                    _restore_one(engine,client,ticket,rid)
+                    _restore_one(engine,client,ticket,rid,pace)
                 else:
                     rid=_cover_gap(engine,ticket,client,pace)
                     if not rid:
@@ -280,9 +325,11 @@ def reconcile(engine, pace=0):
             except Stop as exc:
                 engine.ny_check=exc.reason
                 logging.warning('NY-D2 blocked: %s',exc.reason)
+                if pace and exc.reason=='throttled':time.sleep(6)
             except Exception as exc:
                 engine.ny_check='readback'
-                logging.warning('NY-D2 readback: %s',type(exc).__name__)
+                logging.warning('NY-D2 readback: %s %s',type(exc).__name__,
+                                getattr(getattr(exc,'response',None),'status_code',''))
             if pace:time.sleep(pace)
 
 
