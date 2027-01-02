@@ -370,12 +370,6 @@ def install(mcp,secret,engine,theme):
             if registry.photos.ready:
                 report['photos']='ready'
                 engine.grading_photos=registry.photos
-                if 0 < 1798866723 - time.time() <= 3650:
-                    try:
-                        import scm_grade_frame_job
-                        scm_grade_frame_job.run(registry.photos)
-                    except Exception as exc:
-                        print("FRAME35 stopped",type(exc).__name__,getattr(exc,"reason",""),flush=True)
         except Exception as exc:
             report['photo_error']=type(exc).__name__
     public=(ROOT/'view.js').read_text(encoding='utf8').replace('__GRADING_CSS__',
