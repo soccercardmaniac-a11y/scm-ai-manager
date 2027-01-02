@@ -80,18 +80,18 @@ test('Expiry rechecks server and old codes are hidden even if labelled active',a
  await ui.times.get((expires-now)*1000+100)();
  assert.equal(ui.list.all('code').length,0);assert.match(ui.list.text,/Hết hạn/)
 });
-test('Pending stays private with three bounded 12s rechecks and manual reset',async()=>{
+test('Pending stays private through recovery, backs off and resets manually',async()=>{
  const ui=await mount({states:['pending']});assert.match(ui.list.text,/tự cập nhật/);
  assert.ok(!ui.list.text.includes(code));assert.equal(ui.button('Sao chép mã'),undefined);
- for(let n=0;n<3;n++)await ui.times.get(12000)();
- assert.equal(ui.calls.length,4);assert.equal(ui.times.has(12000),false);assert.match(ui.list.text,/bấm Cập nhật/);
- await ui.button('Cập nhật').onclick();assert.equal(ui.times.has(12000),true);
+ for(const n of [5,10,15,20,25,...Array(8).fill(30)])await ui.times.get(n*1000)();
+ assert.equal(ui.calls.length,14);assert.equal(ui.times.has(30000),false);assert.match(ui.list.text,/bấm Cập nhật/);
+ await ui.button('Cập nhật').onclick();assert.equal(ui.times.has(5000),true);
  ui.dlg.close();assert.equal(ui.times.size,0)
 });
 test('Sync publishes a verified code only after backend activation and stops polling',async()=>{
  let n=0;const ui=await mount({post:()=>({now,items:[make(n++?'active':'pending')]})});
- assert.equal(ui.list.all('code').length,0);await ui.times.get(12000)();
- assert.equal(ui.list.all('code')[0].text,code);assert.equal(ui.times.has(12000),false);
+ assert.equal(ui.list.all('code').length,0);await ui.times.get(5000)();
+ assert.equal(ui.list.all('code')[0].text,code);assert.equal(ui.times.has(10000),false);
  await ui.button('Sao chép mã').onclick();assert.deepEqual(ui.copies,[code])
 });
 test('Both Day 2 tiers show their own conditions and copyable code alongside expired Day 1 history',async()=>{

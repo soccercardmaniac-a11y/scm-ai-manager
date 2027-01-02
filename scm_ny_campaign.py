@@ -3,13 +3,14 @@ from pathlib import Path
 import re
 import secrets
 import time
+import logging
 
 from starlette.responses import Response
 import scm_identity as auth
 import scm_newyear as draw
 import scm_ny_stack as gifts
 import scm_offer_codes as codes
-from scm_evidence import canonical_id, vnd, instant
+from scm_evidence import canonical_id, instant
 from scm_identity import require, Stop
 
 # Independent of auctions and deposits. The clock gate is server-side.
@@ -26,8 +27,31 @@ CREATE TABLE IF NOT EXISTS scma_ny2027_voucher_v2(
 CREATE TABLE IF NOT EXISTS scma_ny2027_voucher_d2(
  id TEXT PRIMARY KEY REFERENCES scma_ny2027_spin_d2(id),
  code TEXT NOT NULL UNIQUE, state TEXT NOT NULL CHECK(state IN ('issuing','review','active')),
- issued BIGINT NOT NULL, expires BIGINT NOT NULL, rule_id TEXT UNIQUE)
+ issued BIGINT NOT NULL, expires BIGINT NOT NULL, rule_id TEXT UNIQUE);
+CREATE TABLE IF NOT EXISTS scma_ny2027_attach_d2(
+ id TEXT PRIMARY KEY REFERENCES scma_ny2027_voucher_d2(id),
+ rule_id TEXT NOT NULL UNIQUE, at BIGINT NOT NULL)
 """
+
+
+def _minimum(value, threshold):
+    # An unbounded right endpoint can be explicit in a Sapo projection.
+    # Compare the exact integer, including any zero-only decimal extension.
+    if type(value) is not dict or set(value)-{'greater_than_or_equal_to','less_than_or_equal_to'}:
+        return False
+    lower=value.get('greater_than_or_equal_to')
+    return (value.get('less_than_or_equal_to') is None and type(lower) in (int,str,float)
+            and bool(re.fullmatch(rf'{threshold}(?:[.]0+)?',str(lower))))
+
+
+def _shape(x):
+    # Diagnostics show schema only. Never log a reservation, user or provider response.
+    if type(x) is dict:
+        return {k:_shape(v) for k,v in x.items() if re.fullmatch('[a-z_]{1,48}',k)}
+    if type(x) is list:return 'list:'+str(len(x))
+    if x is None:return 'null'
+    if re.fullmatch(r'[0-9]+(?:[.]0+)?',str(x)):return type(x).__name__+':integer'
+    return type(x).__name__
 
 
 def _exclusive(rule):
@@ -56,8 +80,9 @@ def _verify(rule, rid, code, start, end, prize):
     require(rule.get('customer_selection') == 'all', 'customers')
     _exclusive(rule)
     minimum=rule.get('prerequisite_subtotal_range')
-    require(type(minimum) is dict and set(minimum)=={'greater_than_or_equal_to'}
-            and vnd(minimum['greater_than_or_equal_to'])==threshold, 'minimum')
+    if not _minimum(minimum,threshold):
+        logging.warning('NY-D2 minimum rejected: %s',_shape(minimum))
+        raise Stop('minimum')
     require(draw.START<=start<end==COUPON_END,'expiry')
     stamps = [instant(rule[k]) for k in ('starts_at','starts_on') if rule.get(k)]
     require(stamps and all(start-59 <= v <= start+59 and draw.START <= v < end for v in stamps), 'start')
@@ -65,7 +90,9 @@ def _verify(rule, rid, code, start, end, prize):
     require(ends and all(v==end for v in ends), 'expiry')
     for k, val in rule.items():
         if k!='prerequisite_subtotal_range' and k.startswith(('entitled_', 'prerequisite_')):
-            require(val in (None, [], {}), 'minimum' if k.startswith('prerequisite_') else 'scope')
+            if val not in (None, [], {}):
+                logging.warning('NY-D2 unexpected condition: %s',_shape({k:val}))
+                raise Stop('minimum' if k.startswith('prerequisite_') else 'scope')
 
 
 def _check_discount(row,rid,code):
@@ -85,15 +112,50 @@ def _check_discount(row,rid,code):
     return count
 
 
-def _restore_one(api, client, ticket, rid):
+def _attach(engine,client,ticket,rid):
+    # Serialize *all* code writes including the initial issue. If Sapo times
+    # out after accepting this POST, future passes are read-only for this win.
+    db=engine.db
+    with db.tx() as tx:
+        now=db.now()
+        require(LIVE and draw.START<=now<COUPON_END-5,'expiry')
+        claim=tx.do("""INSERT INTO scma_ny2027_attach_d2(id,rule_id,at)
+             SELECT v.id,?,? FROM scma_ny2027_voucher_d2 v JOIN scma_ny2027_spin_d2 s ON s.id=v.id
+             WHERE v.id=? AND v.code=? AND s.prize=? AND s.claimed_at IS NULL
+             AND v.state IN ('review','issuing') AND v.rule_id IS NULL
+             AND s.at>=? AND s.at<=v.issued AND v.issued=? AND v.issued<=? AND v.expires=?
+             AND NOT EXISTS(SELECT 1 FROM scma_ny2027_voucher_d2 WHERE rule_id=?)
+             ON CONFLICT DO NOTHING""",rid,now,ticket['id'],ticket['code'],ticket['prize'],
+             draw.START,ticket['issued'],now,COUPON_END,rid)
+        require(claim.rowcount==1,'review')
+    require(engine.db is db and LIVE and db.now()<COUPON_END,'expiry')
+    codes._post(client,'price_rules/'+rid+'/discount_codes.json','discount_code',dict(code=ticket['code']))
+
+
+def _inspect(api,client,ticket,rid):
     path='price_rules/'+rid
     rule=api.read(client,path+'.json')['price_rule']
     code=ticket['code']
     _verify(rule,rid,code,ticket['issued'],ticket['expires'],ticket['prize'])
     found=api.read(client,path+'/discount_codes.json')['discount_codes']
-    require(type(found) is list and len(found)==1,'count')
-    _check_discount(found[0],rid,code)
-    return rid
+    require(type(found) is list and len(found)<=1,'count')
+    if found:
+        _check_discount(found[0],rid,code)
+        return True
+    require(not any(rule.get(k) for k in ('code','discount_code','discount_codes')), 'count')
+    require(rule.get('usage_count') in (None,0,'0') and rule.get('disabled') is not True,'uses')
+    return False
+
+
+def _restore_one(engine,client,ticket,rid):
+    api=engine.provider
+    if _inspect(api,client,ticket,rid):return
+    # A legacy projection failure stopped between rule creation and code
+    # assignment. Require a stale receipt and two independent empty reads.
+    require(ticket['state']=='review' and ticket['issued']<=engine.db.now()-30,'count')
+    if _inspect(api,client,ticket,rid):return
+    _attach(engine,client,ticket,rid)
+    require(_inspect(api,client,ticket,rid),'count')
 
 
 def _scan(api, client, wanted):
@@ -105,7 +167,9 @@ def _scan(api, client, wanted):
             name=rule.get('title')
             if name in wanted and canonical_id(rule.get('id')):
                 exact.setdefault(name,set()).add(canonical_id(rule['id']))
-        if len(rules)<250 or len(exact)==len(wanted):break
+        if len(rules)<250:break
+    else:raise Stop('listing')
+    require(all(len(v)==1 for v in exact.values()),'listing')
     return {k:next(iter(v)) for k,v in exact.items() if len(v)==1}
 
 
@@ -159,7 +223,7 @@ def _cover_gap(engine, ticket, client, pace):
         tx.do("UPDATE scma_ny2027_voucher_d2 SET state='review',issued=? WHERE id=?",now,ticket['id'])
     # Reuse the immutable reservation, including its expiry, and never spin again.
     # On any ambiguous response, future passes can only read this exact code.
-    return _issue(api,code,now,COUPON_END,ticket['prize'])
+    return _issue(engine,ticket['id'],code,now,COUPON_END,ticket['prize'])
 
 
 def reconcile(engine, pace=0):
@@ -185,7 +249,7 @@ def reconcile(engine, pace=0):
     with db.tx() as tx:
         rows=tx.rows("""SELECT v.*,s.prize FROM scma_ny2027_voucher_d2 v
           JOIN scma_ny2027_spin_d2 s ON s.id=v.id AND s.prize IN ('v30','v50')
-          WHERE s.at>=? AND s.at<? AND v.expires=? AND v.issued>=s.at
+          WHERE s.at>=? AND s.at<? AND v.expires=? AND v.issued>=s.at AND s.claimed_at IS NULL
           AND (v.state='review' OR (v.state='issuing' AND v.issued<?)) ORDER BY v.issued""",
           draw.START,draw.END,COUPON_END,now-90)
     if not rows:
@@ -203,7 +267,7 @@ def reconcile(engine, pace=0):
                 continue
             try:
                 if rid:
-                    _restore_one(api,client,ticket,rid)
+                    _restore_one(engine,client,ticket,rid)
                 else:
                     rid=_cover_gap(engine,ticket,client,pace)
                     if not rid:
@@ -215,8 +279,10 @@ def reconcile(engine, pace=0):
                       AND expires>?""",rid,ticket['id'],code,db.now())
             except Stop as exc:
                 engine.ny_check=exc.reason
-            except Exception:
+                logging.warning('NY-D2 blocked: %s',exc.reason)
+            except Exception as exc:
                 engine.ny_check='readback'
+                logging.warning('NY-D2 readback: %s',type(exc).__name__)
             if pace:time.sleep(pace)
 
 
@@ -232,9 +298,10 @@ def recovery_worker(engine):
     while LIVE and engine.db and draw.START<=engine.db.now()<COUPON_END:
         try:
             reconcile(engine,1.2)
-        except Exception:
+        except Exception as exc:
             engine.ny_check='provider'
-        time.sleep(60)
+            logging.warning('NY-D2 provider: %s',type(exc).__name__)
+        time.sleep(15 if getattr(engine,'ny_check','') in ('','checking') else 45)
 
 
 def _owner_report(engine):
@@ -247,7 +314,8 @@ def _owner_report(engine):
     return dict(ready=snap['ready'],total=snap['total'],check=why)
 
 
-def _issue(api, code, start, end, prize):
+def _issue(engine, reward, code, start, end, prize):
+    api=engine.provider
     amount, threshold = TERMS[prize]
     # Sapo enforces the minimum on eligible merchandise, not shipping.
     require(draw.START<=start<end==COUPON_END,'expiry')
@@ -275,7 +343,7 @@ def _issue(api, code, start, end, prize):
                 require(not any(value.get(k) for k in ('code','discount_code','discount_codes')),'review')
             return None
         if read() is None:
-            codes._post(client,sub,'discount_code',dict(code=code))
+            _attach(engine,client,dict(id=reward,code=code,prize=prize,issued=start),rid)
             require(read() is True,'review')
     return rid
 
@@ -295,8 +363,9 @@ def _reserve(engine, actor, reward):
         code = 'SCM27'+secrets.token_hex(9).upper()
         tx.do("INSERT INTO scma_ny2027_voucher_d2 VALUES(?,?,'issuing',?,?,NULL)",reward,code,now,COUPON_END)
     try:
-        rid=_issue(engine.provider,code,now,COUPON_END,spin['prize'])
-    except Exception:
+        rid=_issue(engine,reward,code,now,COUPON_END,spin['prize'])
+    except Exception as exc:
+        logging.warning('NY-D2 issue: %s',exc.reason if isinstance(exc,Stop) else type(exc).__name__)
         # No provider payload or voucher code in logs. Retain the unique
         # winning receipt so SCM can handle a pending issue manually.
         rid=None

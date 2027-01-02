@@ -68,6 +68,7 @@ function installMyCoupons({links,account,auth,post,t,en}){
  document.body.append(host);
  const labels={active:t('Còn hiệu lực','Available'),expired:t('Hết hạn','Expired'),used:t('Đã dùng','Used'),
   pending:t('Đang xử lý','Processing'),unknown:t('Chưa xác minh','Unconfirmed')};
+ const pendingDelays=[5,10,15,20,25,...Array(8).fill(30)];
  let active,timer,checks=0;
  function clear(){
   active?.abort();active=null;clearTimeout(timer);
@@ -93,7 +94,7 @@ function installMyCoupons({links,account,auth,post,t,en}){
   card.append(top,node('small',terms),
     node('small',t('Hạn dùng ','Expires ')+until+t(' (giờ Việt Nam)',' (Vietnam time)')));
   if(day2)card.append(node('small',t('Không áp dụng cùng các chương trình khuyến mãi khác.','Cannot be combined with other promotions.')));
-  if(state==='pending')card.append(node('p',checks<3?
+  if(state==='pending')card.append(node('p',checks<pendingDelays.length?
    t('SCM đang đồng bộ mã. Mục này sẽ tự cập nhật.','SCM is syncing your code. This list will refresh automatically.'):
    t('SCM vẫn đang đồng bộ mã. Bạn có thể bấm Cập nhật sau ít phút.','Your code is still syncing. Tap Refresh in a few minutes.'),'note'));
   if(state==='unknown')card.append(node('p',t('Chưa kiểm tra được mã đã dùng hay chưa.','We could not verify if this code has been used.'),'note'));
@@ -135,8 +136,9 @@ function installMyCoupons({links,account,auth,post,t,en}){
    list.replaceChildren(...items.map(i=>card(i,now)));
    if(!items.length)list.append(node('p',t('Bạn chưa có mã giảm giá. Mã từ pack lì xì sẽ tự lưu tại đây.','No discount codes yet. Codes from gift packs will appear here automatically.')));
    const next=Math.min(...items.filter(i=>i.expires>now&&i.state!=='used'&&i.state!=='expired').map(i=>i.expires));
-   if(checks<3&&next-now>12&&items.some(i=>i.state==='pending'&&i.expires>now)){
-    timer=setTimeout(()=>{checks++;return load()},12000)
+   const wait=pendingDelays[checks];
+   if(wait&&next-now>wait&&items.some(i=>i.state==='pending'&&i.expires>now)){
+    timer=setTimeout(()=>{checks++;return load()},wait*1000)
    }else if(Number.isFinite(next))timer=setTimeout(load,Math.min(2147483647,(next-now)*1000+100))
   }catch(e){
    if(req!==active)return;

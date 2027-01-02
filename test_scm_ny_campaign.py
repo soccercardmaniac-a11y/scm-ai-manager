@@ -122,6 +122,37 @@ class Campaign(unittest.TestCase):
         self.assertNotIn('code',a['result'])
         self.assertEqual(a['result']['voucherState'],'review')
 
+    def test_empty_parent_recovery_reuses_the_same_reservation_once(self):
+        self.p.before={'prerequisite_subtotal_range':None}
+        self.call('spin',requestId='a'*32)
+        self.p.sample=[dict(id=42,title=mock_codes.CODE)]
+        self.now+=120
+        for val in (None,{'greater_than_or_equal_to':149999},
+                    {'greater_than_or_equal_to':150000,'less_than_or_equal_to':200000}):
+            self.p.before={'prerequisite_subtotal_range':val}
+            promo.reconcile(self.app)
+            self.assertEqual(len(self.p.writes),1)
+        self.p.before={'prerequisite_subtotal_range':dict(greater_than_or_equal_to='150000.0000',
+                                                          less_than_or_equal_to=None)}
+        promo.reconcile(self.app)
+        promo.reconcile(self.app)
+        self.assertEqual(len(self.p.writes),2)
+        self.assertEqual(list_mine(self.app,'421234')['items'][0]['code'],mock_codes.CODE)
+        self.assertFalse(list_mine(self.app,'421235')['items'])
+
+    def test_uncertain_child_write_allows_read_only_recovery(self):
+        self.p.fail[2]=OSError('timeout')
+        self.call('spin',requestId='a'*32)
+        self.p.sample=[dict(id=42,title=mock_codes.CODE)]
+        self.now+=180
+        promo.reconcile(self.app)
+        self.assertEqual(len(self.p.writes),2)
+        self.assertNotIn('code',list_mine(self.app,'421234')['items'][0])
+        self.p.vouchers=[self.p.voucher(mock_codes.CODE)]
+        promo.reconcile(self.app)
+        self.assertEqual(len(self.p.writes),2)
+        self.assertEqual(list_mine(self.app,'421234')['items'][0]['state'],'active')
+
     def test_higher_tier_is_verified_against_its_own_receipt(self):
         with patch.object(ny.secrets,'choice',return_value=4):
             out=self.call('spin',requestId='a'*32)
