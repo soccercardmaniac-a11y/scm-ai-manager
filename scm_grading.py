@@ -370,12 +370,6 @@ def install(mcp,secret,engine,theme):
             if registry.photos.ready:
                 report['photos']='ready'
                 engine.grading_photos=registry.photos
-                if 0 < 1798863398 - time.time() <= 3600:
-                    try:
-                        import scm_jan_grade_job
-                        scm_jan_grade_job.run(registry.photos)
-                    except Exception as exc:
-                        print("JAN02MEDIA stopped",type(exc).__name__,getattr(exc,"reason",""),flush=True)
         except Exception as exc:
             report['photo_error']=type(exc).__name__
     public=(ROOT/'view.js').read_text(encoding='utf8').replace('__GRADING_CSS__',
