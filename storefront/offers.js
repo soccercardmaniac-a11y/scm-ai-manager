@@ -78,7 +78,9 @@ root.append(node('style',`
  .cta{width:100%;border:1.5px solid var(--primary);font-size:16px;min-height:48px}
  .launch{display:grid;justify-items:center;gap:2px;margin:12px 0}.inline{margin:auto}
  .price-note{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;padding:10px 12px;border-radius:10px;background:#eff7ff;color:#163e68;font-weight:600}
- .price-note span{display:inline-block;max-width:100%}
+ .price-note strong{display:block;font-weight:700}
+ .price-note span{display:block;font-weight:400;text-wrap:pretty}
+ .price-note a{color:var(--primary);font-weight:600;text-decoration:underline;text-underline-offset:2px}
  .price-note svg{flex:none;color:var(--primary)}
  .danger{color:#a32535}.danger.main{color:white;background:#a32535;border-color:#a32535}
  :focus-visible{outline:3px solid #07a1cb;outline-offset:2px}
@@ -945,9 +947,12 @@ function productButton(){
   adjust()
  };
  const priceNote=node('p',null,'price-note');
- const priceText=node('div');
- priceText.append(node('span',t('Thẻ hiện đã ở mức giá tốt,','This card is already priced to sell.')),' ',
-                  node('span',t('không nhận trả giá.','The price is firm.')));
+ const priceText=node('span'),contact=node('span');
+ const fanpage=node('a',t('fanpage SCM Hobby Store','SCM Hobby Store on Facebook'));
+ fanpage.href='https://www.facebook.com/scmhobbystore';
+ fanpage.target='_blank';fanpage.rel='noopener noreferrer';
+ contact.append(t('Liên hệ ','Contact '),fanpage,t(' để nhận thêm thông tin.',' for more information.'));
+ priceText.append(node('strong',t('Thẻ hiện chưa nhận trả giá.','This card is not currently open to offers.')),contact);
  priceNote.append(icon('tag'),priceText);
  let allowed=false,fixedCard=false,request,checked=0;
  cta.hidden=hint.hidden=priceNote.hidden=true;

@@ -510,16 +510,21 @@ test('In-stock low value preorders can receive 1 VND. No privileged shortcut for
  assert.equal(await concealed.button('Trả giá').count(),0)
 });
 test('Fixed price cards show the price note to guests and members only for in-stock variants',async t=>{
- const label='Thẻ hiện đã ở mức giá tốt, không nhận trả giá.';
+ const label='Thẻ hiện chưa nhận trả giá.';
  for(const guest of [true,false]){
   const {page,button,text,calls}=await start(t,{guest,width:guest?320:1280,title:'Single',policy:{enabled:false,fixedCard:true}});
   await text(label).waitFor();
+  await text('Liên hệ fanpage SCM Hobby Store để nhận thêm thông tin.').waitFor();
+  const pageLink=page.getByRole('link',{name:'fanpage SCM Hobby Store',exact:true});
+  assert.equal(await pageLink.getAttribute('href'),'https://www.facebook.com/scmhobbystore');
+  assert.equal(await pageLink.getAttribute('rel'),'noopener noreferrer');
   assert.equal(await page.locator('.launch .cta:visible').count(),0);
   assert.equal(await button('Trả giá của tôi').count(),guest?0:1);
   assert.equal(await button('Mua ngay').isEnabled(),true);
   assert.equal(await text(label).evaluate(e=>e.getBoundingClientRect().right<=innerWidth),true);
   await page.locator('select').selectOption('111');
   await text(label).waitFor({state:'hidden'});
+  assert.equal(await pageLink.isVisible(),false);
   await page.locator('select').selectOption('222');
   await text(label).waitFor();
   assert.deepEqual(calls,[])
