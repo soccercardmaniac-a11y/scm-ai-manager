@@ -107,6 +107,21 @@ class ShippingOrders(unittest.TestCase):
         self.order['fulfillments'][0]['tracking_number']='https://invalid.example'
         self.assertEqual(self.show()['tracking'],'')
 
+    def test_carrier_projection_only(self):
+        f=dict(status='success',shipment_status='pending',tracking_company='Chuẩn',
+               tracking_number='SPXVN00000000000C',order_id=self.order['id'])
+        self.order.update(fulfillment_status='fulfilled',fulfillments=[f])
+        self.assertEqual(shipping._project(self.order)['_stage'],'')
+        self.assertEqual(shipping._project(self.order)['_carrier'],'SPX Express')
+        for key in ('shipping_status','delivery_status','tracking_status'):
+            f[key]='delivering'
+            self.assertEqual(shipping._project(self.order)['_stage'],'transit')
+            self.assertEqual(shipping.shipment_stage(self.order),'')
+            del f[key]
+        f.update(order_id=987654321,shipment_status='delivered')
+        self.assertEqual(shipping._project(self.order)['_stage'],'')
+        self.assertEqual(shipping._project(self.order)['_tracking'],'')
+
     def test_spx_links_use_valid_code_and_never_forward_sapo_urls(self):
         self.order.update(fulfillment_status='fulfilled',fulfillments=[dict(status='success',
               tracking_numbers=['VN-1001'],tracking_company='SPX Express',tracking_url='https://invalid.example')])
