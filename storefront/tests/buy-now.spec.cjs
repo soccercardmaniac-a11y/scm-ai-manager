@@ -32,7 +32,7 @@ const detail=`<h1 class="title-product">SCM 101</h1><div id="scm-offers" data-pr
  <div class="btn-mua button_actions"><button class="btn-cart" type="submit">Thêm vào giỏ hàng</button></div>
  <div class="btn-mua"><button class="btn-buy-now" type="button" onclick="location.assign('/checkout')">Mua ngay</button></div></div></form>`;
 const line=(variant_id,quantity,product_id=101)=>({variant_id,quantity,product_id});
-async function setup(t,width,path,html,{catalog=rows,items=[],lostReply=false,rejected=false,guest=false}={}){
+async function setup(t,width,path,html,{catalog=rows,items=[],lostReply=false,rejected=false,guest=false,gearHtml=''}={}){
  const browser=await chromium.launch({executablePath:process.env.SCM_CHROMIUM||undefined});
  t.after(()=>browser.close());
  const page=await browser.newPage({viewport:{width,height:900}}),errors=[],calls=[];
@@ -43,6 +43,7 @@ async function setup(t,width,path,html,{catalog=rows,items=[],lostReply=false,re
   const req=r.request(),url=new URL(req.url()),p=url.pathname;
   if(req.isNavigationRequest())return r.fulfill({contentType:'text/html',body:p===path?body:'<body>Cart</body>'});
   if(p==='/scm/collect'&&req.method()==='GET')return r.fulfill({headers:{'access-control-allow-origin':'*'},json:catalog});
+  if(p==='/accessories'&&gearHtml)return r.fulfill({contentType:'text/html',body:gearHtml});
   if(p==='/cart.js'&&req.method()==='GET'){
    calls.push('read');
    return r.fulfill({json:{total_price:35000*items.reduce((n,x)=>n+x.quantity,0),item_count:items.reduce((n,x)=>n+x.quantity,0),items}})
@@ -266,4 +267,20 @@ test('An added single stays available for Buy now without adding another unit',a
  await checkRetail(page,101);
  await form.locator('.sx-buy-now').click();await page.waitForURL('https://example.test/cart#buy-now-201-1');
  assert.deepEqual(calls,['read',{variantId:'201',quantity:'1'},'read','read'])
+});
+test('Sapo colour promotion is the same in the native tile and the variant picker',async t=>{
+ const html=nativeListing([accessory]).replace('<div class="s-info">','<div class="s-info"><div class="s-cost">27.000₫ <del>35.000₫</del></div>');
+ const {page,calls}=await setup(t,375,'/accessories',html,{catalog:[accessory]});
+ const dialog=await openChoice(page,accessory.id,'.sx-buy-now');
+ assert.match(await dialog.locator('option[value="223"]').innerText(),/27.000₫/);
+ assert.deepEqual(calls,[])
+});
+test('Sale on a home shelf matches the storefront and preserves the variant id',async t=>{
+ const gearHtml='<article class="s-tile"><a href="/card-113"><div class="s-cost">27.000₫ <del>35.000₫</del></div></a></article>';
+ const {page,calls}=await setup(t,375,'/','<section class="sc-retail"></section>',{catalog:[accessory],gearHtml});
+ await page.locator('.sx-cost b').filter({hasText:'27.000₫'}).waitFor();
+ const dialog=await openChoice(page,accessory.id,'.sx-buy-now');
+ await dialog.locator('select').selectOption('223');
+ assert.equal(await dialog.locator('b').innerText(),'27.000₫');
+ assert.deepEqual(calls,[])
 });

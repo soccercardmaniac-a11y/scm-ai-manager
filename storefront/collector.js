@@ -235,6 +235,49 @@ function besideClock(clock,seconds){
  const group=el(clock.tagName==='DIV'?'div':'span','','sx-bid-times');
  clock.replaceWith(group);group.append(clock,bidEnd(seconds))
 }
+// Sapo can apply a storefront promotion after the catalogue was priced.
+// A single, unqualified tile price may describe all colours. Never use a
+// "from" price for a specific pack or size, or send display prices to Sapo.
+const pricedTiles=new WeakSet();
+let accessoryPrices;
+function applyTilePrice(tile,p){
+ if(!tile||!p.variants?.length||!p.variants.every(v=>v.price===p.variants[0].price))return;
+ const cost=tile.querySelector('.s-cost');
+ if(!cost)return;
+ const amount=s=>/^\s*[\d., ]+\s*(?:₫|đ|VND)\s*$/i.test(s)?Number(s.replace(/\D/g,'')):0;
+ const raw=[...cost.childNodes].filter(n=>n.nodeType===3).map(n=>n.textContent).join('');
+ const value=amount(raw),was=amount(cost.querySelector('del')?.textContent||'');
+ if(!Number.isSafeInteger(value)||value<=1||value>1e10)return;
+ p.price=value;p.compare=was>value&&was<=1e10?was:0;
+ for(const v of p.variants){v.price=value;v.compare=p.compare}
+ pricedTiles.add(p)
+}
+function drawCost(cost,p){
+ cost.replaceChildren(el('b',money(p.price)));
+ if(p.compare>p.price)cost.append(el('del',money(p.compare)))
+}
+function syncAccessoryCost(p,cost){
+ if(pricedTiles.has(p)||p.kind!=='accessories'||p.variants?.length<2||
+    !p.variants?.every(v=>v.price===p.price))return;
+ // Home and favourites don't have a native tile for every accessory.
+ // Read the public category once, without blocking other product controls.
+ if(!accessoryPrices)accessoryPrices=fetch('/accessories',{credentials:'same-origin',redirect:'error',
+  referrerPolicy:'no-referrer',signal:AbortSignal.timeout(6000)}).then(async r=>{
+   if(!r.ok)return;
+   const tpl=el('template');tpl.innerHTML=await r.text();
+   const prices=new Map();
+   for(const tile of tpl.content.querySelectorAll('article.s-tile')){
+    const href=tile.querySelector('a[href]')?.getAttribute('href');
+    if(href)prices.set(new URL(href,location.origin).pathname.replace(/\/$/,''),tile)
+   }
+   return prices
+  }).catch(()=>null);
+ accessoryPrices.then(tiles=>{
+  if(!tiles)return;
+  applyTilePrice(tiles.get(new URL(p.url,location.origin).pathname.replace(/\/$/,'')),p);
+  if(pricedTiles.has(p))drawCost(cost,p)
+ })
+}
 function card(p,showBid=false){
  const tile=el('article','','sx-card'),sale=!!p.shareCode;
  const link=a(sale?'/dau-gia?page='+p.shareCode:p.url,''),meta=el('div','','sx-meta');
@@ -249,8 +292,8 @@ function card(p,showBid=false){
   if(tags.length)meta.append(el('small',tags.join(' · ')))
  }
  meta.append(el('h3',p.title));
- const cost=el('div','','sx-cost');cost.append(el('b',money(p.price)));
- if(p.compare>p.price)cost.append(el('del',money(p.compare)));
+ const cost=el('div','','sx-cost');drawCost(cost,p);
+ if(!sale)syncAccessoryCost(p,cost);
  meta.append(cost);link.append(meta);tile.append(link);
  tile.append(scmHeart(sale?'lot':'card',sale?p.shareCode:p.id));
  if(sale){
@@ -545,6 +588,7 @@ function nativeTiles(items){
  for(const tile of document.querySelectorAll('article.s-tile:not(.sx-native)')){
   const info=tile.querySelector('.s-info'),p=find(tile);
   if(!p)continue;
+  applyTilePrice(tile,p);
   tile.classList.add('sx-native');tile.append(scmHeart('card',p.id));
   const stock=scmStock(p);if(stock&&info)info.prepend(stock);
   // Unfiltered Sapo categories use native tiles with just a product link.
