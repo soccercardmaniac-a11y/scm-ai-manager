@@ -1,4 +1,4 @@
-// Adds only explicit, single-option retail forms. A fresh Sapo read confirms every write.
+// Retail purchase controls. Re-read the Sapo basket after each write.
 const mountCollectorCart=(()=>{
  'use strict';
  const en=new URLSearchParams(location.search).get('lang')==='en';
@@ -50,7 +50,9 @@ const mountCollectorCart=(()=>{
   let busy=false;
   function render(message,done=false,showCart=false){
    button.disabled=false;button.textContent=add;
-   button.hidden=done;
+   // Keep Buy now accessible even after this unique card was added.
+   // The fresh quantity check below prevents a second add.
+   button.hidden=done&&!form.classList.contains('sx-pair');
    link.hidden=!showCart;
    form.removeAttribute('aria-busy');
    form.classList.toggle('sc-full',done);
@@ -86,8 +88,71 @@ const mountCollectorCart=(()=>{
  // "Buy now" targets a quantity, unlike Add to cart, which increments it.
  // A signed-in shopper uses the same verified checkout as offers and wins.
  const cartPath='/cart'+(en?'?lang=en':''),numberId=x=>/^[1-9]\d{0,18}$/.test(x);
- const ready=p=>p?.available===true&&p.order===false&&!p.lead&&!p.shareCode&&
-  !p.categories?.includes('pre-order')&&numberId(p.id)&&!['100742234','100249666','101907332'].includes(String(p.id));
+ const preorder=p=>p.order||p.lead||p.categories?.includes('pre-order');
+ const sellable=v=>v?.available===true&&v.price>1&&numberId(v.id)&&!['244307329','246378251'].includes(String(v.id));
+ const ready=p=>p?.available===true&&typeof p.order==='boolean'&&!p.shareCode&&numberId(p.id)&&
+  !['100742234','100249666','101907332'].includes(String(p.id))&&p.variants?.some(sellable);
+ const buyText=t('Mua ngay','Buy now');
+ // Native grids, search, shelves and saved items share the same retail controls.
+ function pair(p){
+  const f=el('form','','sx-quick sx-pair');
+  f.method='post';f.action='/cart/add';f.dataset.product=p.id;
+  const multi=p.variants?.length>1;
+  if(p.single&&!multi)f.dataset.stock='1';
+  for(const [name,value] of Object.entries({quantity:1,variantId:!multi&&p.variants?.[0]?.id||''})){
+   f.append(Object.assign(el('input'),{type:'hidden',name,value}))
+  }
+  const submit=el('button',add,'sx-btn sx-add-btn');
+  submit.type='submit';submit.dataset.short=t('Thêm vào giỏ','Add to cart');
+  submit.setAttribute('aria-label',add);f.append(submit);
+  if(!ready(p)){
+   const buy=el('button',buyText,'sx-buy-now');buy.type='button';
+   submit.disabled=buy.disabled=true;
+   f.classList.add('sx-sold');f.append(buy);
+   f.addEventListener('submit',e=>e.preventDefault());
+  }else{
+   mount(f);mountBuy(f,p)
+  }
+  return f
+ }
+ // Always ask when a product has options, even if only one remains in stock.
+ // Neither opening this dialog nor cancelling it touches the basket.
+ function choose(p,action,confirm){
+  if(document.querySelector('dialog.sx-choice[open]'))return;
+  const dialog=el('dialog','','sx sx-purchase sx-choice'),form=el('form');
+  const multiple=p.variants.length>1;
+  const title=multiple?t('Chọn phân loại','Choose an option'):t('Xác nhận đặt trước','Confirm pre-order');
+  dialog.setAttribute('aria-label',title);
+  form.append(el('h2',title),el('strong',p.title));
+  if(preorder(p))form.append(el('p',t('Đây là hàng đặt trước. SCM sẽ gửi khi hàng về.','Pre-order item. SCM will ship it when it arrives.'),'sx-reserve'));
+  const select=el('select'),price=el('b');
+  const cancel=button(t('Hủy','Cancel'),()=>dialog.close());
+  const proceed=el('button',action,'sx-btn sx-go');proceed.type='submit';
+  const selected=()=>multiple?p.variants.find(v=>String(v.id)===select.value):p.variants[0];
+  const refresh=()=>{
+   const v=selected();
+   proceed.disabled=!sellable(v);
+   price.textContent=v?money(v.price):''
+  };
+  if(multiple){
+   select.name='variantId';select.required=true;select.setAttribute('aria-label',title);
+   select.append(Object.assign(el('option',title),{value:'',disabled:true,selected:true}));
+   p.variants.forEach((v,i)=>{
+    const name=v.label||t('Phân loại ','Option ')+(i+1);
+    const desc=sellable(v)?money(v.price):t('Hết hàng','Sold out');
+    select.append(Object.assign(el('option',name+' · '+desc),{value:String(v.id),disabled:!sellable(v)}))
+   });
+   select.onchange=refresh;form.append(select)
+  }else if(p.variants[0].label)form.append(el('p',p.variants[0].label));
+  const actions=el('div','','sx-purchase-actions');actions.append(cancel,proceed);
+  price.setAttribute('aria-live','polite');form.append(price,actions);refresh();
+  form.onsubmit=e=>{
+   e.preventDefault();e.stopPropagation();
+   const v=selected();if(!dialog.open||!sellable(v))return;
+   dialog.close();confirm(String(v.id))
+  };
+  dialog.append(form);dialog.onclose=()=>dialog.remove();document.body.append(dialog);dialog.showModal()
+ }
  let working=false;
  async function locked(action){
   if(working)return;
@@ -156,10 +221,12 @@ const mountCollectorCart=(()=>{
    const id=form.elements.variantId?.value;
    const v=p.variants?.find(x=>String(x.id)===id);
    const max=stock.get(id)??(form.dataset.stock?Number(form.dataset.stock):Infinity);
-   if(!numberId(id)||['244307329','246378251'].includes(id)||!v?.available||!(v.price>1)||!(max>0))return;
+   if(!sellable(v)||!(max>0))return;
    return {v,id,max,qty:Number(form.elements.quantity?.value??'1')}
   }
-  if(!detail&&(!selected()||p.variants.length!==1))return;
+  const multi=!detail&&p.variants.length>1;
+  if(!detail&&!multi&&!selected())return;
+  if(multi&&!form.matches('form.sx-quick'))return;
   let buy=detail&&wrapper.querySelector('button.btn-buy-now');
   if(!buy){
    buy=el('button',t('Mua ngay','Buy now'));buy.type='button';
@@ -174,7 +241,7 @@ const mountCollectorCart=(()=>{
   if(en)buy.textContent='Buy now';
   if(!detail){submit.dataset.short=t('Thêm vào giỏ','Add to cart');submit.setAttribute('aria-label',add)}
   const refresh=()=>{
-   const hide=submit.hidden||!selected()||detail&&submit.disabled;
+   const hide=submit.hidden||!multi&&!selected()||detail&&submit.disabled;
    const target=detail?buy.parentElement:buy;
    target.classList.toggle('sx-unavailable',hide);
    if(!detail)buy.disabled=submit.disabled
@@ -187,6 +254,27 @@ const mountCollectorCart=(()=>{
    form.addEventListener('click',()=>requestAnimationFrame(refresh));
    const field=form.elements.variantId;
    if(field?.nodeType)new MutationObserver(refresh).observe(field,{attributes:true,subtree:true,attributeFilter:['selected','value']})
+  }
+  // Confirm the option before either handler reads variantId. Retain stock and
+  // basket verification in the same handlers used for single-option items.
+  if(!detail&&(multi||preorder(p))){
+   let confirmed=false;
+   for(const [event,target,label] of [['submit',submit,add],['click',buy,buyText]]){
+    target.setAttribute('aria-haspopup','dialog');
+    form.addEventListener(event,e=>{
+     if(confirmed||event==='click'&&!buy.contains(e.target))return;
+     e.preventDefault();e.stopImmediatePropagation();
+     if(working||target.disabled||target.hidden||form.hasAttribute('aria-busy'))return;
+     choose(p,label,id=>{
+      if(!form.isConnected||document.hidden||target.disabled||target.hidden||working)return;
+      if(multi)form.elements.variantId.value=id;
+      if(form.elements.variantId.value!==id||!selected())return message(limited);
+      confirmed=true;
+      try{if(event==='submit')form.requestSubmit(submit);else buy.click()}
+      finally{confirmed=false}
+     })
+    },true)
+   }
   }
   // Capture the theme's existing Buy now before its default whole-cart redirect.
   form.addEventListener('click',async e=>{
@@ -215,7 +303,7 @@ const mountCollectorCart=(()=>{
    }finally{buy.removeAttribute('aria-busy')}
   },true)
  }
- mount.ready=ready;
+ mount.pair=pair;
  mount.buyNow=mountBuy;
  return mount;
 })();

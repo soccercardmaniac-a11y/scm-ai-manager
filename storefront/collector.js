@@ -91,6 +91,24 @@ styles.textContent=[
 '@media(max-width:640px){.sx-grid{gap:10px}.sx-grid:not(.sx-rail){grid-template-columns:repeat(2,minmax(0,1fr))}.sx-rail{grid-auto-columns:46%}.sx-meta{padding:10px;gap:6px}.sx-meta h3{font-size:13px}.sx-meta .sx-cost{font-size:15px}.sx form.sx-form{padding:12px!important;gap:10px}.sx-form :is(input,select):not([type=checkbox]){font-size:16px}.sx-row label:first-child,.sx-row label:last-child{grid-column:1/-1}.sx-tools{gap:7px}.sx .sx-btn{font-size:13px;padding:9px 10px}.sx .sx-hero{padding:18px;gap:12px}.sx-nav{gap:8px 14px;font-size:13px}.sx-top{gap:6px}.sx .sx-stock{font-size:11px}dialog.sx{padding:0 12px 16px}.sx .sx-quick{margin:0 8px 8px!important}}'
 ].join('\n');
 styles.textContent+=`
+form.product-action .product-thumbnail>.action.sx-quiet{display:none!important}
+article.s-tile.sx-native{display:flex;flex-direction:column;min-width:0}
+article.s-tile.sx-native>a:first-child{flex:1 1 auto}
+article.s-tile.sx-native>form.sx-quick,.item_product_main>form.sx-quick{margin:10px 9px 12px!important;padding:0;min-width:0}
+form.sx-pair [hidden],form.sx-pair .sc-quick-state:empty{display:none!important}
+form.sx-pair.sx-sold button:disabled{opacity:.59;cursor:not-allowed;filter:grayscale(.85)}
+form.sx-pair .sc-quick-state,form.sx-pair a{font:600 13px/1.4 system-ui,sans-serif;text-align:center;white-space:normal}
+form.sx-pair a{color:#075db8;text-decoration:underline}
+form.sx-pair .sc-quick-state{color:#98213c}
+form.sx-pair.sc-ok .sc-quick-state{color:#086542}
+.sx-choice form{margin:0!important;padding:0!important}
+.sx-choice .sx-reserve{color:#733e05;background:#fff3d6;border-radius:10px;padding:10px 12px;font-size:14px}
+.sx-choice select{display:block;appearance:auto;box-sizing:border-box;width:100%;min-width:0;height:48px;margin:15px 0 10px;padding:0 10px;border-radius:9px;border:1px solid #9cbad7;background:#fff;color:#102942;font:500 16px/1.3 system-ui}
+.sx-choice .sx-purchase-actions button{min-width:0;padding:8px 5px;cursor:pointer}
+.sx-choice .sx-purchase-actions .sx-go:disabled{background:#52697e;cursor:not-allowed}
+.sx-choice b:empty{display:none}
+.sx-choice select:focus-visible,.sx-pair button:focus-visible{outline:3px solid #0086a0;outline-offset:2px}
+@media(max-width:640px){article.s-tile.sx-native>form.sx-quick,.item_product_main>form.sx-quick{margin:7px 4px 9px!important;gap:4px}}
 form.sx-pair,.sx form.sx-pair{display:grid;grid-template-columns:minmax(0,58fr) minmax(0,42fr);gap:6px;container-type:inline-size}
 form.sx-pair>:is(a,span){grid-column:1/-1;min-width:0}
 .sx-pair .sc-quick-state:empty{display:none}
@@ -106,8 +124,8 @@ body .sx-pair button[hidden],body .sx-pair .sx-unavailable,#add-to-cart-form .sx
 .sx-pair button.sx-add-btn:has(+.sx-unavailable){grid-column:1/-1}
 @container (max-width:220px){
  body form.sx-pair button.sx-add-btn,body form.sx-pair button.sx-buy-now{font-size:12px;line-height:1.22;min-height:48px;padding:4px 2px!important}
- body form.sx-pair button.sx-add-btn:not(:disabled){font-size:0}
- body form.sx-pair button.sx-add-btn:not(:disabled)::after{content:attr(data-short);font:700 12px/1.24 system-ui,sans-serif}
+ body form.sx-pair:not([aria-busy]) button.sx-add-btn{font-size:0}
+ body form.sx-pair:not([aria-busy]) button.sx-add-btn::after{content:attr(data-short);font:700 12px/1.24 system-ui,sans-serif}
 }
 #add-to-cart-form .sx-detail-pair{display:grid!important;width:100%;grid-template-columns:minmax(0,45fr) minmax(0,55fr);gap:10px}
 #add-to-cart-form .sx-detail-pair>:not(.btn-mua){grid-column:1/-1}
@@ -217,7 +235,7 @@ function besideClock(clock,seconds){
  const group=el(clock.tagName==='DIV'?'div':'span','','sx-bid-times');
  clock.replaceWith(group);group.append(clock,bidEnd(seconds))
 }
-function card(p,quick=true,showBid=false){
+function card(p,showBid=false){
  const tile=el('article','','sx-card'),sale=!!p.shareCode;
  const link=a(sale?'/dau-gia?page='+p.shareCode:p.url,''),meta=el('div','','sx-meta');
  if(p.image){
@@ -240,16 +258,7 @@ function card(p,quick=true,showBid=false){
   if(showBid)w.append(a(link.href,t('Đấu giá','Bid'),'sx-btn sx-go'));
   w.append(scmHeart('sale',p.shareCode));tile.append(w)
  }
- const simpleStock=!sale&&quick&&!p.single&&['box','pack','accessories'].includes(p.kind)&&p.variants?.length===1&&
-  p.variants[0].available&&p.variants[0].price>1&&mountCollectorCart.ready(p);
- if(!sale&&quick&&p.available&&p.variants?.length===1&&(p.single&&p.quick||simpleStock)){
-  const f=el('form','','sx-quick');f.method='post';f.action='/cart/add';f.dataset.product=p.id;if(p.single)f.dataset.stock='1';
-  for(const [k,v] of Object.entries({quantity:1,variantId:p.variants[0].id})){
-   const i=el('input');i.type='hidden';i.name=k;i.value=v;f.append(i)
-  }
-  const b=el('button',t('Thêm vào giỏ','Add to cart'),'sx-btn');b.type='submit';f.append(b);
-  mountCollectorCart(f);mountCollectorCart.buyNow(f,p);tile.append(f)
- }
+ if(!sale&&typeof mountCollectorCart!=='undefined')tile.append(mountCollectorCart.pair(p));
  return tile
 }
 function nav(){
@@ -473,7 +482,7 @@ async function showSaved(){
   const section=(title)=>{const bar=el('div','','sx-top');bar.append(el('h2',title));body.append(bar)};
   if(highlight){
    const p=rows?.find(x=>x.id===highlight);section(t('Hàng mới khớp tìm kiếm','New match'));
-   if(p){const grid=el('div','','sx-grid');grid.append(card(p,false));body.append(grid)}
+   if(p){const grid=el('div','','sx-grid');grid.append(card(p));body.append(grid)}
    else body.append(el('p',t('Sản phẩm tạm thời không hiển thị.','Listing currently unavailable.')))
   }
   section(t('Tìm kiếm đã lưu','Saved searches'));
@@ -496,7 +505,7 @@ async function showSaved(){
     continue
    }
    const p=rows?.find(p=>p.id===x.ref);
-   if(p)grid.append(card(p,false));else showMissing(body,x,t('Sản phẩm tạm ẩn','Unavailable')+' #'+x.ref)
+   if(p)grid.append(card(p));else showMissing(body,x,t('Sản phẩm tạm ẩn','Unavailable')+' #'+x.ref)
   }
   if(!favourites.length)body.append(a(singles,t('Khám phá thẻ lẻ →','Discover cards →')));
   sync()
@@ -532,23 +541,36 @@ function updateLinks(items){
 }
 function nativeTiles(items){
  const byUrl=new Map(items.map(p=>[new URL(p.url,location.origin).pathname.replace(/\/$/,''),p]));
+ const find=node=>byUrl.get(node.querySelector('a[href]')?.pathname.replace(/\/$/,''));
  for(const tile of document.querySelectorAll('article.s-tile:not(.sx-native)')){
-  const link=tile.querySelector('a[href]'),info=tile.querySelector('.s-info');
-  const p=link&&byUrl.get(link.pathname.replace(/\/$/,''));
-  if(!p||!info)continue;
+  const info=tile.querySelector('.s-info'),p=find(tile);
+  if(!p)continue;
   tile.classList.add('sx-native');tile.append(scmHeart('card',p.id));
-  const stock=scmStock(p);if(stock)info.prepend(stock)
+  const stock=scmStock(p);if(stock&&info)info.prepend(stock);
+  // Unfiltered Sapo categories use native tiles with just a product link.
+  // Keep the original link, inventory and display price outside the new form.
+  if(!tile.querySelector('form')&&typeof mountCollectorCart!=='undefined'){
+   const pair=mountCollectorCart.pair(p);
+   tile.querySelector('a.sc-quick-options')?.remove();
+   tile.append(pair)
+  }
  }
-}
-function nativePurchases(items){
  if(typeof mountCollectorCart==='undefined')return;
- const forms=document.querySelectorAll('form.sc-quick,form.product-action,#add-to-cart-form');
- if(!forms.length)return;
  const products=new Map();
  for(const p of items)for(const v of p.variants||[])products.set(String(v.id),p);
- for(const form of forms){
-  const p=products.get(form.elements.variantId?.value);
-  if(p)mountCollectorCart.buyNow(form,p)
+ for(const form of document.querySelectorAll('form.sc-quick,form.product-action,#add-to-cart-form')){
+  const p=products.get(form.elements.variantId?.value)||find(form);
+  if(!p)continue;
+  if(form.matches('.item_product_main>form.product-action')){
+   // The original overlay is desktop-only. Give related items a persistent pair.
+   if(form.parentElement.querySelector(':scope>form.sx-quick'))continue;
+   const pair=mountCollectorCart.pair(p);
+   form.after(pair);
+   form.querySelector('.product-thumbnail>.action')?.classList.add('sx-quiet')
+  }else{
+   if(form.matches('form.sc-quick'))mountCollectorCart(form);
+   mountCollectorCart.buyNow(form,p)
+  }
  }
 }
 function shelfHearts(){
@@ -608,7 +630,7 @@ async function home(items){
   heading.append(el('h2',title),a(href,t('Xem tất cả →','View all →')));
   const showBid=href==='/dau-gia';
   if(showBid)grid.classList.add('sx-bid-rail');
-  for(const p of products.slice(0,10))grid.append(card(p,!showBid&&p.order===false&&!p.lead,showBid));
+  for(const p of products.slice(0,10))grid.append(card(p,showBid));
   to.append(heading,grid)
  }
  shelf(t('Hàng mới về','New arrivals'),'/new-arrivals',active.filter(p=>p.categories.includes('new-arrivals')));
@@ -689,7 +711,7 @@ async function start(){
  if(member&&(browse||detail||document.querySelector('#scm-auction')))loadMine().then(sync).catch(()=>{});
  if(!browse&&!detail)return;
  const rows=await catalog();
- updateLinks(rows);nativeTiles(rows);nativePurchases(rows);
+ updateLinks(rows);nativeTiles(rows);
  if(route==='/')await home(rows);
  if(route==='/search'||targetCategory)await explorer(rows);
  sync()
