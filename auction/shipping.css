@@ -290,8 +290,10 @@ dialog.direct-mode{width:min(1030px,96vw);max-width:calc(100vw - 16px);scroll-pa
 .direct-box{padding:16px;border-radius:12px;background:#f3f7fd;border:1px solid var(--line)}
 .direct-box h3{display:flex;gap:7px;align-items:center}
 .direct-box h3 svg{width:23px;height:22px;color:var(--blue)}
-#directEditor label,#manualSPX label:not(.check),#offers>label:not(.check){font-size:13px;font-weight:700;display:grid;gap:4px}
-#directEditor input,#directEditor textarea,#offers select,#manualSPX input:not([type=checkbox]){color:var(--ink);font-size:16px;min-height:42px;padding:8px 10px}
+#directEditor label:not(.check),#manualSPX label:not(.check),#offers>label:not(.check){font-size:13px;font-weight:700;display:grid;gap:4px}
+#directEditor input:not([type=checkbox]),#directEditor textarea,#offers select,#manualSPX input:not([type=checkbox]){color:var(--ink);font-size:16px;min-height:42px;padding:8px 10px}
+#directEditor .rate-inputs{align-items:center}
+#directEditor .rate-inputs small{display:block;margin-top:4px}
 #directEditor textarea,#offers select{width:100%;font:400 16px/1.32 var(--font,Arial,sans-serif);border:1px solid #bfcfe0;border-radius:9px;background:white;resize:vertical}
 .recipient-fields,.weight-field,.location-fields{display:grid;gap:10px;align-items:end;grid-template-columns:3fr 2fr}
 .weight-field{grid-template-columns:2fr 3fr}

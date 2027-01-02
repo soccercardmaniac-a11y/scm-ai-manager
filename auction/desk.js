@@ -94,12 +94,14 @@ async function compress(file){
 
 export async function mount(host,ticket){
  if(window.self!==window.top)throw Error('session');
+ const params=new URLSearchParams(location.search),section=params.get('muc');
+ const en=params.get('lang')==='en',cardsPath='/account?muc=the-order'+(en?'&lang=en':'');
+ if(section==='the-order'&&!['/account','/account/'].includes(location.pathname))return location.replace(cardsPath);
  const root=host.attachShadow({mode:'open'});
  const $=selector=>root.querySelector(selector);
  root.innerHTML=`<style></style><section aria-label="Quản lý đấu giá"><main tabindex="-1"><p>Đang tải danh sách phiên…</p></main><div id="notice" role="status" hidden></div><dialog aria-labelledby="question"></dialog></section>`;
  $('style').textContent=css;
  const main=$('main'),dialog=$('dialog'),notice=$('#notice');
- const section=new URLSearchParams(location.search).get('muc');
  if(section==='mcp'){
   const mod=await import('./mcp.js?v=1');
   return mod.mount(main,ticket,endpoint)
@@ -147,7 +149,7 @@ export async function mount(host,ticket){
   if(['session','forbidden'].includes(key)){
    expired=true;seq++;data=current=pending=null;photos=[];dirty=false;
    dialog.close();dialog.replaceChildren();
-   main.innerHTML=`<div class="panel empty"><h2>${esc(text)}</h2><a class="button" href="/dau-gia?quan-tri=1">Tải lại</a></div>`
+   main.innerHTML=`<div class="panel empty"><h2>${esc(text)}</h2><a class="button" href="${section==='the-order'?esc(cardsPath):'/dau-gia?quan-tri=1'}">Tải lại</a></div>`
   }else tell(text,true)
  }
  async function api(op,args={},write=false){
@@ -226,7 +228,7 @@ export async function mount(host,ticket){
   const notice=data.live&&data.saleMode?'':`<div class="info">${icon('lock')}<div><b>Tạm ngừng mở phiên mới.</b> Bạn vẫn có thể lưu nháp và đăng giới thiệu.</div></div>`;
   const boxes=data.live&&data.repeatBoxes?btn('boxSet','Xem lịch 6 box ngày 30/12'):'';
   const partners=data.saleMode?btn('assignPartner','Gán đối tác')+btn('slabs','Chuyển slab sang Mua ngay')+boxes:'';
-  page(head('Quản lý đấu giá','<a class="button" href="/dau-gia?quan-tri=1&amp;muc=the-order">'+icon('card')+'Quản lý thẻ order</a><a class="button" href="/dau-gia?quan-tri=1&muc=mcp">Trợ lý SCM</a><a class="button" href="/dau-gia?doi-tac=1">Quản lý đối tác</a>'+partners+btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+(data.live&&data.dec25?'<div class="bar">'+btn('dec25','Xem lịch 34 phiên ngày 25/12')+'</div>':'')+storageInfo()+'<div id="pane"></div>');
+  page(head('Quản lý đấu giá','<a class="button" href="/dau-gia?quan-tri=1&muc=mcp">Trợ lý SCM</a><a class="button" href="/dau-gia?doi-tac=1">Quản lý đối tác</a>'+partners+btn('refresh','Cập nhật','','','refresh')+add(),true)+showTabs()+notice+(data.live&&data.dec25?'<div class="bar">'+btn('dec25','Xem lịch 34 phiên ngày 25/12')+'</div>':'')+storageInfo()+'<div id="pane"></div>');
   if(tab==='phones'&&data.phones)return phoneList();
   if(tab==='older')return previousPayments();
   if(tab==='dues')return paymentList();
@@ -1001,7 +1003,7 @@ export async function mount(host,ticket){
   $('section').setAttribute('aria-label','Quản lý thẻ order');
   main.textContent='Đang tải thẻ order…';
   const mod=await import('./card-orders.js?v=1');
-  return mod.mountCardOrders({main,api,run,tell,esc,date,icon,active:()=>!expired&&!busy})
+  return mod.mountCardOrders({main,api,run,tell,esc,date,icon,active:()=>!expired&&!busy,accountLink:en?'/account?lang=en':'/account'})
  }
  document.addEventListener('visibilitychange',()=>{
   if(!document.hidden&&!expired&&!busy)api('overview',{},true).catch(e=>{

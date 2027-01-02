@@ -177,10 +177,19 @@ def record(tx,key):
     return tx.one('SELECT * FROM scma_spx_direct WHERE pack=?',key)
 
 
+def _eligible(out,orders):
+    """Use only the freshly verified manifest, never client flags or a fee SKU."""
+    if not out['recipient'] or out['cod']!=0:return False
+    if out.get('giftOnlyPaid') is True:
+        return (not orders and not out['anchorId'] and not out['stackOnly'] and
+                out['goodsValue']==0 and out['giftCount']>0 and not out['sapoOrderCount'])
+    return bool(out['anchorId'] in orders and out['goodsValue'] and out['goodsValue']>0)
+
+
 def describe(tx,secret,key,out,orders):
     row=record(tx,key)
     if not row and (out.get('spxPending') or out.get('tracking')):return
-    whole=bool(out['recipient'] and out['goodsValue'] and out['goodsValue']>0 and out['anchorId'])
+    whole=_eligible(out,orders)
     active=whole and _enabled()
     location=_prefill(orders.get(out['anchorId'],{}),out['recipient']) if whole else {}
     direct=out['direct']=dict(state='draft',enabled=active,vouchers=active,
@@ -200,7 +209,7 @@ def describe(tx,secret,key,out,orders):
     if row['grams']:out['weightGrams']=row['grams']
     if row['tracking']:
         out.update(tracking=row['tracking'],carrier=FIRM,trackingUrl=feed.tracking_url(row['tracking'],FIRM))
-        direct.update(rate=row['rate'],quotedRate=row['quoted'],sync=sync.status(tx,key))
+        direct.update(rate=row['rate'],quotedRate=row['quoted'],sync=sync.status(tx,key) if orders else None)
 
 
 def attach_sent(tx,rows):
@@ -210,9 +219,10 @@ def attach_sent(tx,rows):
         if r.get('state')!='sent' or not r.get('tracking'):continue
         pair=(r['customer'],r['tracking'])
         if pair not in cache:
-            hit=tx.one("""SELECT d.pack,d.origin FROM scma_spx_direct d JOIN scma_pack p ON p.id=d.pack
+            hit=tx.one("""SELECT d.pack,d.origin,p.anchor FROM scma_spx_direct d JOIN scma_pack p ON p.id=d.pack
                  WHERE p.customer=? AND d.tracking=? AND p.sent IS NOT NULL AND p.tracking=d.tracking""",*pair)
-            cache[pair]=(dict(binding=hit['pack'],sync=sync.status(tx,hit['pack']),manual=hit['origin']=='manual')
+            cache[pair]=(dict(binding=hit['pack'],sync=sync.status(tx,hit['pack']) if hit['anchor'] else None,
+                              manual=hit['origin']=='manual')
                          if hit else None)
         if cache[pair]:r['direct']=cache[pair]
 
@@ -230,7 +240,22 @@ def _edited(data,preview,*,manual=False):
     loc={} if manual and 'location' not in data else _location(data.get('location'))
     person=_contact(data.get('recipient'))
     full=_clean(data['recipient'].get('address'),5,600,'ship_address')
-    require(not loc or ', '.join(loc[k] for k in ADDRESS if loc[k])==full,'ship_address')
+    destination=full
+    if preview.get('giftOnlyPaid'):
+        # No Sapo shipping address exists to cross-check. Keep the exact Stack
+        # destination, allowing staff to supply only an explicitly confirmed
+        # missing province after a street and ward. The quote binds it as well.
+        require(dict(person,address=full)==preview['recipient'],'ship_address')
+        if loc:
+            require(all(',' not in loc[k] for k in ('ward','district','province')),'ship_address')
+            # A comma in a street name must never turn a trailing ward into
+            # the province just because the joined string would still match.
+            street,_,ward=full.rpartition(', ')
+            if re.fullmatch(r'(?:phường|xã|đặc khu|thị trấn) [^,]+',ward,re.I):
+                require(data.get('confirmProvince') is True and not loc['district']
+                        and loc['street']==street and loc['ward']==ward,'ship_address')
+                destination+=', '+loc['province']
+    require(not loc or ', '.join(loc[k] for k in ADDRESS if loc[k])==destination,'ship_address')
     grams=data.get('grams')
     require(type(grams) is int and 1<=grams<=15000,'invalid')
     dims=data.get('dimensions')
@@ -345,7 +370,9 @@ def _save(tx,key,p,orders,tracking,now):
     _unique(tx,tracking)
     require(tx.do("""UPDATE scma_spx_direct SET state='booked',tracking=?
                  WHERE pack=? AND state='pending'""",tracking,key).rowcount==1,'changed')
-    sync.enqueue(tx,key,p['customer'],orders,tracking,now)
+    # Anchorless paid gifts are tracked solely by the sealed Stack parcel.
+    require(bool(orders)==bool(p['anchor']),'changed')
+    if orders:sync.enqueue(tx,key,p['customer'],orders,tracking,now)
     ship._event(tx,key,p['actor'],'spx_booked',now)
 
 
@@ -391,8 +418,7 @@ def recover(engine):
         ids=json.loads(row['selection'])
         fresh=ship._pack(secret,engine,actor,dict(op='preview',ids=ids),verified=orders)
         detail=fresh.get('direct') or {}
-        if not (fresh['binding']==key and fresh['anchorId']==row['anchor'] and row['anchor'] in orders
-                and fresh['recipient'] and fresh['goodsValue'] and fresh['goodsValue']>0 and fresh['cod']==0
+        if not (fresh['binding']==key and fresh['anchorId']==row['anchor'] and _eligible(fresh,orders)
                 and fresh.get('spxPending') and not fresh.get('tracking') and _text(fresh['orders'])==row['receipts']
                 and detail.get('state')=='pending' and detail.get('reference')==key and not detail.get('manual')):return
         result=api.lookup(key)
@@ -417,6 +443,8 @@ def _result(engine,key):
     with engine.db.tx() as tx:
         item=record(tx,key)
         require(item and item['state']=='booked','spx_pending')
+        if not tx.one('SELECT anchor FROM scma_pack WHERE id=?',key)['anchor']:
+            return dict(saved=True,tracking=item['tracking'])
     try:progress=sync.sync(engine,key)
     except Exception:
         with engine.db.tx() as tx:progress=sync.status(tx,key)
@@ -446,7 +474,9 @@ def _resolve(secret,engine,actor,data):
         current=record(tx,key)
     if history:
         require(current and current['state']=='booked','wrong_tracking')
-        if action=='sync':return _result(engine,key)
+        if action=='sync':
+            require(p['anchor'],'review')
+            return _result(engine,key)
         require(current['origin']=='spx','spx_label')
         return dict(labelUrl=_api().label(current['tracking']))
     if current and current['state']=='booked':
@@ -457,8 +487,7 @@ def _resolve(secret,engine,actor,data):
     # All identity, custody and payment checks use current Sapo data.
     orders={}
     fresh=ship._pack(secret,engine,actor,dict(op='preview',ids=ids),verified=orders)
-    require(fresh['binding']==key and p['anchor'] and fresh['goodsValue'] and
-            fresh['goodsValue']>0 and fresh['recipient'] and fresh['cod']==0,'review')
+    require(fresh['binding']==key and fresh['anchorId']==p['anchor'] and _eligible(fresh,orders),'review')
     if fresh['stackOnly'] and action!='lookup':require(data.get('confirmStack') is True,'confirm_stack')
     require(not fresh.get('tracking') and (not fresh.get('spxPending') or action=='lookup'),'spx_pending')
     if action=='lookup':
@@ -469,6 +498,9 @@ def _resolve(secret,engine,actor,data):
             _save(tx,key,p,orders,result['tracking_no'],db.now())
         return _result(engine,key)
     allowed={'op','action','ids','binding','confirm','proof','confirmStack'}
+    if fresh.get('giftOnlyPaid') and action in ('quote','book'):
+        allowed.add('confirmProvince')
+        require(type(data.get('confirmProvince',False)) is bool,'invalid')
     if action=='register':
         edited={'recipient','location','grams','dimensions'}
         require(set(data)<=allowed|edited|{'tracking'},'invalid')

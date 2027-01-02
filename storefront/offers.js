@@ -57,6 +57,7 @@ function icon(tag){
  const svg=document.createElementNS('http://www.w3.org/2000/svg','svg'),path=document.createElementNS(svg.namespaceURI,'path');
  const d={tag:'M3 4h9l9 9-8 8-10-10Z M8.8 8a.8.8 0 1 1-1.6 0 .8.8 0 1 1 1.6 0',next:'m9 6 6 6-6 6',close:'M5 5l14 14M19 5 5 19',refresh:'M20 12a8 8 0 1 1-2.3-5.6L20 9m0-6v6h-6',settings:'M3 7h3m6 0h9M3 17h9m6 0h3M12 7a3 3 0 1 0-6 0 3 3 0 0 0 6 0m6 10a3 3 0 1 0-6 0 3 3 0 0 0 6 0'};
  for(const [k,v] of Object.entries({width:20,height:20,viewBox:'0 0 24 24',fill:'none',stroke:'currentColor','stroke-width':1.8,'stroke-linecap':'round','stroke-linejoin':'round','aria-hidden':true}))svg.setAttribute(k,v);
+ d.cards='M6 3h12a2 2 0 0 1 2 2v14a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2ZM4 8h16M8 14l3 3 5-5';
  path.setAttribute('d',d[tag]);svg.append(path);return svg
 }
 function photo(src){
@@ -898,6 +899,31 @@ function launch(){
  else if(location.hash==='#scm-offers-inbox'||location.hash==='#scm-offers')
   load(location.hash==='#scm-offers-inbox',false,'all')
 }
+// The account template adds/removes the store management links after its signed
+// role check. Each checklist request also verifies a new proof on the server.
+async function renderCardOrders(panel){
+ const retry=node('a',t('Tải lại','Reload'));
+ retry.href=location.pathname+location.search;
+ const back=node('a',t('Tài khoản','Account'));back.href='/account'+(en?'?lang=en':'');
+ const mount=node('div');
+ panel.replaceChildren(mount);
+ mount.textContent=t('Đang tải thẻ order…','Loading card orders…');
+ try{
+  const desk=await import(uri+'auction/desk.js?v=12');
+  if(!panel.isConnected)return;
+  await desk.mount(mount,async()=>{
+   if(!panel.isConnected)fail('session');
+   const controller=new AbortController(),timeout=setTimeout(()=>controller.abort(),26000);
+   try{
+    const proof=await proofForAccount(controller.signal);
+    if(!panel.isConnected)fail('session');
+    return proof
+   }finally{clearTimeout(timeout)}
+  })
+ }catch{
+  panel.replaceChildren(node('p',t('Chưa tải được danh sách thẻ.','Could not load card orders.')),retry,' · ',back)
+ }
+}
 function accountButton(){
  const list=document.querySelector('#sc89 .ca-nav .ca-list,.col-left-ac .block-account ul');
  const a=node('a');a.href='#scm-offers';a.onclick=e=>{e.preventDefault();load(false)};
@@ -909,13 +935,30 @@ function accountButton(){
  }
  const staff=document.querySelector('#sc89 .ca-staff ul');
  if(staff){
-  // Only add this shortcut alongside the server-authorized owner link.
+  // Never use a partner or a shipping/photography shortcut as an owner marker.
   const ownerItem=node('li'),link=node('a');
   link.href='#scm-offers-inbox';link.onclick=e=>{e.preventDefault();load(true)};
   link.append(icon('tag'),node('span',incoming),icon('next'));ownerItem.append(link);
+  const cardItem=node('li'),cards=node('a'),grid=staff.closest('#sc89');
+  const title=t('Quản lý thẻ order','Card orders');
+  cards.href='/account?muc=the-order'+(en?'&lang=en':'');
+  cards.append(icon('cards'),node('span',title),icon('next'));cardItem.append(cards);
+  const requested=/^\/account\/?$/.test(location.pathname)&&new URLSearchParams(location.search).get('muc')==='the-order';
+  let panel;
+  const prevDisplay=grid.style.display,prevTitle=document.title;
   const refresh=()=>{
-   if(staff.querySelector('a[href="/grading?manage=1"]')){if(!ownerItem.isConnected)staff.prepend(ownerItem)}
-   else ownerItem.remove()
+   if(!staff.querySelector('a[href="/grading?manage=1"]')){
+    ownerItem.remove();cardItem.remove();
+    if(panel){panel.remove();panel=null;grid.style.display=prevDisplay;document.title=prevTitle}
+    return
+   }
+   if(!ownerItem.isConnected)staff.prepend(ownerItem);
+   if(!cardItem.isConnected)ownerItem.after(cardItem);
+   if(!requested||panel)return;
+   panel=node('div');panel.id='scm-card-orders';
+   panel.style.cssText='width:min(1060px,calc(100% - 28px));margin:0 auto';
+   grid.before(panel);grid.style.display='none';document.title=title+' | SCM Hobby Store';
+   renderCardOrders(panel)
   };
   new MutationObserver(refresh).observe(staff,{childList:true});refresh()
  }

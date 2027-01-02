@@ -16,6 +16,11 @@ async function workspace(t,options={}){
  if(options.stack)rows.shift();
  const ids=options.stack?['h203']:['o201','h203'],location={street:'30 Đường số 1',ward:'Phường Thử',district:'',province:'Hà Nội'};
  const recipient={name:'Người nhận thử',phone:'0900000000',address:'30 Đường số 1, Phường Thử, Hà Nội'};
+ if(options.gift){
+  rows.splice(0,rows.length,{...row('s'+'b'.repeat(32),'stack','ready','SCM Toploader 35PT · 1 bịch · 25 cái'),paid:true,number:'Lì xì SCM · 05'});
+  ids.splice(0,ids.length,rows[0].id);
+  recipient.address='Số 1, Đường số 1, Phường Thử'
+ }
  const manual=!!options.disabled;
  let state='draft',sync=null,last,bookedCode='';
  function setSync(done){
@@ -23,7 +28,7 @@ async function workspace(t,options={}){
   sync={total:items.length,synced:done?items.length:1,review:done?0:items.length-1,pending:0,items}
  }
  function complete(data){
-  state='booked';bookedCode=data.tracking||tracking;setSync(false)
+  state='booked';bookedCode=data.tracking||tracking;if(!options.gift)setSync(false)
  }
  const head={'Access-Control-Allow-Origin':'*','Access-Control-Allow-Headers':'content-type','Access-Control-Allow-Methods':'POST, OPTIONS'};
  await page.context().route('**/*',async route=>{
@@ -46,7 +51,9 @@ async function workspace(t,options={}){
    tracking:bookedCode,carrier:bookedCode?'SPX Express':'',spxPending:state==='pending',
    sapoUrl:state==='draft'?'https://scmgroup.mysapo.net/admin/orders/201#scm-ship-spx':'',
    recipient:last?.recipient||recipient,weightGrams:last?.grams||300,
-   direct:{state,sync,manual,reference:binding,gramsSource:'catalog',location:options.raw?{}:last?.location||location,
+   ...(options.gift?{giftOnlyPaid:true,anchorId:'',sapoUrl:'',sapoEligible:false,extraCount:0,includedStack:[],
+    giftCount:1,sapoOrderCount:0,goodsValue:0,weightGrams:last?.grams||null}:{}),
+   direct:{state,sync,manual,reference:binding,gramsSource:'catalog',location:last?.location||(options.raw?{}:location),
     enabled:!manual,vouchers:!manual,reason:manual?'not_connected':'ready',rate:last?.total,quotedRate:options.quotedRate,dimensions:last?.dimensions}});
   if(data.op==='send'){
    if(data.tracking!==bookedCode||data.carrier!=='SPX Express')errors.push('invalid handoff');
@@ -90,7 +97,7 @@ async function workspace(t,options={}){
  };
  await page.goto('https://test.app/');
  await el('.toggle').click();await el('#everything').check();await el('.preview').click();
- if(manual&&!options.stack){
+ if(manual&&!options.stack&&!options.gift){
   await el('#booking').waitFor();
   assert.ok(await el('#directPane').isHidden());
   assert.ok(await el('#installSPX').isVisible());
@@ -101,10 +108,53 @@ async function workspace(t,options={}){
  assert.deepEqual(calls.at(-1).ids,ids);
  const clean=async()=>{
   assert.deepEqual(errors,[]);
-  assert.deepEqual(await page.evaluate(()=>[window.bridge,Object.keys(localStorage),Object.keys(sessionStorage)]),[manual&&!options.stack?['ping']:[],[],[]])
+  assert.deepEqual(await page.evaluate(()=>[window.bridge,Object.keys(localStorage),Object.keys(sessionStorage)]),[manual&&!options.stack&&!options.gift?['ping']:[],[],[]])
  };
  return {page,el,snap,narrow,calls,errors,ids,links,clean}
 }
+
+test('Paid gift uses a separate SPX parcel and never the fee receipt',async t=>{
+ const {el,calls,clean,narrow}=await workspace(t,{gift:true,raw:true});
+ assert.ok(await el('dialog.direct-mode .booking-pane #directPane').isVisible());
+ assert.match(await el('.packing-pane').innerText(),/Lì xì SCM · 05/);
+ assert.match(await el('.booking-pane').innerText(),/Tạo vận đơn/);
+ assert.equal(await el('#checkTracking,#sapoSync,#manual a,#recvName,#recvPhone').count(),0);
+ assert.ok(await el('#handoff').isHidden());
+ assert.ok(await el('#directQuote').isDisabled());
+ for(const width of [1366,375])await narrow(width);
+ await el('#recvprovince').fill('Hà Nội');await el('#directGrams').fill('210');
+ await el('#giftChecked').check();await el('#directQuote').click();await el('#directBook').waitFor();
+ const q=calls.find(c=>c.action==='quote');
+ assert.equal(q.confirmProvince,true);
+ assert.equal(q.recipient.address,'Số 1, Đường số 1, Phường Thử');
+ assert.equal(q.location.street,'Số 1, Đường số 1');
+ assert.match(await el('#quoteDelivery').innerText(),/Phường Thử, Hà Nội/);
+ await el('#directConfirm').check();await el('#recvprovince').fill('Tỉnh thử');
+ assert.ok(await el('#offers').isHidden());assert.ok(await el('#directQuote').isDisabled());
+ await el('#giftChecked').check();await el('#directQuote').click();await el('#directConfirm').check();
+ await el('#directBook').click();await el('.booked .track').waitFor();
+ assert.equal(calls.filter(c=>c.action==='book').length,1);
+ assert.match(await el('.address').innerText(),/Phường Thử, Tỉnh thử/);
+ assert.equal(await el('.retry-sync,#directBook,#sapoSync').count(),0);
+ assert.ok(await el('#send').isDisabled());
+ assert.ok(!calls.some(c=>c.syncSapo||c.op==='send'||c.action==='sync'));
+ await clean()
+});
+test('Disconnected SPX still supports a gift workspace and registering an existing label',async t=>{
+ const {el,calls,clean}=await workspace(t,{gift:true,raw:true,disabled:true});
+ assert.ok(await el('.direct-mode #directCopy').isVisible());
+ assert.equal(await el('#directQuote,#directBook,#checkTracking').count(),0);
+ assert.ok(await el('#handoff').isHidden());
+ await el('#useSapo').click();assert.ok(await el('#handoff').isVisible());await el('#useDirect').click();
+ await el('#directGrams').fill('200');
+ await el('#manualSPX summary').click();await el('#manualTracking').fill('SPXVNMANUAL9');
+ await el('#registerCheck').check();await el('#registerCode').click();await el('.booked .track').waitFor();
+ const reg=calls.find(c=>c.action==='register');
+ assert.equal(reg.tracking,'SPXVNMANUAL9');assert.equal(reg.recipient,undefined);
+ assert.ok(!calls.some(c=>c.action==='book'||c.action==='sync'||c.op==='send'));
+ assert.ok(await el('#send').isDisabled());
+ await clean()
+});
 
 test('Direct SPX combines paid immediate + Stack, edits, quote, pick time, sync, print, separate handoff',async t=>{
  const {page,el,snap,narrow,calls,ids,links,clean}=await workspace(t,{quotedRate:16100});

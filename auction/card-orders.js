@@ -41,12 +41,12 @@ const tabs=[
  ['review','Cần kiểm tra',r=>r.state==='review'||(r.ordered&&['cancelled','pending'].includes(r.state))],
  ['all','Tất cả',()=>true]
 ];
-export async function mountCardOrders({main,api,run,tell,esc,date,icon,active}){
+export async function mountCardOrders({main,api,run,tell,esc,date,icon,active,accountLink='/account'}){
  const find=sel=>main.querySelector(sel);
  let rows=[],tab='todo',page=0,updated=0,more=false,stale=false,lastRead=0;
  main.classList.add('purchases');
  main.innerHTML=`<style>${styles}</style>
- <header><div><a class="back" href="/dau-gia?quan-tri=1">${icon('back')}Quản lý đấu giá</a>
+ <header><div><a class="back" href="${esc(accountLink)}">${icon('back')}Tài khoản</a>
  <h1>Quản lý thẻ order</h1></div>
  <div class="bar"><small class="privacy">${icon('lock')}Chỉ chủ shop</small>
  <button class="primary" id="latest">${icon('refresh')}Cập nhật</button></div></header>

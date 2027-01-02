@@ -776,6 +776,19 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,*,legacy_
           extraCount=sum(l['quantity'] for r in extra for l in json.loads(r['lines'])),
           includedStack=list(dict.fromkeys(additional)))
     if awards:result.update(giftCount=len(awards),sapoOrderCount=len(sources))
+    if awards and not sources and len(qset)==len(ids)==1 and not extra:
+        # Only the contents of this one verified, paid delivery request can
+        # travel directly. Its Sapo receipt is a non-shippable service, never
+        # merchandise, a label anchor or a destination for tracking updates.
+        q,held=qset[0]
+        fee=fees[q['id']][0]
+        require(q['seller']=='scm' and len(held)==len(awards) and
+                not any(q[k] for k in ('carrier','tracking','sent_at')) and
+                not fee.get('tracking_number') and not fee.get('tracking_numbers') and
+                fee.get('fulfillments') in (None,[]) and
+                not tx.one('SELECT 1 FROM scma_sapo_ship_sync WHERE oid=?',q['oid']) and
+                not tx.one('SELECT 1 FROM scma_outbound WHERE oid=?',q['oid']),'review')
+        result['giftOnlyPaid']=True
     return cid,items,anchor or '',data,result,qset,extra
 
 
@@ -984,6 +997,9 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
         cid,items,anchor,proof,out,qset,extra=_manifest(tx,actor,ids,orders,fees,now,previous,pictures,
                                                        legacy_held=legacy_held)
         require(cid==customer,'changed')
+        if out.get('giftOnlyPaid'):
+            require(not data.get('syncSapo') and not linked and not approve and not recovery,'review')
+        if external and not anchor:require(out.get('giftOnlyPaid'),'changed')
         signature=_signature(secret,proof)
         if plan:
             require(plan['signature']==signature and plan['customer']==cid,'changed')
@@ -1009,7 +1025,7 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
                 direct_spx._unique(tx,tracking)
                 out['sync']=sapo_sync.enqueue(tx,key,cid,orders,tracking,now)
                 _event(tx,key,actor,'manual_spx_handoff',now)
-        if op=='send' and external:
+        if op=='send' and external and anchor:
             out['sync']=sapo_sync.status(tx,key)
         if op=='preview':
             expires=plan['expires'] if plan else now+LEASE
