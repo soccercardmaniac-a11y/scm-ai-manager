@@ -1,4 +1,4 @@
-"""SCM outbid mail. Only public item details belong in a message."""
+"""SCM auction mail. Only public item details belong in a message."""
 from datetime import datetime, timedelta, timezone
 from html import escape
 import re
@@ -10,8 +10,8 @@ _SCM = re.compile(r'https://(?:(?:www\.)?scmhobbystore\.com|scm-ai-manager\.onre
 _CONTROL = re.compile(r'[\x00-\x1f\x7f-\x9f\u200b\u200e\u200f\u202a-\u202e\u2066-\u2069\ufeff]')
 
 
-def render(*, title: str, price: int, minimum: int, stop: int, url: str,
-           image: str | None, preferences: str, lang: str = 'vi') -> dict:
+def render(*, title: str, price: int, minimum: int | None, stop: int, url: str,
+           image: str | None, preferences: str, lang: str = 'vi', reminder: bool = False) -> dict:
     """Render HTML and plain text with the same links. Opening a URL never bids."""
     from scm_auctions import LIMIT
     if not all(_SCM.fullmatch(link) for link in (url, preferences)):
@@ -21,6 +21,8 @@ def render(*, title: str, price: int, minimum: int, stop: int, url: str,
     title = ' '.join(_CONTROL.sub(' ', normalize('NFC', title)).split())[:155].strip()
     title = title or ('SCM auction' if en else 'Phiên đấu giá SCM')
     headline = 'You’ve been outbid' if en else 'Bạn đã bị vượt giá'
+    if reminder:
+        headline = 'Your auction ends soon' if en else 'Phiên bạn theo dõi sắp kết thúc'
     subject = headline + ' · ' + title
     if len(subject) > 76:
         subject = subject[:75].rstrip() + '…'
@@ -37,8 +39,15 @@ def render(*, title: str, price: int, minimum: int, stop: int, url: str,
             'Người khác đang dẫn đầu. Bạn có thể nâng giá tối đa trước khi phiên kết thúc.')
     hint = ('Check the latest price on SCM. Your bid is placed only when you confirm it.' if en else
             'Giá có thể thay đổi. SCM chỉ ghi nhận lượt đặt giá sau khi bạn xác nhận.')
-    can_bid = minimum <= LIMIT
-    if not can_bid:
+    can_bid = not reminder and minimum is not None and minimum <= LIMIT
+    if reminder:
+        action = 'View auction' if en else 'Xem phiên đấu giá'
+        lead = ('The auction you saved is in its last 10 minutes.' if en else
+                'Phiên đấu giá bạn đang theo dõi đã bước vào 10 phút cuối.')
+        manage = 'Manage auction reminders' if en else 'Quản lý lời nhắc'
+        reason = ('You requested this auction reminder on SCM Hobby Store.' if en else
+                  'Bạn nhận được email này vì đã bật nhắc phiên tại SCM Hobby Store.')
+    elif not can_bid:
         action = 'View auction' if en else 'Xem phiên đấu giá'
         lead = ('Another bidder is in the lead.' if en else 'Người khác đang dẫn đầu.')
         hint = ('This auction has reached the bidding limit.' if en else 'Phiên này đã đạt giới hạn đặt giá.')

@@ -1,4 +1,4 @@
-"""SCM card discovery, private favourites and opt-in in-site notifications."""
+"""SCM card discovery, private favourites and opt-in reminders."""
 from hashlib import sha256
 import json
 import re
@@ -9,6 +9,7 @@ from threading import Thread
 from starlette.responses import JSONResponse, Response
 from starlette.concurrency import run_in_threadpool
 import scm_identity as auth
+import scm_reminder_mail as reminders
 from scm_identity import HOST, Stop, require
 
 SCHEMA = """
@@ -16,7 +17,7 @@ CREATE TABLE IF NOT EXISTS scma_follow(
  cid TEXT NOT NULL, kind TEXT NOT NULL CHECK(kind IN ('card','sale','search')),
  ref TEXT NOT NULL, criteria TEXT NOT NULL, created INTEGER NOT NULL,
  PRIMARY KEY(cid,kind,ref)) WITHOUT ROWID;
-"""
+""" + reminders.SCHEMA
 DIR=Path(__file__).parent/'storefront'
 FIELDS={'q','type','team','nation','player','season','set','brand','grade','run','stock','offer','category','min','max'}
 LIMITS={'card':300,'sale':100,'search':30}
@@ -49,7 +50,8 @@ def auction(tx,ref,now):
     from scm_desk import SHARE_OFFSET, SHARE_LIMIT
     from scm_nonpayment import conflict
     if not SHARE_OFFSET<int(ref)<SHARE_LIMIT:return
-    row=tx.one("""SELECT s.stop,s.lot,i.title,r.source FROM scma_share h
+    row=tx.one("""SELECT s.stop,s.lot,i.title,r.source,
+        CASE WHEN s.bids=0 THEN i.opening ELSE s.price END AS price FROM scma_share h
         JOIN scma_sale s ON s.lot=h.lot JOIN scma_item i ON i.id=s.lot
         LEFT JOIN scma_relist r ON r.child=i.id
         WHERE h.id=? AND i.phase='listed' AND s.status='open' AND s.start<=? AND s.stop>?""",int(ref)-SHARE_OFFSET,now,now)
@@ -63,7 +65,7 @@ def events(tx,cid,now):
     for r in subs:
         if r['kind']!='sale':continue
         row=auction(tx,r['ref'],now)
-        if row and row['stop']-now<=600:
+        if row and row['stop']-now<=reminders.WINDOW:
             result.append(dict(key='watch:'+r['ref']+':'+str(row['stop']),at=max(r['created'],row['stop']-600),
                 kind='bid',title='Phiên theo dõi sắp kết thúc',body=row['title'],
                 target='/dau-gia?page='+r['ref']))
@@ -78,7 +80,26 @@ def events(tx,cid,now):
                 if len(result)>=45:break
     return result
 
-def change(tx,cid,data,now):
+def _email_request(engine,cid,data):
+    # Cached clients still post a bell-only follow. Never infer consent from those,
+    # accept a recipient address from the request, or look up a profile inside a write.
+    require(set(data)=={'op','kind','ref','email','lang'} and data['op']=='follow'
+            and data['kind']=='sale' and data['email'] is True and data['lang'] in ('en','vi')
+            and type(data['ref']) is str and re.fullmatch('[1-9][0-9]{0,12}',data['ref']))
+    db=engine.db
+    with db.tx() as tx:
+        require(auction(tx,data['ref'],db.now()),'closed')
+        if not reminders.ready(engine) or not reminders.allowed(tx,cid):return None
+    auth.throttle('watch-email:'+cid,24)
+    try:
+        address=reminders.recipient(engine,cid)
+    except Exception:
+        return None
+    if address and engine.db is db and reminders.ready(engine):
+        return data['lang']
+
+
+def change(tx,cid,data,now,*,email_lang=None):
     import scm_discovery as index
     kind=data.get('kind')
     add=data['op']=='follow'
@@ -94,6 +115,8 @@ def change(tx,cid,data,now):
         require(set(data)=={'op','kind','ref'})
         ref=data['ref']
         require(type(ref) is str and re.fullmatch('[a-f0-9]{24}' if kind=='search' else '[1-9][0-9]{0,12}',ref))
+        if add and kind=='sale' and email_lang and reminders.allowed(tx,cid):
+            encoded=reminders.OPTIONS[email_lang]
         if add and kind=='card':require(any(p['id']==ref for p in index.catalog()),'unavailable')
         if add and kind in ('sale','lot'):require(auction(tx,ref,now),'closed')
         # Both types of favourites share the card quota. Only 'sale' opts into reminders.
@@ -106,6 +129,9 @@ def change(tx,cid,data,now):
                 AND NOT EXISTS (SELECT 1 FROM scma_share h JOIN scma_sale s ON h.lot=s.lot
                  WHERE s.status='open' AND s.stop>? AND h.id+10000=CAST(scma_follow.ref AS INTEGER))""",cid,now-7*86400,now)
         tx.do('INSERT OR IGNORE INTO scma_follow VALUES(?,?,?,?,?)',cid,kind,ref,encoded,now)
+        if kind=='sale' and encoded!='{}':
+            tx.do("UPDATE scma_follow SET criteria=? WHERE cid=? AND kind='sale' AND ref=? AND criteria='{}'",
+                  encoded,cid,ref)
         require(tx.one('SELECT count(*) AS n FROM scma_follow WHERE cid=? AND kind=?',cid,kind)['n']<=LIMITS[kind],'limit')
 
 def handle(engine,secret,data):
@@ -137,8 +163,12 @@ def handle(engine,secret,data):
         import scm_vault
         return scm_vault.handle(engine,cid,data,auth.is_manager(secret,cid))
     require(op in ('follow','unfollow') or data=={'op':'mine'},'invalid',400)
+    lang=None
+    if 'email' in data:
+        lang=_email_request(engine,cid,data)
+        data={key:data[key] for key in ('op','kind','ref')}
     with db.tx() as tx:
-        if op!='mine':change(tx,cid,data,db.now())
+        if op!='mine':change(tx,cid,data,db.now(),email_lang=lang)
         return dict(items=watches(tx,cid))
 
 def refresh(engine):

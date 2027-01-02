@@ -729,6 +729,8 @@ class Engine:
                 Thread(target=scm_winpay.catalog_worker,args=(self,),daemon=True).start()
                 Thread(target=dispatch_worker,args=(self,),daemon=True).start()
                 Thread(target=scm_outbid.worker,args=(self,),daemon=True).start()
+                from scm_reminder_mail import worker as reminder_worker
+                Thread(target=reminder_worker,args=(self,),daemon=True).start()
                 from scm_offer_mail import worker as offer_mail_worker
                 Thread(target=offer_mail_worker,args=(self,),daemon=True).start()
                 from scm_retail_timeout import worker as retail_worker

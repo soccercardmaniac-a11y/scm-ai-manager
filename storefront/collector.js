@@ -82,6 +82,8 @@ styles.textContent=[
 '.sx-stock{display:inline-flex;align-self:start;color:#096246;background:#e1f7ed;font:650 12px/1.3 system-ui;padding:5px 8px;border-radius:7px;max-width:100%;height:auto;white-space:normal}.sx-stock.sx-countdown{background:#fff0d9;color:#854400}.sx-stock.sx-out{background:#edf1f7;color:#445973}.s-tile.sx-native{position:relative}.s-tile .s-info>.sx-stock{margin:0 0 7px}',
 'body button.sx-heart,.sx button.sx-heart{display:flex;position:absolute;top:8px;right:8px;z-index:3;width:37px;min-width:37px;height:37px;padding:0;align-items:center;justify-content:center;background:white;border:1px solid #c0d3e5;border-radius:50%;color:#075bb3;cursor:pointer;font:500 25px/1 system-ui;box-shadow:0 2px 8px #0c315818}.sx-heart[aria-pressed=true],button.sx-btn[aria-pressed=true]{color:#b21a40!important;background:#fff1f5!important;border-color:#efafc2!important}button.sx-heart:not(.sx-native>.sx-heart,.sx-card>.sx-heart){position:relative;top:auto;right:auto}',
 '.sx-lot-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}.sc-tiles>.sx-lot-tile{min-width:0;display:grid;position:relative}.sc-tiles>.sx-lot-tile>button.sx-heart{position:absolute;top:8px;right:8px}',
+'.sx .sx-bid-actions{display:grid;grid-template-columns:minmax(0, 38fr) minmax(0, 62fr);gap:7px;margin:0 11px 12px}.sx .sx-bid-actions .sx-btn{padding:6px 3px;min-height:46px;font-size:13px;line-height:1.25;text-align:center;min-width:0;text-wrap:balance;overflow-wrap:anywhere}.sx .sx-bid-actions a.sx-go:hover{background:#034889}.sx .sx-bid-actions .sx-btn:focus-visible{outline:2px solid #083d74;outline-offset:2px}.sx .sx-bid-actions button{font-size:12px;flex-direction:column;gap:1px}.sx-bid-actions .sx-remind-time{font-weight:500;font-size:11px}',
+'.sx .sx-bid-rail{grid-auto-columns:max(202px,calc((100% - 64px)/5))}@media(max-width:980px){.sx .sx-bid-rail{grid-auto-columns:max(202px,calc((100% - 32px)/3))}}@media(max-width:640px){.sx .sx-bid-rail{grid-auto-columns:max(204px,46%)}.sx-bid-rail .sx-bid-times{flex-direction:column;align-items:flex-start}.sx-bid-rail .sx-bid-times .sx-countdown{align-self:flex-start}.sx .sx-bid-actions{gap:6px;margin:0 8px 9px}.sx .sx-bid-actions button{padding-inline:1px;letter-spacing:-.18px}}',
 '.sx .sx-quick{margin:0 11px 12px!important;display:grid;gap:4px}.sx-quick .sc-quick-state,.sx-quick a{font-size:13px}.sx [hidden],.sx-quiet{display:none!important}.sx-center{display:flex;justify-content:center;gap:10px;margin:18px 0}.sx.sx-alert{position:fixed;z-index:2147483646;bottom:25px;left:50%;transform:translateX(-50%);width:max-content;max-width:90vw;background:#102942;color:white;border-radius:12px;padding:12px 18px;box-shadow:0 4px 20px #071d343d}',
 'dialog.sx{position:fixed;inset:0;margin:auto;padding:0 22px 24px;border:0;background:#fff;width:min(92vw,1020px);max-height:88dvh;overflow:auto;border-radius:16px;box-shadow:0 10px 70px #0d243733}dialog.sx::backdrop{background:#071e3c99}dialog.sx>.sx-top:first-child{position:sticky;z-index:6;background:#fff;top:0;padding:15px 0;border-bottom:1px solid #d8e3ef;margin:0 0 12px}.sx-line{padding:10px 0;border-bottom:1px solid #e8eef3;display:flex;align-items:center;justify-content:space-between;gap:12px;overflow-wrap:anywhere}',
 '.sx-hero{display:flex;justify-content:space-between;align-items:center;gap:18px;background:linear-gradient(110deg,#082641,#084781 68%,#056986);padding:24px 26px;border-radius:17px;margin:20px 0 24px;color:#fff;flex-wrap:wrap}.sx-hero h2{color:white}.sx-hero p{margin-top:6px;color:#d3e7fc;font-size:14px}.sx-hero .sx-btn{color:#075aa9}',
@@ -103,13 +105,22 @@ function failure(e){
 let mine=null,pending=null,changing=false;
 const savedPath='/account#scm-saved';
 const savedTitle=t('Đã lưu & theo dõi','Saved & following');
+function reminderLabel(n,watch){
+ const compact=n.closest('.sx-bid-actions');
+ const main=watch?(watch.filters?.email?t('Hủy nhắc qua email','Cancel email reminder'):t('Bỏ nhắc trên web','Stop web alert')):t('Nhắc qua email','Email me');
+ const time=watch?'':t('trước 10 phút','10 min before');
+ const title=[main,time].filter(Boolean).join(' ');
+ n.setAttribute('aria-label',title);n.title=title;
+ if(compact&&time)n.replaceChildren(el('span',main),el('span',time,'sx-remind-time'));
+ else n.textContent=title
+}
 function sync(){
  document.querySelectorAll('[data-sx-ref]').forEach(n=>{
-  const picked=!!mine?.some(x=>x.ref===n.dataset.sxRef&&x.kind===n.dataset.sxKind);
-  const isSale=n.dataset.sxKind==='sale';
-  const title=isSale?(picked?t('Bỏ nhắc phiên','Unwatch'):t('Nhắc trước 10 phút','Remind 10 min before')):(picked?t('Bỏ yêu thích','Remove favourite'):t('Lưu yêu thích','Save favourite'));
-  n.setAttribute('aria-pressed',String(picked));n.setAttribute('aria-label',title);n.title=title;
-  n.textContent=isSale?(picked?'✓ ':'')+title:(picked?'♥':'♡')
+  const picked=mine?.find(x=>x.ref===n.dataset.sxRef&&x.kind===n.dataset.sxKind);
+  n.setAttribute('aria-pressed',String(!!picked));
+  if(n.dataset.sxKind==='sale')return reminderLabel(n,picked);
+  const title=picked?t('Bỏ yêu thích','Remove favourite'):t('Lưu yêu thích','Save favourite');
+  n.setAttribute('aria-label',title);n.title=title;n.textContent=picked?'♥':'♡'
  })
 }
 async function loadMine(){
@@ -127,17 +138,23 @@ async function change(kind,ref,filters,remove=false){
  try{
   await loadMine();
   const drop=remove||(!filters&&mine.some(x=>x.kind===kind&&x.ref===ref));
-  const r=await privateCall(drop?'unfollow':'follow',{kind,...(filters?{filters}:{ref})});
+  const email=kind==='sale'&&!drop?{email:true,lang:en?'en':'vi'}:{};
+  const r=await privateCall(drop?'unfollow':'follow',{kind,...(filters?{filters}:{ref}),...email});
   mine=r.items;sync();
-  message(drop?(kind==='lot'||kind==='card'?t('Đã bỏ yêu thích.','Removed from favourites.'):t('Đã bỏ theo dõi.','Removed.')):kind==='sale'?t('Chuông sẽ nhắc khi phiên còn 10 phút.','Watch the bell in the last 10 minutes.'):kind==='search'?t('Đã lưu. Chuông sẽ báo khi có hàng mới phù hợp.','Saved. Check the bell for new matches.'):t('Đã lưu vào yêu thích.','Added to favourites.'));
+  if(kind==='sale'){
+   if(drop)message(t('Đã hủy nhắc phiên.','Auction reminder cancelled.'));
+   else if(mine.some(x=>x.kind==='sale'&&x.ref===ref&&x.filters?.email))
+    message(t('Đã bật nhắc qua email và chuông trong 10 phút cuối phiên.','Email and bell reminders are on for the last 10 minutes.'));
+   else message(t('Đã bật chuông. Chưa thể gửi email, bạn kiểm tra địa chỉ và cài đặt email trong tài khoản nhé.','Bell reminder set. Check your email address and notification settings.'));
+  }else message(drop?(kind==='lot'||kind==='card'?t('Đã bỏ yêu thích.','Removed from favourites.'):t('Đã bỏ theo dõi.','Removed.')):kind==='search'?t('Đã lưu. Chuông sẽ báo khi có hàng mới phù hợp.','Saved. Check the bell for new matches.'):t('Đã lưu vào yêu thích.','Added to favourites.'));
   if(savedDialog?.open)showSaved()
  }catch(e){failure(e)}finally{changing=false}
 }
 function scmHeart(kind,ref){
  const sale=kind==='sale';
- const n=button(sale?t('Nhắc trước 10 phút','Remind 10 min before'):'♡',e=>{e.preventDefault();e.stopPropagation();change(kind,String(ref))},sale?'sx-btn':'sx-heart');
+ const n=button(sale?'':'♡',e=>{e.preventDefault();e.stopPropagation();change(kind,String(ref))},sale?'sx-btn':'sx-heart');
  n.dataset.sxRef=String(ref);n.dataset.sxKind=kind;
- n.setAttribute('aria-label',sale?n.textContent:t('Lưu yêu thích','Save favourite'));
+ if(sale)reminderLabel(n);else n.setAttribute('aria-label',t('Lưu yêu thích','Save favourite'));
  if(mine)queueMicrotask(()=>{if(n.isConnected&&mine.some(x=>x.kind===kind&&x.ref===String(ref))&&n.getAttribute('aria-pressed')!=='true')sync()});
  n.setAttribute('aria-pressed','false');
  return n
@@ -162,7 +179,7 @@ function besideClock(clock,seconds){
  const group=el(clock.tagName==='DIV'?'div':'span','','sx-bid-times');
  clock.replaceWith(group);group.append(clock,bidEnd(seconds))
 }
-function card(p,quick=true){
+function card(p,quick=true,showBid=false){
  const tile=el('article','','sx-card'),sale=!!p.shareCode;
  const link=a(sale?'/dau-gia?page='+p.shareCode:p.url,''),meta=el('div','','sx-meta');
  if(p.image){
@@ -180,7 +197,11 @@ function card(p,quick=true){
  if(p.compare>p.price)cost.append(el('del',money(p.compare)));
  meta.append(cost);link.append(meta);tile.append(link);
  tile.append(scmHeart(sale?'lot':'card',sale?p.shareCode:p.id));
- if(sale){const w=el('div','','sx-quick');w.append(scmHeart('sale',p.shareCode));tile.append(w)}
+ if(sale){
+  const w=el('div','',showBid?'sx-bid-actions':'sx-quick');
+  if(showBid)w.append(a(link.href,t('Đấu giá','Bid'),'sx-btn sx-go'));
+  w.append(scmHeart('sale',p.shareCode));tile.append(w)
+ }
  if(!sale&&quick&&p.quick&&p.available&&p.single&&p.variants?.length===1){
   const f=el('form','','sx-quick');f.method='post';f.action='/cart/add';f.dataset.product=p.id;f.dataset.stock='1';
   for(const [k,v] of Object.entries({quantity:1,variantId:p.variants[0].id})){
@@ -288,7 +309,7 @@ function filterForm(items,category){
  function adjust(){
   const bidding=mode.value==='bid';stock.disabled=bidding;
   save.hidden=bidding||stock.value==='sold';
-  note.textContent=bidding?t('Lọc theo giá hiện tại. Chọn nhắc phiên để nhận thông báo ở chuông.','Filter current bids. Set reminders on individual lots.'):
+  note.textContent=bidding?t('Lọc theo giá hiện tại. Bật nhắc qua email và chuông trước khi kết thúc 10 phút.','Filter current bids. Get email and bell reminders 10 minutes before closing.'):
    stock.value==='sold'?t('Đang lọc sản phẩm đã hết hàng.','Showing sold out products.'):
    t('Lưu tìm kiếm để nhận thông báo ở chuông khi có hàng mới phù hợp.','Save this search for new arrivals in your notification bell.');
   for(const option of sort.options)option.disabled=bidding&&option.value.startsWith('created_on');
@@ -534,7 +555,9 @@ async function home(items){
   if(!products.length)return;
   const heading=el('div','','sx-top'),grid=el('div','','sx-grid sx-rail');
   heading.append(el('h2',title),a(href,t('Xem tất cả →','View all →')));
-  for(const p of products.slice(0,10))grid.append(card(p,false));
+  const showBid=href==='/dau-gia';
+  if(showBid)grid.classList.add('sx-bid-rail');
+  for(const p of products.slice(0,10))grid.append(card(p,false,showBid));
   to.append(heading,grid)
  }
  shelf(t('Hàng mới về','New arrivals'),'/new-arrivals',active.filter(p=>p.categories.includes('new-arrivals')));
