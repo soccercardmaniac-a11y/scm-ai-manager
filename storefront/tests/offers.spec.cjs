@@ -58,7 +58,7 @@ async function start(t,{account=false,basket=false,guest=false,admin=false,as='s
    assert.ok(!req.headers().referer&&!req.headers().cookie&&!req.postData());
    if(policy.wait)await policy.wait;
    if(policy.error)return r.fulfill({headers,status:503,json:{enabled:true}});
-   return ok({enabled:enabled&&productEnabled&&!policy.paused})
+   return ok({enabled:enabled&&productEnabled&&!policy.paused,...(policy.fixedCard?{fixedCard:true}:{})})
   }
   if(url.pathname==='/scm/auction/v1'){
    const d=req.postDataJSON();
@@ -509,6 +509,25 @@ test('In-stock low value preorders can receive 1 VND. No privileged shortcut for
  const concealed=await start(t,{title:'SCM · Thanh toán phiên SCM-DDDDDDDDDDDD'});
  assert.equal(await concealed.button('Trả giá').count(),0)
 });
+test('Fixed price cards show the price note to guests and members only for in-stock variants',async t=>{
+ const label='Thẻ hiện đã ở mức giá tốt, không nhận trả giá.';
+ for(const guest of [true,false]){
+  const {page,button,text,calls}=await start(t,{guest,width:guest?320:1280,title:'Single',policy:{enabled:false,fixedCard:true}});
+  await text(label).waitFor();
+  assert.equal(await page.locator('.launch .cta:visible').count(),0);
+  assert.equal(await button('Trả giá của tôi').count(),guest?0:1);
+  assert.equal(await button('Mua ngay').isEnabled(),true);
+  assert.equal(await text(label).evaluate(e=>e.getBoundingClientRect().right<=innerWidth),true);
+  await page.locator('select').selectOption('111');
+  await text(label).waitFor({state:'hidden'});
+  await page.locator('select').selectOption('222');
+  await text(label).waitFor();
+  assert.deepEqual(calls,[])
+ }
+ const open=await start(t,{policy:{fixedCard:true}});
+ await open.button('Trả giá').waitFor();
+ assert.equal(await open.text(label).isVisible(),false)
+});
 test('Disabled products keep Buy Now and existing offers. Guests see no offer link while loading or unavailable',async t=>{
  let release;
  const wait=new Promise(resolve=>{release=resolve});
@@ -530,6 +549,7 @@ test('Disabled products keep Buy Now and existing offers. Guests see no offer li
   await guest.page.waitForLoadState('networkidle');
   assert.equal(await guest.page.getByRole('link',{name:'Trả giá'}).count(),0);
   assert.equal(await guest.button('Mua ngay').isEnabled(),true);
+  assert.equal(await guest.page.locator('.price-note:visible').count(),0);
   assert.deepEqual(guest.calls,[])
  }
 });

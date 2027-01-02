@@ -50,6 +50,9 @@ def refresh_catalog(engine):
     require(other and singles,'review')
     db=engine.db
     db.offer_non_singles=frozenset(other)
+    # Use positive catalog membership for the product notice. Unknown SKUs
+    # may also have offers disabled while a new snapshot is being loaded.
+    db.offer_singles=frozenset(singles)
     # Check the effective policy, without emitting product or warehouse details.
     with closing(sqlite3.connect(Path(db.path).resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as conn:
         partners={pid for pid, in conn.execute('SELECT pid FROM scma_partner_product WHERE pid IS NOT NULL')}

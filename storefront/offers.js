@@ -77,6 +77,9 @@ root.append(node('style',`
  .link{padding:5px;border:0;font-size:13px;min-height:36px;background:transparent}.link:hover{text-decoration:underline}
  .cta{width:100%;border:1.5px solid var(--primary);font-size:16px;min-height:48px}
  .launch{display:grid;justify-items:center;gap:2px;margin:12px 0}.inline{margin:auto}
+ .price-note{display:flex;align-items:center;justify-content:center;gap:9px;width:100%;padding:10px 12px;border-radius:10px;background:#eff7ff;color:#163e68;font-weight:600}
+ .price-note span{display:inline-block;max-width:100%}
+ .price-note svg{flex:none;color:var(--primary)}
  .danger{color:#a32535}.danger.main{color:white;background:#a32535;border-color:#a32535}
  :focus-visible{outline:3px solid #07a1cb;outline-offset:2px}
  dialog{border:0;padding:0;width:min(488px,calc(100% - 24px));max-width:none;max-height:90vh;max-height:90dvh;color:inherit;background:#fff;border-radius:20px;box-shadow:0 12px 68px #04152e4a;overflow:auto;overscroll-behavior:contain;overflow-wrap:anywhere;margin:auto}
@@ -941,9 +944,14 @@ function productButton(){
   for(const id of ids)if(variants.has(id))used.add(id);
   adjust()
  };
- let allowed=false,request,checked=0;
- cta.hidden=hint.hidden=true;
- wrapper.append(cta,hint);
+ const priceNote=node('p',null,'price-note');
+ const priceText=node('div');
+ priceText.append(node('span',t('Thẻ hiện đã ở mức giá tốt,','This card is already priced to sell.')),' ',
+                  node('span',t('không nhận trả giá.','The price is firm.')));
+ priceNote.append(icon('tag'),priceText);
+ let allowed=false,fixedCard=false,request,checked=0;
+ cta.hidden=hint.hidden=priceNote.hidden=true;
+ wrapper.append(cta,hint,priceNote);
  if(logged)wrapper.append(btn(mine,()=>load(false,false,used.size?'all':'open'),'link'));
  root.prepend(wrapper);
  function adjust(){
@@ -952,7 +960,8 @@ function productButton(){
   hint.hidden=!allowed||!!v&&!v.ok;
   cta.hidden=hint.hidden||taken;
   hint.textContent=taken?error.duplicate:limitNote;
-  wrapper.hidden=cta.hidden&&!logged;
+  priceNote.hidden=!fixedCard||!v?.ok;
+  wrapper.hidden=cta.hidden&&priceNote.hidden&&!logged;
   if(!logged&&v){
    const p=new URL(location.href);if(variants.size>1)p.searchParams.set('variantId',v.id);
    cta.href='/account/login?returnUrl='+encodeURIComponent(p.pathname+p.search+'#scm-make-offer')
@@ -982,7 +991,7 @@ function productButton(){
  for(const event of ['change','click','input'])formEl?.addEventListener(event,()=>requestAnimationFrame(adjust));
  if(formEl)new MutationObserver(adjust).observe(formEl,{subtree:true,attributes:true,attributeFilter:['selected','checked','value','disabled']});
  refreshProduct=async (check=true)=>{
-  request?.abort();allowed=false;adjust();
+  request?.abort();allowed=fixedCard=false;adjust();
   if(!check)return;
   const pending=request=new AbortController(),timeout=setTimeout(()=>pending.abort(),10000);
   try{
@@ -990,8 +999,10 @@ function productButton(){
     redirect:'error',referrerPolicy:'no-referrer',signal:pending.signal});
    if(!r.ok)return;
    const result=await r.json();
-   if(request!==pending||pending.signal.aborted||result?.enabled!==true)return;
-   allowed=true;adjust()
+   if(request!==pending||pending.signal.aborted)return;
+   allowed=result?.enabled===true;
+   fixedCard=result?.enabled===false&&result.fixedCard===true;
+   adjust()
   }catch{
    // A failed check never blocks Buy Now or access to earlier offers.
   }finally{clearTimeout(timeout);if(request===pending)checked=Date.now()}

@@ -568,6 +568,8 @@ def install(mcp,secret,engine):
                 and db and db.desk and db.bid_mode and scm_desk.ready(engine)):
             try:allowed=await run_in_threadpool(policy.availability,db,pid)
             except Exception:return JSONResponse(dict(enabled=False),headers=public,status_code=503)
+            if not allowed and pid in getattr(db,'offer_singles',()):
+                return JSONResponse(dict(enabled=False,fixedCard=True),headers=public)
         return JSONResponse(dict(enabled=allowed),headers=public)
 
     @mcp.custom_route('/scm/offers',methods=['POST','OPTIONS'])

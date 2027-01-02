@@ -67,6 +67,7 @@ class Policy(unittest.TestCase):
         with patch.object(self.api,'read',side_effect=read):
             policy.refresh_catalog(self.engine)
         self.assertEqual(self.db.offer_non_singles,{'95'})
+        self.assertEqual(self.db.offer_singles,{'92','93','94','96','97'})
         self.assertTrue(policy.availability(self.db,'95'))
         for pid in ('92','93','94','96','97','98'):
             self.assertFalse(policy.availability(self.db,pid))
@@ -187,6 +188,22 @@ class Policy(unittest.TestCase):
         self.v.update(sku='REGULAR',inventory_quantity=0)
         self.assertEqual(self.call(OWNER,'settings',q='92')['products'][0]['stock'],0)
         self.save('92',False,0)
+
+    def test_fixed_price_message_only_for_confirmed_unavailable_singles(self):
+        server=FastMCP('card-pricing',stateless_http=True,json_response=True)
+        offers.install(server,base.KEY,self.engine)
+        self.db.offer_non_singles=frozenset()
+        self.db.offer_singles=frozenset({'92','101564742'})
+        with TestClient(server.streamable_http_app()) as client:
+            path='/scm/offers/availability?product='
+            self.assertEqual(client.get(path+'92').json(),{'enabled':False,'fixedCard':True})
+            self.assertEqual(client.get(path+'101564742').json(),{'enabled':True})
+            self.assertEqual(client.get(path+'97').json(),{'enabled':False})
+            self.assertEqual(client.get(path+'92&product=92').json(),{'enabled':False})
+            with patch('scm_desk.ready',return_value=False):
+                self.assertEqual(client.get(path+'92').json(),{'enabled':False})
+            self.attach_seller()
+            self.assertEqual(client.get(path+'92').json(),{'enabled':True})
 
     def test_public_read_only_flag_does_not_reveal_seller_or_change_preferences(self):
         self.attach_seller()
