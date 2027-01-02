@@ -1,10 +1,80 @@
 """Intake preferences and distinct, owner-managed warehouse review grants."""
 from contextlib import closing
+import re
 import sqlite3
+import time
+import unicodedata
 from pathlib import Path
 
 from scm_evidence import canonical_id
 from scm_identity import require
+
+# SCM's three 30 Dec 2026 listings. A second copy or a namesake is not exempt.
+SCM_SINGLE_EXCEPTIONS = frozenset({
+    '101564742',  # João Cancelo 25/49
+    '101564743',  # Kieran Trippier 30/49
+    '101564744',  # Philipp Lienhart 16/50
+})
+
+
+def is_single(product):
+    kind=unicodedata.normalize('NFC',product.get('product_type') or '').strip().casefold()
+    tags={tag.strip().casefold() for tag in (product.get('tags') or '').split(',')}
+    return (kind in ('thẻ lẻ','the le','single card','single cards','single-cards')
+            or 'single-cards' in tags
+            or any(re.fullmatch(r'SCM-(M4|R7)-[0-9]+',str(v.get('sku') or '').strip(),re.I)
+                   for v in product.get('variants') or [] if type(v) is dict))
+
+
+def refresh_catalog(engine):
+    """Read only published merchandising data. Never query Sapo from a public GET."""
+    from scm_partner_catalog import _collections, _pages
+    api=engine.provider
+    with api.client() as c:
+        group=canonical_id(_collections(api,c)['single-cards']['id'])
+        require(group,'review')
+        members=set()
+        for link in _pages(api,c,'collects',collection_id=int(group)):
+            pid=canonical_id(link.get('product_id'))
+            require(pid and canonical_id(link.get('collection_id'))==group,'review')
+            members.add(pid)
+        singles,other=set(),set()
+        for item in _pages(api,c,'products',published_status='published',
+                           fields='id,product_type,tags,variants'):
+            pid=canonical_id(item['id'])
+            require(isinstance(item.get('variants'),list) and item['variants'],'review')
+            if pid in members or is_single(item):singles.add(pid)
+            else:other.add(pid)
+    # Replace only a complete snapshot. Newly posted singles stay closed even
+    # before the next refresh. Warehouse listings are resolved in SQL below.
+    require(other and singles,'review')
+    db=engine.db
+    db.offer_non_singles=frozenset(other)
+    # Check the effective policy, without emitting product or warehouse details.
+    with closing(sqlite3.connect(Path(db.path).resolve().as_uri()+'?mode=ro',uri=True,timeout=1)) as conn:
+        partners={pid for pid, in conn.execute('SELECT pid FROM scma_partner_product WHERE pid IS NOT NULL')}
+        owned=singles-partners
+        enabled={pid for pid in owned if conn.execute(_ALLOWED,(pid,pid,pid,shop_product(db,pid))).fetchone()[0]}
+    print('SCM offer catalog ready',dict(scm=len(owned),exceptions=len(enabled & SCM_SINGLE_EXCEPTIONS),
+          unexpected=len(enabled-SCM_SINGLE_EXCEPTIONS),partner=len(singles & partners),other=len(other)),flush=True)
+
+
+def catalog_worker(engine):
+    while True:
+        try:
+            if not engine.db:
+                time.sleep(30)
+                continue
+            refresh_catalog(engine)
+        except Exception as exc:
+            print('SCM offer catalog retry',type(exc).__name__,flush=True)
+            time.sleep(120)
+        else:
+            time.sleep(900)
+
+
+def shop_product(db,pid,single=False):
+    return pid in SCM_SINGLE_EXCEPTIONS or (not single and pid in getattr(db,'offer_non_singles',()))
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scma_buy_preference(
@@ -128,16 +198,17 @@ SELECT coalesce((SELECT enabled FROM scma_buy_preference WHERE scope='shop'
    AND coalesce((SELECT enabled FROM scma_buy_preference WHERE scope='seller'
                  AND reference=(SELECT cid FROM owner) ORDER BY rev DESC LIMIT 1),1)
    AND NOT EXISTS (SELECT 1 FROM scma_retail_hidden WHERE pid=?)
-   AND NOT EXISTS (SELECT 1 FROM owner WHERE stage<>'published' OR active IS NOT 1) AS ok
+   AND NOT EXISTS (SELECT 1 FROM owner WHERE stage<>'published' OR active IS NOT 1)
+   AND (? OR EXISTS (SELECT 1 FROM owner)) AS ok
 """
 
 
-def accepting(tx,pid):
-    return bool(tx.one(_ALLOWED,pid,pid,pid)['ok'])
+def accepting(tx,db,pid,single=False):
+    return bool(tx.one(_ALLOWED,pid,pid,pid,shop_product(db,pid,single))['ok'])
 
 
 def availability(db,pid):
     # Avoid the ledger's BEGIN IMMEDIATE write lock on public product views.
     path=Path(db.path).resolve().as_uri()+'?mode=ro'
     with closing(sqlite3.connect(path,uri=True,timeout=1)) as conn:
-        return bool(conn.execute(_ALLOWED,(pid,pid,pid)).fetchone()[0])
+        return bool(conn.execute(_ALLOWED,(pid,pid,pid,shop_product(db,pid))).fetchone()[0])

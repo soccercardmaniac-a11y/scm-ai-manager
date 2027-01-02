@@ -52,6 +52,74 @@ class Policy(unittest.TestCase):
         self.assertEqual(self.new()['state'],'pending')
         self.assertEqual(self.api.posts,[])
 
+    def test_single_scope_from_catalog_and_live_product(self):
+        products=[dict(self.api.product,id=pid,**values) for pid,values in (
+            (92,{}),(93,dict(product_type='Thẻ lẻ')),(94,dict(tags='Pre-order, single-cards')),
+            (95,dict(product_type='Box',tags='football-cards')),
+            (96,dict(variants=[dict(self.v,sku='SCM-M4-0001')])),
+            (97,dict(variants=[dict(self.v,sku='SCM-R7-0001')])))]
+        def read(c,path,**kw):
+            kind=path.split('.')[0]
+            rows={'custom_collections':[dict(id=12,alias='single-cards')],
+                  'collects':[dict(id=22,collection_id=12,product_id=92)],
+                  'products':products}[kind]
+            return {kind:rows if kw['page']==1 else []}
+        with patch.object(self.api,'read',side_effect=read):
+            policy.refresh_catalog(self.engine)
+        self.assertEqual(self.db.offer_non_singles,{'95'})
+        self.assertTrue(policy.availability(self.db,'95'))
+        for pid in ('92','93','94','96','97','98'):
+            self.assertFalse(policy.availability(self.db,pid))
+        with patch.object(self.api,'read',side_effect=TimeoutError),self.assertRaises(TimeoutError):
+            policy.refresh_catalog(self.engine)
+        self.assertTrue(policy.availability(self.db,'95'))
+        with self.assertRaisesRegex(Stop,'disabled'):self.new()
+        with self.assertRaisesRegex(Stop,'disabled'):self.call(self.actor,'eligibility',product='92')
+        item=self.call(OWNER,'settings',q='92')['products'][0]
+        self.assertTrue(item['intakeLocked'])
+        self.assertFalse(item['enabled'])
+        with self.assertRaisesRegex(Stop,'disabled'):self.save('92',True,0)
+        # A listing reclassified since the last successful scan is checked again.
+        self.db.offer_non_singles=frozenset({'92'})
+        self.api.product.update(product_type='Thẻ lẻ')
+        with self.assertRaisesRegex(Stop,'disabled'):self.new()
+        self.assertEqual(self.call(OWNER,'inbox')['items'],[])
+        self.assertFalse(self.api.posts)
+
+    def test_exact_three_only_and_master_pause_still_applies(self):
+        self.db.offer_non_singles=frozenset()
+        self.api.product.update(product_type='Thẻ lẻ',name='Cancelo',tags='single-cards')
+        for i,pid in enumerate(('101564742','101564743','101564744')):
+            product=dict(self.api.product,id=int(pid),variants=[dict(self.v,id=100+i,product_id=int(pid))])
+            self.assertTrue(policy.availability(self.db,pid))
+            with patch.object(self.api,'read',return_value={'product':product}):
+                offer=self.call(self.actor,'create',product=pid,variant=str(100+i),price=15000)
+                self.assertEqual(offer['offer']['state'],'pending')
+                self.assertFalse(self.call(OWNER,'settings',q=pid)['products'][0]['intakeLocked'])
+        with self.assertRaisesRegex(Stop,'disabled'):self.new()
+        self.save('all',False,0)
+        self.assertFalse(policy.availability(self.db,'101564742'))
+        self.assertFalse(self.api.posts)
+
+    def test_partner_single_keeps_warehouse_policy_even_without_catalog(self):
+        self.attach_seller()
+        self.db.offer_non_singles=frozenset()
+        self.api.product.update(product_type='Thẻ lẻ',tags='single-cards')
+        self.assertTrue(policy.availability(self.db,'92'))
+        self.assertEqual(self.new()['state'],'pending')
+        with self.db.tx() as tx:policy.set_seller(tx,'44',False,'44',self.t)
+        self.assertFalse(policy.availability(self.db,'92'))
+        with self.assertRaisesRegex(Stop,'disabled'):self.new(self.alt)
+
+    def test_cutoff_does_not_cancel_progress_or_checkout(self):
+        row=self.new()
+        self.db.offer_non_singles=frozenset()
+        self.api.product.update(product_type='Thẻ lẻ')
+        with self.assertRaisesRegex(Stop,'disabled'):self.new(self.alt)
+        agreed=self.call(OWNER,'accept',row)['offer']
+        with patch.object(offers.codes,'issue',return_value='445'):
+            self.assertIn('coupon',self.call(self.actor,'pay',agreed))
+
     def test_seller_pause_scope_is_retained_when_owner_edits_product(self):
         self.attach_seller()
         settings=self.call(OWNER,'settings',q='92')

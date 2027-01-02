@@ -71,6 +71,7 @@ async function start(t,{account=false,basket=false,guest=false,admin=false,as='s
    const d=req.postDataJSON();assert.equal(d.proof.responses.length,2);
    calls.push(d);
    if(d.op==='eligibility'){
+    if(policy.closed)return ok({error:'disabled'});
     const {proof,...query}=d;
     assert.deepEqual(query,{op:'eligibility',product:entry.product});
     return ok({now,offered:policy.offered??items.filter(i=>i.product===d.product).map(i=>i.variant)})
@@ -88,6 +89,7 @@ async function start(t,{account=false,basket=false,guest=false,admin=false,as='s
     assert.equal(admin,true);
     const hidden=policy.skip&&d.page===1&&!d.q;
     const products=hidden?[]:[{product:entry.product,title:'Toploader',url:'/product',image:'javascript:evil()',stock:14,enabled:productEnabled,sellerPaused:!!policy.paused}];
+    if(policy.locked&&products.length)products[0].intakeLocked=true;
     return ok({now,owner:true,rev,enabled,products,page:d.page,more:hidden,nextPage:4})
    }
    if(d.op==='configure'){
@@ -530,6 +532,22 @@ test('Disabled products keep Buy Now and existing offers. Guests see no offer li
   assert.equal(await guest.button('Mua ngay').isEnabled(),true);
   assert.deepEqual(guest.calls,[])
  }
+});
+test('SCM single policy locks only its own switch and closes stale product tabs',async t=>{
+ const admin=await start(t,{admin:true,account:true,policy:{locked:true,productEnabled:false}});
+ await admin.button('Cài đặt trả giá').click();
+ await admin.text('SCM không nhận trả giá mới cho sản phẩm này.').waitFor();
+ const toggle=admin.page.getByRole('switch',{name:'Toploader',exact:true});
+ assert.equal(await toggle.getAttribute('aria-checked'),'false');
+ assert.equal(await toggle.isDisabled(),true);
+ assert.equal(await admin.page.getByRole('switch',{name:'Nhận trả giá toàn shop'}).isEnabled(),true);
+ const buyer=await start(t,{policy:{closed:true}});
+ await buyer.button('Trả giá').click();
+ await buyer.text('Sản phẩm này đã ngừng nhận đề nghị mới. Bạn vẫn có thể mua ngay theo giá niêm yết.').waitFor();
+ await buyer.page.locator('dialog header').getByRole('button',{name:'Đóng'}).click();
+ assert.equal(await buyer.button('Trả giá').count(),0);
+ assert.equal(await buyer.button('Mua ngay').isEnabled(),true);
+ assert.deepEqual(buyer.calls.map(c=>c.op),['eligibility'])
 });
 test('Owner can find a product, toggle, and pause the store without changing the product preference',async t=>{
  const {page,button,text,calls,fits}=await start(t,{admin:true,account:true,width:320,policy:{paused:true,skip:true}});

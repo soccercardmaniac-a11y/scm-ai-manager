@@ -5,6 +5,7 @@ import secrets
 import time
 import unicodedata
 from pathlib import Path
+from threading import Thread
 
 from starlette.concurrency import run_in_threadpool
 from starlette.responses import JSONResponse, Response
@@ -108,7 +109,7 @@ def _listing(engine,pid,vid,buyer):
     option=v.get('title') or v.get('option1') or ''
     return dict(title=product['name'][:220],option=option[:120] if option!='Default Title' else '',
                 listed=price,image=feed._product_images(pid,product).get(vid,''),
-                url=_url(product),stock=stock)
+                url=_url(product),stock=stock,single=policy.is_single(product))
 
 
 def _normalize(text):
@@ -207,7 +208,7 @@ def _later(engine,actor,data):
         return dict(now=now,saved=_saved(tx,actor))
 
 
-def _option(tx,product,query=''):
+def _option(tx,db,product,query=''):
     """Return public listing fields and owner-only preferences, no internal SKU or seller ID."""
     pid=canonical_id(product.get('id')) if type(product) is dict else None
     if not _retail_product(product,pid):return
@@ -222,9 +223,10 @@ def _option(tx,product,query=''):
     if not variants:return
     stock=sum(max(0,v['inventory_quantity']) for v in variants if type(v.get('inventory_quantity')) is int)
     vid=canonical_id(variants[0]['id'])
+    locked=not partner and not policy.shop_product(db,pid,policy.is_single(product))
     return dict(product=pid,title=product['name'][:220],url=_url(product),stock=stock,
                 image=feed._product_images(pid,product).get(vid,''),
-                enabled=policy.enabled(tx,pid),
+                enabled=not locked and policy.enabled(tx,pid),intakeLocked=locked,
                 sellerPaused=bool(partner and not policy.seller_enabled(tx,partner['cid'])))
 
 
@@ -248,7 +250,7 @@ def _settings(engine,data):
                 rows=api.read(c,'products.json',published_status='published',limit=50,page=current)['products']
             require(type(rows) is list and len(rows)<=50,'service')
             with db.tx() as tx:
-                items=[item for obj in rows if (item:=_option(tx,obj,query))]
+                items=[item for obj in rows if (item:=_option(tx,db,obj,query))]
                 result=dict(owner=True,now=db.now(),enabled=policy.shop_enabled(tx),rev=policy.revision(tx),
                             products=items,page=page,more=not pid and len(rows)==50 and current<1000,
                             nextPage=current+1)
@@ -271,7 +273,9 @@ def _configure(engine,actor,data):
         if target=='all':
             policy.set_shop(tx,value,actor,now)
         else:
-            require(_option(tx,product),'unavailable')
+            item=_option(tx,db,product)
+            require(item,'unavailable')
+            require(not item['intakeLocked'],'disabled')
             policy.set_product(tx,pid,value,actor,now)
         return dict(now=now,enabled=value,rev=policy.revision(tx))
 
@@ -344,8 +348,8 @@ def _create(engine,actor,data):
     _price(data['price'],10**10)
     require(pid and vid)
     db=engine.db
-    def check(tx):
-        require(policy.accepting(tx,pid),'disabled')
+    def check(tx,single=False):
+        require(policy.accepting(tx,db,pid,single),'disabled')
         # Any previous offer counts, including duplicates allowed under the old policy.
         require(not tx.one('SELECT 1 FROM scma_buy_offer WHERE cid=? AND variant=? LIMIT 1',
                            actor,vid),'duplicate')
@@ -356,7 +360,7 @@ def _create(engine,actor,data):
     with db.tx() as tx:
         now=db.now()
         # Ledger transactions serialize this final check and insert across workers.
-        check(tx)
+        check(tx,info['single'])
         _expire(tx,now)
         if 'lang' in data:mail.language(tx,actor,data['lang'])
         tx.do("""INSERT INTO scma_buy_offer(id,cid,product,variant,title,option,url,image,
@@ -496,6 +500,7 @@ def handle(secret,engine,data):
         pid=canonical_id(data.get('product'))
         require(pid and set(data)=={'op','proof','product'})
         with engine.db.tx() as tx:
+            require(policy.accepting(tx,engine.db,pid),'disabled')
             rows=tx.rows("""SELECT DISTINCT variant FROM scma_buy_offer
                             WHERE cid=? AND product=? ORDER BY variant""",actor,pid)
         return dict(now=engine.db.now(),offered=[r['variant'] for r in rows])
@@ -518,6 +523,7 @@ def handle(secret,engine,data):
 
 
 def preflight(engine):
+    Thread(target=policy.catalog_worker,args=(engine,),daemon=True).start()
     try:
         with engine.provider.client() as c:ok=codes.probe(engine.provider,c)
         engine.offers_auto=ok

@@ -27,6 +27,7 @@ KEY=fixture.KEY
 class Shop(Feed):
     def __init__(self,db):
         super().__init__(db)
+        db.offer_non_singles=frozenset({'92','93','94'})
         self.product=dict(id=92,name='Toploader SCM',alias='scm-toploader',published_on=iso(db.now()-500),
                       variants=[dict(id=88,product_id=92,sku='SCM-REG',title='Trắng',price=35000,
                                  inventory_management='bizweb',inventory_quantity=1,requires_shipping=True)])

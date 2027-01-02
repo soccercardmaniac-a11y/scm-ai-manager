@@ -188,7 +188,7 @@ async function run(op,data,done){
   return true
  }catch(e){
   if(token!==revision||!dialog.open)return;
-  if(op==='create'&&['disabled','duplicate'].includes(e.message)){
+  if((op==='create'&&['disabled','duplicate'].includes(e.message))||(op==='eligibility'&&e.message==='disabled')){
    if(e.message==='duplicate')markOffered?.([data.variant]);
    else refreshProduct?.(false);
    show(actions.create);
@@ -437,6 +437,11 @@ function settings(q='',page=1,previous=[],saved='',scroll=0){
    if(!idText(item.product)||typeof item.enabled!=='boolean'||typeof item.title!=='string')fail('service');
    const caption='#'+item.product+(Number.isInteger(item.stock)?t(' · Tồn kho ',' · In stock ')+item.stock:'');
    const row=control(String(item.product),item.title,item.enabled,caption,item.image);
+   if(item.intakeLocked===true){
+    row.querySelector('[role="switch"]').disabled=true;
+    row.querySelector('div').append(node('small',t('SCM không nhận trả giá mới cho sản phẩm này.',
+     'SCM is not accepting new offers for this product.'),'warn'))
+   }
    if(item.sellerPaused===true)row.querySelector('div').append(node('small',t('Đối tác đang tắt trả giá cho cả kho.',
     'The partner has paused offers for this warehouse.'),'warn'));
    products.append(row)
