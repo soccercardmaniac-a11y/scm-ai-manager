@@ -1,4 +1,4 @@
-"""SCM 01/01/2027. Immutable prize slots and account history in the shop ledger.
+"""SCM 02/01/2027. Immutable prize slots and account history in the shop ledger.
 
 The caller verifies the signed Sapo account/manager and the launch gate. Customer
 and order data is read from the shop only, never from a browser or order form.
@@ -17,18 +17,21 @@ import scm_ny_stack as gifts
 
 
 VN = timezone(timedelta(hours=7))
-START = int(datetime(2027, 1, 1, tzinfo=VN).timestamp())
-END = START + 86400
+DAY1_START = int(datetime(2027, 1, 1, tzinfo=VN).timestamp())
+DAY1_END = DAY1_START + 86400
+DAY1_SLOTS = ('box',) + ('packs',)*2 + ('top',)*10 + ('v10',)*187
+START = int(datetime(2027, 1, 2, 15, tzinfo=VN).timestamp())
+END = int(datetime(2027, 1, 3, tzinfo=VN).timestamp())
 CAPACITY = 200
-STOCK = {'box': 1, 'packs': 2, 'top': 10}
-STOCK['v10'] = CAPACITY - sum(STOCK.values())
+STOCK = {'box': 1, 'packs': 2, 'v50': 10}
+STOCK['v30'] = CAPACITY - sum(STOCK.values())
 SLOTS = tuple(prize for prize, count in STOCK.items() for _ in range(count))
 _TOKEN = re.compile('[0-9a-f]{32}')
 _SERVICES = ('SCM-WIN-SHIP-', 'SCM-AUCTION-HOLD', 'SCM-TOPUP', 'SCM-DEPOSIT',
              'SCM-HOLD', 'SCMA-WIN-', 'SCM-WALLET-', 'SCM-THU-COC-', 'SCM-QR-RIENG-')
 
-# SQLite keeps the original CHECK constraint on CREATE IF NOT EXISTS.
-# Version the award and voucher tables together, leaving preview data intact.
+# Preserve the original receipts for Stack and wallet history. Day 2 has
+# independent slots, attempt counts and idempotency keys.
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scma_ny2027_spin_v2(
  slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 200),
@@ -40,13 +43,26 @@ CREATE TABLE IF NOT EXISTS scma_ny2027_spin_v2(
  at BIGINT NOT NULL, claimed_at BIGINT, claimed_by TEXT,
  CHECK((claimed_at IS NULL AND claimed_by IS NULL) OR
        (claimed_at IS NOT NULL AND claimed_by IS NOT NULL)),
+ UNIQUE(cid,attempt), UNIQUE(cid,request_id));
+CREATE TABLE IF NOT EXISTS scma_ny2027_spin_d2(
+ slot INTEGER PRIMARY KEY CHECK(slot BETWEEN 1 AND 200),
+ id TEXT NOT NULL UNIQUE, cid TEXT NOT NULL, request_id TEXT NOT NULL,
+ attempt INTEGER NOT NULL CHECK(attempt IN (1,2)),
+ granted INTEGER NOT NULL CHECK(granted IN (1,2) AND granted>=attempt),
+ prize TEXT NOT NULL CHECK(prize=CASE WHEN slot=1 THEN 'box' WHEN slot<=3 THEN 'packs'
+     WHEN slot<=13 THEN 'v50' ELSE 'v30' END),
+ at BIGINT NOT NULL, claimed_at BIGINT, claimed_by TEXT,
+ CHECK((claimed_at IS NULL AND claimed_by IS NULL) OR
+       (claimed_at IS NOT NULL AND claimed_by IS NOT NULL)),
  UNIQUE(cid,attempt), UNIQUE(cid,request_id))
 """
 
 
 def init(db):
     with db.tx() as tx:
-        tx.do(SCHEMA)
+        for stmt in SCHEMA.split(';'):
+            if stmt.strip():
+                tx.do(stmt)
 
 
 def _candidate(order, cid, now):
@@ -224,9 +240,9 @@ def _draw(tx, now, cid, rid, owner, enabled, limit=None, *, stack_gifts=False):
     # unexpectedly awarded anything. Never reset an existing prize history.
     if tx.one("SELECT 1 FROM sqlite_master WHERE type='table' AND name='scma_ny2027_spin'"):
         require(not tx.one('SELECT 1 FROM scma_ny2027_spin LIMIT 1'), 'offline', 503)
-    mine = tx.rows('SELECT * FROM scma_ny2027_spin_v2 WHERE cid=? ORDER BY attempt',cid) if cid else []
+    mine = tx.rows('SELECT * FROM scma_ny2027_spin_d2 WHERE cid=? ORDER BY attempt',cid) if cid else []
     prior = next((row for row in mine if row['request_id'] == rid), None)
-    taken = {row['slot'] for row in tx.rows('SELECT slot FROM scma_ny2027_spin_v2')}
+    taken = {row['slot'] for row in tx.rows('SELECT slot FROM scma_ny2027_spin_d2')}
     available = len(SLOTS) - len(taken)
     phase = _phase(now, enabled, available)
     if rid and not prior:
@@ -246,10 +262,10 @@ def _draw(tx, now, cid, rid, owner, enabled, limit=None, *, stack_gifts=False):
         # reroll on refresh, retries, a network timeout or a voucher failure.
         slot = secrets.choice([i for i in range(1, len(SLOTS)+1) if i not in taken])
         reward = secrets.token_hex(16)
-        tx.do("""INSERT INTO scma_ny2027_spin_v2(slot,id,cid,request_id,attempt,granted,prize,at)
+        tx.do("""INSERT INTO scma_ny2027_spin_d2(slot,id,cid,request_id,attempt,granted,prize,at)
                  VALUES(?,?,?,?,?,?,?,?)""",
               slot,reward,cid,rid,len(mine)+1,limit,SLOTS[slot-1],now)
-        prior = tx.one('SELECT * FROM scma_ny2027_spin_v2 WHERE id=?', reward)
+        prior = tx.one('SELECT * FROM scma_ny2027_spin_d2 WHERE id=?', reward)
         if stack_gifts:
             gifts.grant(tx,prior)
         mine.append(prior)
@@ -287,7 +303,7 @@ def handle(engine, actor, data, *, owner=False, enabled=False, stack_gifts=False
         # handoff can mark physical awards delivered. Coupons live in My codes.
         require(op != 'claim', 'stack_only')
         with db.tx() as tx:
-            rows = tx.rows('SELECT * FROM scma_ny2027_spin_v2 ORDER BY at DESC,id')
+            rows = tx.rows('SELECT * FROM scma_ny2027_spin_d2 ORDER BY at DESC,id')
             return dict(owner=True, inventory=_inventory({r['slot'] for r in rows}),
                         winners=[dict(_public(r), cid=r['cid']) for r in rows])
     rid = data.get('requestId')

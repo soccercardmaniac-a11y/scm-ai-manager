@@ -2,7 +2,7 @@
 (()=>{
  'use strict';
  const query=new URLSearchParams(location.search);
- const cutoff=Date.UTC(2027,0,1,17); // Midnight in Vietnam, Jan 2.
+ const cutoff=Date.UTC(2027,0,2,17); // Midnight in Vietnam, Jan 3.
  const id='scm-lixi-home';
  if(self!==top||location.pathname!=='/'||
     Date.now()>=cutoff||!document.body||document.getElementById(id))return;
@@ -54,7 +54,7 @@
  <button type="button"></button>`;
  const link=root.querySelector('a');
  link.href='/dau-gia?li-xi=2027'+(en?'&lang=en':'');
- root.querySelector('span').textContent=en?'Open gift':'Mở lì xì';
+ const label=root.querySelector('span');
  const close=root.querySelector('button');
  close.setAttribute('aria-label',en?'Dismiss gift shortcut':'Ẩn nút mở lì xì');
  let request, poll, alarm, stopped=false;
@@ -78,6 +78,7 @@
   const c=new AbortController();
   request=c;
   const started=Date.now(), timeout=setTimeout(()=>c.abort(),10000);
+  let next=45000;
   try{
    const r=await fetch('https://scm-ai-manager.onrender.com/scm/auction/v1',{
     method:'POST',credentials:'omit',cache:'no-store',redirect:'error',referrerPolicy:'no-referrer',
@@ -90,7 +91,13 @@
    if(!s||!Number.isSafeInteger(s.now)||!Number.isSafeInteger(s.end))throw Error('unavailable');
    const ms=Math.min(cutoff-Date.now(),(s.end-s.now)*1000-(Date.now()-started));
    if(ms<=0||s.phase==='soldout'||s.phase==='ended'||s.enabled===false){dispose();return}
-   if(s.phase!=='open'||s.enabled!==true)throw Error('closed');
+   if(s.enabled!==true)throw Error('closed');
+   if(s.phase==='upcoming'&&Number.isSafeInteger(s.start)&&s.now<s.start&&s.start<s.end){
+    label.textContent=en?'Gifts at 3 pm':'Lì xì lúc 15h';
+    next=(s.start-s.now)*1000+150
+   }else if(s.phase==='open'){
+    label.textContent=en?'Open gift':'Mở lì xì'
+   }else throw Error('closed');
    host.setAttribute('data-open','');
    clearTimeout(alarm);
    alarm=setTimeout(dispose,ms)
@@ -100,7 +107,7 @@
    clearTimeout(timeout);
    if(request===c){
     request=null;
-    if(!stopped&&!document.hidden)poll=setTimeout(refresh,45000)
+    if(!stopped&&!document.hidden)poll=setTimeout(refresh,next)
    }
   }
  }

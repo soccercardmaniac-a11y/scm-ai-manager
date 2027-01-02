@@ -2,12 +2,14 @@
 // Nothing from the account, winner list or voucher history enters local storage.
 const prizes=[
  {key:'box',tier:'Giải nhất',n:1,label:'BOX BARÇA',name:'DAKA Barça Top Audience',amount:350,detail:'1 box DAKA Barça Top Audience'},
- {key:'packs',tier:'Giải nhì',n:2,label:'1 PACK SLAB',name:'1 pack SLABAY bóng đá',amount:80,detail:'1 pack SLABAY bóng đá'},
- {key:'top',tier:'Giải ba',n:10,label:'TOPLOADER',name:'1 bịch Toploader SCM 35PT',detail:'1 bịch Toploader SCM 35PT (25 chiếc)'},
- {key:'v10',tier:'Giải khuyến khích',label:'VOUCHER',name:'Voucher 10.000đ',amount:10,detail:'Voucher 10.000đ cho đơn từ 0đ trên website'}
+ {key:'packs',tier:'Giải nhì',n:2,label:'1 PACK SLABAY',name:'1 pack SLABAY',amount:80,detail:'1 pack SLABAY'},
+ {key:'v50',tier:'Giải ba',n:10,label:'VOUCHER',name:'Voucher 50.000đ',amount:50,minimum:200},
+ {key:'v30',tier:'Giải tư',label:'VOUCHER',name:'Voucher 30.000đ',amount:30,minimum:150}
 ];
+const voucher=p=>p.minimum!==undefined;
+const voucherTerms='Chỉ dùng ngày 02/01/2027. Không áp dụng cùng các chương trình khuyến mãi khác.';
+for(const p of prizes)if(voucher(p))p.detail=p.name+' cho đơn từ '+p.minimum+'.000đ';
 const byKey=new Map(prizes.map((p,i)=>[p.key,{...p,i}]));
-const voucher=p=>p.key==='v10';
 const element=(tag,cls='',txt='')=>{
  const el=document.createElement(tag);
  if(cls)el.className=cls;
@@ -45,7 +47,6 @@ function fireworks(){
 }
 function icon(key){
  const inner=key==='box'?'<path d="m-20 -9 20-9 20 9v19L0 20l-20-10zM-20-9 0 1l20-10M0 1v19M-10-13l20 9v9"/>':
- key==='top'?'<rect x="-16" y="-17" width="25" height="30" rx="2"/><path d="M-11-11H4V8h-15zM15-11v29H-9"/>':
  key==='packs'?'<path d="m-19-11 13-5m-13 5 6 27 9-2M-5-13l20-3 5 29-20 3zm1 5 20-3M0 11l19-3"/><path d="m7-6 3 4 5 1-4 3v5L7 5 3 8 4 3 0 0l5-1z" fill="currentColor" stroke="none"/>':
  '<path d="M-19-13h38v8a5 5 0 0 0 0 10v8h-38V5a5 5 0 0 0 0-10zM-7 7 7-7"/><circle cy="-5" cx="-6" r="2.1"/><circle cy="5" cx="6" r="2.1"/>';
  return '<g stroke="currentColor" fill="none" stroke-width="2.35" stroke-linecap="round" stroke-linejoin="round">'+inner+'</g>'
@@ -176,9 +177,8 @@ h2{font-size:clamp(21px,2.5cqw,30px);font-weight:900;line-height:1.25;letter-spa
 h3{font-size:clamp(17px,1.9cqw,22px);font-weight:850;line-height:1.24;letter-spacing:-.025em}.descr p,.body{color:#504b4a;font-size:14px}
 .prize.ticket{align-items:center;display:grid;grid-template-columns:auto 1fr;position:relative}
 .value{position:relative;display:grid;place-items:center;font-size:clamp(26px,4.3cqw,52px);font-weight:950;color:#ffde8f;height:100%;padding:0 clamp(13px,2.5cqw,32px);background:linear-gradient(140deg,#c51b2d,#720820);letter-spacing:-.06em}
-.top .value{width:clamp(110px,15cqw,175px);font-size:clamp(20px,3cqw,38px);padding:8px 13px}
-.top .value img{max-height:115px;max-width:100%;object-fit:contain;transform:rotate(-5deg);filter:drop-shadow(0 3px 5px #47081766)}
-.v10 .value{background:linear-gradient(140deg,#1f4168,#101b35)}
+.v30 .value{background:linear-gradient(140deg,#1f4168,#101b35)}
+.terms{margin-top:12px;line-height:1.5}
 .value:after{content:'';position:absolute;top:0;right:-3px;height:100%;width:7px;background:radial-gradient(circle,#fff 3px,transparent 3.4px) 0 1px/7px 14px}
 `;
 const moreStyles=`
@@ -210,7 +210,7 @@ dialog .close{margin:0 20px 21px;width:calc(100% - 40px);box-shadow:0 3px #c36a1
  .hero:after{background:repeating-conic-gradient(from 10deg at 50% 46%,#ee785c55 0deg,transparent 7deg,transparent 14deg)}
  .action{max-width:470px}.info{font-size:13px;margin-top:12px}.stats{font-size:13px}.stats b{font-size:18px}.cta{font-size:16px;min-height:49px}.burst{width:38%}.b1{left:-10%;top:-5%}.b2{right:-12%;bottom:12%}.b3{bottom:20%;left:-18%}
  .grid{grid-template-columns:minmax(0,1fr);gap:9px}.prize{border-radius:13px}.prize.ticket{grid-template-columns:86px minmax(0,1fr)}
- .top .value{width:86px}.visual{height:clamp(155px,46cqw,210px)}.packs .visual{height:clamp(185px,58cqw,260px)}.descr{padding:12px;gap:4px}.tag{font-size:10px;letter-spacing:.5px;gap:5px}h3{font-size:16px}.descr p{font-size:13px}.tag strong{padding:2px 5px}
+ .visual{height:clamp(155px,46cqw,210px)}.packs .visual{height:clamp(185px,58cqw,260px)}.descr{padding:12px;gap:4px}.tag{font-size:10px;letter-spacing:.5px;gap:5px}h3{font-size:16px}.descr p{font-size:13px}.tag strong{padding:2px 5px}
  details.owner{padding:14px}.group{margin-top:20px}.heading{gap:5px}
 }
 /* A small foil glint also cues visitors and the manager before any draw. */
@@ -256,7 +256,7 @@ const template=`
   <div class="title">
    <div class="trim">SCM Hobby Store</div>
    <h1>Mở pack <span>lì xì SCM</span></h1>
-   <div class="date"><strong>01.01.2027</strong>100% có giải</div>
+   <div class="date"><strong>15H · 02.01.2027</strong>100% có giải</div>
   </div>
   <div class="pack-place"><button type="button" class="pack" disabled aria-label="Mở pack lì xì SCM">${packet()}</button></div>
   <div class="action">
@@ -277,6 +277,7 @@ const template=`
  <section class="group">
   <div class="heading"><h2>Cơ cấu giải thưởng</h2><p class="sub">Mỗi pack đều có quà</p></div>
   <div class="grid"></div>
+  <p class="body terms">Voucher áp dụng cho giá trị hàng hóa trước phí vận chuyển. ${voucherTerms}</p>
   <details class="owner" hidden><summary>Quà đã trúng</summary><div class="bar"><p class="body owner-note" role="status"></p><button type="button" class="minor fetch">Làm mới danh sách</button><button type="button" class="minor filter-vouchers">Xem voucher</button><input class="search" aria-label="Tìm tài khoản hoặc tên giải" type="search" placeholder="Mã tài khoản hoặc tên giải"></div><div class="history"></div></details>
  </section>
  <dialog aria-labelledby="ny-result"><div class="celebrate"><div class="burst b1">${fireworks()}</div><div class="burst b2">${fireworks()}</div><strong>Chúc mừng năm mới</strong><h2 id="ny-result">Lì xì của bạn</h2></div><div class="award"></div><button type="button" class="cta close">Đóng</button></dialog>
@@ -286,14 +287,8 @@ function prizeGrid(grid,options){
  const slabs=(options.slabs||[]).map(pictureURL).filter(Boolean).slice(0,12);
  for(const p of prizes){
   const card=element('article','prize '+p.key);
-  if(voucher(p)||p.key==='top'){
-   card.classList.add('ticket');const value=element('div','value',voucher(p)?'10K':'');
-   if(p.key==='top'){
-    const url=pictureURL(options.toploader||options.top?.[0]);
-    if(url){const pic=image(url,'Toploader SCM 35PT');pic.onerror=()=>{value.textContent='35PT'};value.append(pic)}
-    else value.textContent='35PT'
-   }
-   card.append(value)
+  if(voucher(p)){
+   card.classList.add('ticket');card.append(element('div','value',p.amount+'K'))
   }else{
    const art=element('div','visual');
    art.innerHTML='<div class="burst">'+fireworks()+'</div><svg class="placeholder" viewBox="-24 -24 48 48" aria-hidden="true">'+icon(p.key)+'</svg>';
@@ -312,16 +307,16 @@ function prizeGrid(grid,options){
    card.append(art)
   }
   const d=element('div','descr'),tag=element('div','tag',p.tier);
-  if(!voucher(p))tag.append(element('strong','', '× '+p.n));
+  if(p.n)tag.append(element('strong','', '× '+p.n));
   d.append(tag,element('h3','',p.name));
-  if(p.key==='packs')d.append(element('p','','Bóng đá · 1 pack'));
-  d.append(element('p','',voucher(p)?'Cho đơn từ 0đ trên website':p.key==='top'?'25 chiếc/bịch':p.amount+'.000đ/giải'));
+  if(p.key==='packs')d.append(element('p','','Bóng đá hoặc bóng rổ'));
+  d.append(element('p','',voucher(p)?'Cho đơn từ '+p.minimum+'.000đ':p.amount+'.000đ/giải'));
   card.append(d);grid.append(card)
  }
 }
 function receipt(row,options,admin=false){
  const p=byKey.get(row.prize),card=element('article','receipt');
- const when=stamp(row.at)+' · 01/01/2027';
+ const when=stamp(row.at)+' · '+new Date(row.at*1000).toLocaleDateString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',day:'2-digit',month:'2-digit',year:'numeric'});
  card.append(element('p','tag',p.tier+' · '+(options.preview?'Mở thử':when)),element('h3','',p.detail));
  if(options.preview){
   card.append(element('p','body','Kết quả mô phỏng. Lượt thử này không phát quà.'));return card
@@ -331,6 +326,7 @@ function receipt(row,options,admin=false){
   if(row.claimed)card.append(element('p','ok','Đã trao quà'));
   else{
    card.append(element('p',row.stacked?'ok':'body',row.stacked?'Đã thêm vào Stack':'Đang kiểm tra Stack'));
+   if(p.key==='packs'&&!admin)card.append(element('p','body','Mặc định là bóng đá. Muốn chọn bóng rổ, bạn nhắn SCM trước khi yêu cầu giao hàng.'));
    if(row.stacked&&!admin){
     const stack=element('a','destination','Xem Stack của tôi');
     stack.href='/dau-gia?kho=1';
@@ -346,6 +342,7 @@ function receipt(row,options,admin=false){
   admin?'Đang đồng bộ mã giảm giá':'Mã sẽ tự lưu vào tài khoản sau khi đồng bộ.'));
  const validUntil=expiry(row.expires||options.couponEnd);
  if(validUntil)card.append(element('p','body',validUntil));
+ card.append(element('p','body','Không áp dụng cùng các chương trình khuyến mãi khác.'));
  if(!admin){
   const wallet=element('a','destination','Mã giảm giá của tôi');
   wallet.href='/account#ma-giam-gia';
@@ -359,7 +356,7 @@ const errors={
  forbidden:'Tài khoản chưa được phép thực hiện thao tác này.',
  account:'Chưa xác minh được tài khoản. Hãy kiểm tra thông tin đăng nhập.',
  orders_unavailable:'Chưa kiểm tra được lịch sử mua hàng. Hãy thử lại sau ít phút.',
- disabled:'Chương trình lì xì hiện chưa mở.',upcoming:'Nhận lì xì trong ngày 01/01/2027.',
+ disabled:'Chương trình lì xì hiện chưa mở.',upcoming:'Mở lì xì từ 15h ngày 02/01/2027 (giờ Việt Nam).',
  ended:'Chương trình đã kết thúc.',soldout:'SCM đã tặng hết các pack lì xì.',
  ineligible:'Tài khoản chưa thuộc nhóm được nhận lượt mở.',
  spent:'Bạn đã dùng hết lượt mở. Xem lại quà của bạn bên dưới.',
@@ -393,7 +390,7 @@ function manager(root,options,onSnapshot){
    const count=key=>held.filter(row=>row.stacked&&row.prize===key).length;
    const missing=held.filter(row=>!row.stacked).length;
    message.textContent=filtered.length+' quà hiện vật · Đã trao '+(filtered.length-held.length)+
-    ' · Trong Stack có '+count('box')+' box DAKA Barça, '+count('top')+' bịch Toploader và '+count('packs')+' pack SLABAY bóng đá'+
+    ' · Trong Stack có '+count('box')+' box DAKA Barça và '+count('packs')+' pack SLABAY bóng đá'+
     (missing?' · Cần kiểm tra '+missing+' quà':'')
   }
   rows.replaceChildren(...filtered.map(row=>receipt(row,options,true)))
@@ -445,7 +442,7 @@ function demo(){
   if(op==='spin'&&history.length>=2)throw Error('spent');
   const s={phase:'open',owner:false,enabled:true,limit:2};
   if(op==='spin'){
-   s.result={id:'demo'+history.length,prize:['packs','v10'][history.length],at:0,claimed:false};
+   s.result={id:'demo'+history.length,prize:['packs','v30'][history.length],at:0,claimed:false};
    history.push(s.result)
   }
   return {...s,history:history.slice(),remaining:2-history.length}
@@ -489,14 +486,14 @@ export async function mount(host,options){
   for(const [title,n] of [['Lượt đã mở',inv.opened],['Lượt còn lại',inv.available],['Quà còn lại',inv.available]]){
    const tile=element('div');tile.append(element('span','',title),element('strong','',String(n)));$('.totals').append(tile)
   }
-  const labels={box:'DAKA Barça',packs:'SLABAY bóng đá 1 Pack',top:'Toploader 35PT',v10:'Voucher 10.000đ'};
+  const labels={box:'DAKA Barça',packs:'SLABAY bóng đá 1 Pack',v50:'Voucher 50.000đ',v30:'Voucher 30.000đ'};
   for(const {key} of prizes){
    const {left,total}=parts[key],item=element('div'),meter=element('progress');
    meter.max=total;meter.value=left;meter.setAttribute('aria-label',labels[key]+' còn lại');
    item.append(element('span','',labels[key]),element('strong',left?'':'empty','Còn '+left+' / '+total),meter);
    $('.balance').append(item)
   }
-  stockNote.textContent='Chỉ quản trị viên xem được · Tổng '+inv.capacity+' pack · '+(data.phase==='open'?'Tự cập nhật sau mỗi 30 giây':data.phase==='soldout'?'Đã hết pack':'Đã dừng phát quà');
+  stockNote.textContent='Chỉ quản trị viên xem được · Tổng '+inv.capacity+' pack · '+(data.phase==='open'?'Tự cập nhật sau mỗi 30 giây':data.phase==='soldout'?'Đã hết pack':data.phase==='upcoming'?'Sắp mở lúc 15h':'Đã dừng phát quà');
   if(Number.isInteger(inv.coupons?.ready)&&Number.isInteger(inv.coupons.total)){
    const {ready,total,check}=inv.coupons;
    const issue={identity:'mã',target:'phạm vi',amount:'mệnh giá',limit:'giới hạn dùng',stack:'kết hợp',customers:'nhóm khách',start:'giờ bắt đầu',expiry:'hạn dùng',scope:'sản phẩm',minimum:'điều kiện',automatic:'loại khuyến mại',count:'danh sách mã',discount:'nội dung mã',format:'kiểu bản ghi',missing:'trường mã',parent:'liên kết khuyến mại',uses:'số lần dùng',listing:'danh sách khuyến mại',readback:'đọc mã',provider:'kết nối Sapo'};
@@ -505,7 +502,7 @@ export async function mount(host,options){
   }
   const custody=inv.custody;
   if(custody){
-   const note='Stack của '+custody.accounts+' tài khoản đang giữ '+(custody.box??0)+' box DAKA Barça, '+custody.top+' bịch Toploader và '+custody.packs+' pack SLABAY bóng đá.';
+   const note='Stack của '+custody.accounts+' tài khoản đang giữ '+(custody.box??0)+' box DAKA Barça và '+custody.packs+' pack SLABAY bóng đá.';
    stockNote.append(element('p','',note+(custody.review?' Cần đối soát '+custody.review+' quà.':'')))
   }
   if(data.phase==='open')scheduleStock()
@@ -528,7 +525,7 @@ export async function mount(host,options){
   const usable=logged&&!admin&&!busy&&(retry||open&&s.remaining>0&&!broken);
   const signin=!busy&&(broken==='session'||open&&!logged);
   login.hidden=!signin;cta.hidden=signin||admin;
-  $('.stats').hidden=admin;demoButton.hidden=!admin;demoButton.disabled=busy;stockButton.disabled=busy;
+  $('.stats').hidden=admin||phase==='upcoming';demoButton.hidden=!admin;demoButton.disabled=busy;stockButton.disabled=busy;
   motionButton.hidden=!reduced()||busy||!logged||(!admin&&!usable);
   demoButton.textContent=testing?'Đang mở thử…':'Xem thử hiệu ứng';
   if(admin&&busy&&!testing)stockNote.textContent='Đang cập nhật số liệu…';
@@ -551,9 +548,14 @@ export async function mount(host,options){
  function accept(s){
   data=s;broken='';
   clearTimeout(clock);
-  if(!preview&&s.phase==='open'&&Number.isFinite(s.end)&&Number.isFinite(s.now)){
-   const ms=(s.end-s.now)*1000+150;
-   if(ms>0&&ms<90000000)clock=setTimeout(()=>{if(!closed&&!busy&&!pending&&host.isConnected)reload()},ms)
+  const boundary=s.phase==='upcoming'?s.start:s.phase==='open'?s.end:null;
+  if(!preview&&Number.isFinite(boundary)&&Number.isFinite(s.now)){
+   const ms=(boundary-s.now)*1000+150;
+   if(ms>0&&ms<90000000)clock=setTimeout(function sync(){
+    if(closed||pending||!host.isConnected)return;
+    if(busy){clock=setTimeout(sync,1000);return}
+    return reload()
+   },ms)
   }
   account.replaceChildren(...s.history.map(row=>receipt(row,options)));
   win.hidden=!s.history.length;again.hidden=preview;
@@ -583,7 +585,7 @@ export async function mount(host,options){
   const p=byKey.get(row.prize);
   $('.gift-icon').innerHTML=icon(p.key);
   $('.gift-label').textContent=p.label;
-  $('.gift-value').textContent=p.key==='top'?'35PT':p.amount+'K';
+  $('.gift-value').textContent=p.amount+'K';
   pack.setAttribute('data-wait','no');
   // Keep the original SVG and logo, avoiding duplicate IDs. The native dialog
   // also escapes the storefront's clipping and narrow container on laptops.
@@ -631,7 +633,7 @@ export async function mount(host,options){
    if(!pending)pending=preview?'demo':requestId();
    render();
    pack.setAttribute('data-wait','yes');
-   const s=await api('spin',{requestId:pending});
+   const s=await api('spin',{requestId:pending,round:2});
    if(closed)return;
    if(!validStatus(s)||!validRow(s.result)||!s.history.some(row=>row.id===s.result.id&&row.prize===s.result.prize))throw Error('offline');
    await reveal(s.result);

@@ -516,7 +516,7 @@ test('Fixed price cards show the price note to guests and members only for in-st
   await text(label).waitFor();
   await text('Liên hệ fanpage SCM Hobby Store để nhận thêm thông tin.').waitFor();
   const pageLink=page.getByRole('link',{name:'fanpage SCM Hobby Store',exact:true});
-  assert.equal(await pageLink.getAttribute('href'),'https://www.facebook.com/scmhobbystore');
+  assert.equal(await pageLink.getAttribute('href'),'https://m.me/scmhobbystore');
   assert.equal(await pageLink.getAttribute('rel'),'noopener noreferrer');
   assert.equal(await page.locator('.launch .cta:visible').count(),0);
   assert.equal(await button('Trả giá của tôi').count(),guest?0:1);

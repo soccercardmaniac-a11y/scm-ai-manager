@@ -173,8 +173,9 @@ def install(mcp,secret,engine):
 
     @mcp.custom_route('/scm/collect.js',methods=['GET'])
     async def script(request):
+        from scm_lixi_home import day_two_entry
         js='\n;\n'.join((DIR/(name+'.js')).read_text(encoding='utf8') for name in ('collector-cart','collector','collector-detail','reports','vault'))
-        return Response(js,headers={**HEAD,'Cache-Control':'public,max-age=60'},media_type='text/javascript')
+        return Response(day_two_entry(time.time())+js,headers={**HEAD,'Cache-Control':'public,max-age=60'},media_type='text/javascript')
 
     @mcp.custom_route('/scm/collect',methods=['POST','GET','OPTIONS'])
     async def endpoint(request):

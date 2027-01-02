@@ -5,7 +5,8 @@ from starlette.responses import Response
 
 from auction_release import BASE, PUBLIC, THEME
 from scm_identity import require, Stop
-from scm_newyear import START, END
+# Match the original Jan 1 tag for the Sapo audit. Day 2 uses the existing JS loader.
+from scm_newyear import DAY1_START as START, DAY1_END as END, END as DAY2_END
 from scm_portal import digest
 
 INDEX = 'templates/index.bwt'
@@ -13,6 +14,15 @@ MARK = 'id="scm-lixi-2027"'
 MODULE = 'https://scm-ai-manager.onrender.com/scm/lixi-home.js?v=20270101'
 TAG = ('<script '+MARK+' type="module" referrerpolicy="no-referrer">'
        'if(Date.now() < '+str(END*1000)+')import("'+MODULE+'").catch(()=>{});</script>')
+
+
+def day_two_entry(now):
+    # The old guest template has a fixed Jan 1 expiry. Reuse the common
+    # storefront module, without rewriting an active Sapo theme at startup.
+    if not END <= now < DAY2_END:
+        return ''
+    return ("if(location.pathname==='/' && self===top)"
+            "import('https://scm-ai-manager.onrender.com/scm/lixi-home.js?v=20270102').catch(()=>{});\n")
 
 
 def original(value):

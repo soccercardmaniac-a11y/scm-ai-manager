@@ -93,8 +93,8 @@ class NewYear(TestCase):
         return self.call(actor,'spin',requestId=rid or secrets.token_hex(16),**kw)
 
     def test_server_clock_and_gate(self):
-        self.assertEqual(iso(ny.START),'2026-12-31T17:00:00+00:00')
-        self.assertEqual(iso(ny.END),'2027-01-01T17:00:00+00:00')
+        self.assertEqual(iso(ny.START),'2027-01-02T08:00:00+00:00')
+        self.assertEqual(iso(ny.END),'2027-01-02T17:00:00+00:00')
         self.assertEqual(ny.handle(self.engine,'42',dict(op='status'))['phase'],'disabled')
         with self.assertRaisesRegex(Stop,'disabled'):
             self.spin('51',on=False)
@@ -379,13 +379,34 @@ class NewYear(TestCase):
             tx.do("CREATE TABLE scma_ny2027_voucher(id TEXT REFERENCES scma_ny2027_spin(id))")
         self.engine.db = Ledger(self.path,'test',clock=lambda:self.now)
         with patch.object(ny.secrets,'choice',return_value=4):
-            self.assertEqual(self.spin('51')['result']['prize'],'top')
+            self.assertEqual(self.spin('51')['result']['prize'],'v50')
         with patch.object(ny.secrets,'choice',return_value=14):
-            self.assertEqual(self.spin('52')['result']['prize'],'v10')
+            self.assertEqual(self.spin('52')['result']['prize'],'v30')
         with self.engine.db.tx() as tx:
             self.assertFalse(tx.one('SELECT * FROM scma_ny2027_spin'))
             self.assertEqual(tx.one("PRAGMA foreign_key_list(scma_ny2027_voucher_v2)")['table'],
                              'scma_ny2027_spin_v2')
+
+    def test_day2_fresh_attempts_with_old_history_and_restart(self):
+        with self.db.tx() as tx:
+            for i in [1,2]:
+                tx.do('INSERT INTO scma_ny2027_spin_v2 VALUES(?,?,?,?,?,?,?,?,NULL,NULL)',
+                      i,str(i)*32,'42',str(i+2)*32,i,2,ny.DAY1_SLOTS[i-1],ny.DAY1_START+123)
+            self.assertEqual(tx.one("PRAGMA foreign_key_list(scma_ny2027_voucher_d2)")['table'],
+                             'scma_ny2027_spin_d2')
+        self.assertFalse(self.call()['history'])
+        self.assertEqual(self.call('99',manager=True)['available'],200)
+        self.api.orders=[order()]
+        self.assertEqual(self.call()['remaining'],2)
+        with patch.object(ny.secrets,'choice',side_effect=[4,14]):
+            result = self.spin(rid='c'*32)['result']
+            self.assertEqual(result['prize'],'v50')
+            self.engine.db = Ledger(self.path,'test',clock=lambda:self.now)
+            self.assertEqual(self.spin(rid='c'*32)['result'],result)
+            self.assertEqual(self.spin()['result']['prize'],'v30')
+        self.assertEqual(self.call()['remaining'],0)
+        with self.db.tx() as tx:
+            self.assertEqual(len(tx.rows('SELECT id FROM scma_ny2027_spin_v2')),2)
 
     def test_prior_real_spins_prevent_a_second_pool(self):
         with self.db.tx() as tx:
@@ -406,7 +427,7 @@ class NewYear(TestCase):
                 return exc.reason
         with ThreadPoolExecutor(max_workers=8) as pool:
             counts = Counter(pool.map(attempt, range(212)))
-        self.assertEqual(counts, dict(box=1,packs=2,top=10,v10=200-1-2-10,soldout=12))
+        self.assertEqual(counts, dict(box=1,packs=2,v50=10,v30=200-1-2-10,soldout=12))
         self.assertEqual(self.call(None)['phase'],'soldout')
         self.assertNotIn('available',self.call(None))
         self.assertEqual(self.call('99',manager=True)['available'],0)
@@ -416,7 +437,7 @@ class NewYear(TestCase):
         winners = self.call('91','winners',manager=True)['winners']
         self.assertEqual(len(set(r['id'] for r in winners)),200)
         self.assertEqual(len(set(r['cid'] for r in winners)),200)
-        for code in ('box','v10'):
+        for code in ('box','v30'):
             item = next(r for r in winners if r['prize']==code)
             self.assertFalse(item['claimed'])
             for actor in ('91','92'):
@@ -424,7 +445,7 @@ class NewYear(TestCase):
                     self.call(actor,'claim',manager=True,id=item['id'])
             self.assertFalse(self.call(item['cid'])['history'][0]['claimed'])
             with self.db.tx() as tx:
-                stored = tx.one('SELECT claimed_by FROM scma_ny2027_spin_v2 WHERE id=?',item['id'])
+                stored = tx.one('SELECT claimed_by FROM scma_ny2027_spin_d2 WHERE id=?',item['id'])
             self.assertIsNone(stored['claimed_by'])
         with self.assertRaisesRegex(Stop,'stack_only'):
             self.call('91','claim',manager=True,id='1'*32)

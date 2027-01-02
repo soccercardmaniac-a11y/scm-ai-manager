@@ -24,12 +24,15 @@ class NewYearStack(TestCase):
         gifts.reconcile(self.app)
         return self.app.info['gift_stack']
 
-    def legacy(self,slot,cid,attempt=1,claimed=False):
+    def legacy(self,slot,cid,attempt=1,claimed=False,day=1):
         with self.app.db.tx() as tx:
-            tx.do("""INSERT INTO scma_ny2027_spin_v2
+            table = {1:'scma_ny2027_spin_v2', 2:'scma_ny2027_spin_d2'}[day]
+            at = ny.DAY1_START+100 if day==1 else self.now
+            slots = ny.DAY1_SLOTS if day==1 else ny.SLOTS
+            tx.do(f"""INSERT INTO {table}
                  (slot,id,cid,request_id,attempt,granted,prize,at,claimed_at,claimed_by)
                  VALUES(?,?,?,?,?,2,?,?,?,?)""", slot,f'{slot:032x}',cid,f'{100+slot:032x}',attempt,
-                 ny.SLOTS[slot-1],self.now,self.now if claimed else None,'999' if claimed else None)
+                 slots[slot-1],at,at if claimed else None,'999' if claimed else None)
 
     def mine(self,user='421234'):
         return stack.handle(self.app,user,False,dict(op='myStack'))['rows']
@@ -78,7 +81,7 @@ class NewYearStack(TestCase):
         for _ in range(2):
             self.assertEqual(self.backfill(),'verified')
             self.assertEqual(self.mine(),[])
-        self.assertEqual(gifts.summary(self.app.db),
+        self.assertEqual(gifts.summary(self.app.db,day=1),
                          dict(accounts=0,box=0,top=0,packs=0,review=0,delivered=1))
 
     def test_existing_gifts_repeated_backfill_and_two_awards_same_customer(self):
@@ -97,7 +100,7 @@ class NewYearStack(TestCase):
         self.assertCountEqual([row['lines'][0]['variant'] for row in rows],['Bóng đá - 1 Pack','1 bịch · 25 cái'])
         self.assertEqual(len(self.mine('421236')),1)
         self.assertEqual(self.mine('421236')[0]['lines'][0]['variant'],'1 Box')
-        self.assertEqual(gifts.summary(self.app.db),
+        self.assertEqual(gifts.summary(self.app.db,day=1),
                          dict(accounts=2,box=1,top=1,packs=1,review=0,delivered=1))
         for user in ('421235','421237'):
             self.assertEqual(self.mine(user),[])
@@ -105,7 +108,8 @@ class NewYearStack(TestCase):
             self.assertEqual(len(tx.rows('SELECT * FROM scma_stack_event')),3)
             self.assertEqual(len(tx.rows('SELECT * FROM scma_ny2027_spin_v2')),5)
             self.assertFalse(tx.rows('SELECT * FROM scma_ny2027_voucher_v2'))
-        self.assertTrue(all(x['stacked'] for x in self.call()['history']))
+        self.assertEqual(self.call()['history'],[])
+        self.assertEqual(self.call()['remaining'],2)
 
     def test_pickup_requires_correct_recipient_and_only_claims_once(self):
         self.legacy(7,'421234')
@@ -126,10 +130,34 @@ class NewYearStack(TestCase):
             with self.assertRaises(Stop):
                 self.pickup('releaseStack',token,'111',True)
         self.assertEqual(self.backfill(),'verified')
-        self.assertTrue(self.call()['history'][0]['claimed'])
+        self.assertEqual(self.call()['history'],[])
         self.assertEqual(self.mine()[0]['state'],'collected')
         with self.app.db.tx() as tx:
             self.assertEqual(tx.one('SELECT claimed_by FROM scma_ny2027_spin_v2')['claimed_by'],'111')
+
+    def test_two_days_same_slot_same_customer_are_independent(self):
+        self.legacy(2,'421234')
+        self.assertEqual(self.backfill(),'verified')
+        with patch.object(ny.secrets,'choice',return_value=2):
+            won=self.call('spin',requestId='f'*32)['result']
+        self.assertTrue(won['stacked'])
+        self.assertEqual(self.backfill(),'verified')
+        self.assertEqual(len(self.mine()),2)
+        with self.app.db.tx() as tx:
+            rows=tx.rows("SELECT * FROM scma_partner_stack ORDER BY created")
+            self.assertEqual([r['oid'] for r in rows],['ny27-2','ny27-d2-2'])
+            self.assertNotEqual(rows[0]['fingerprint'],rows[1]['fingerprint'])
+            for r in rows:gifts.verify(tx,r)
+        self.pickup('requestPickup',rows[1]['token'])
+        requested = next(r for r in self.mine() if r['state']=='requested')
+        self.pickup('releaseStack',requested['id'],'111',True)
+        self.assertTrue(self.call()['history'][0]['claimed'])
+        self.assertEqual(gifts.summary(self.app.db)['delivered'],1)
+        self.assertEqual(gifts.summary(self.app.db,day=1)['packs'],1)
+        self.assertEqual(self.backfill(),'verified')
+        with self.app.db.tx() as tx:
+            self.assertIsNone(tx.one('SELECT claimed_by FROM scma_ny2027_spin_v2')['claimed_by'])
+            self.assertEqual(tx.one('SELECT claimed_by FROM scma_ny2027_spin_d2')['claimed_by'],'111')
 
     def test_wrong_customer_or_line_never_rebound(self):
         self.legacy(3,'421234')
@@ -144,15 +172,15 @@ class NewYearStack(TestCase):
             self.pickup('requestPickup',row['token'],'421235')
 
     def test_manager_only_receipt_groups(self):
-        self.legacy(2,'421234')
-        self.legacy(4,'421234',attempt=2)
-        for i in range(14,40):self.legacy(i,str(i+200))
+        self.legacy(2,'421234',day=2)
+        self.legacy(1,'421234',attempt=2,day=2)
+        for i in range(4,30):self.legacy(i,str(i+200),day=2)
         self.assertEqual(self.backfill(),'verified')
         self.assertNotIn('inventory',self.call())
         with self.assertRaises(Stop): self.call('winners',group='gifts')
         with patch.object(sample.auth,'is_manager',return_value=True):
             view=self.call('winners',user='111',group='gifts')
-            self.assertEqual(view['inventory']['custody'],dict(accounts=1,box=0,top=1,packs=1,review=0,delivered=0))
+            self.assertEqual(view['inventory']['custody'],dict(accounts=1,box=1,packs=1,review=0,delivered=0))
             self.assertEqual(len(view['winners']),2)
             self.assertTrue(all(x['stacked'] and 'code' not in x for x in view['winners']))
             first=self.call('winners',user='111',group=0)
@@ -164,7 +192,7 @@ class NewYearStack(TestCase):
                 with self.assertRaises(Stop):self.call('winners',user='111',group=field)
 
     def test_failure_never_commits_partial_spin(self):
-        with patch.object(ny.secrets,'choice',return_value=5), patch.object(stack,'_insert',side_effect=Stop('fail')):
+        with patch.object(ny.secrets,'choice',return_value=3), patch.object(stack,'_insert',side_effect=Stop('fail')):
             with self.assertRaises(Stop):
                 self.call('spin',requestId='b'*32)
         self.assertFalse(self.mine())
@@ -178,7 +206,7 @@ class GiftTransport(TestCase):
         self.addCleanup(f.doCleanups)
         with f.db.tx() as tx:
             tx.do("""INSERT INTO scma_ny2027_spin_v2(slot,id,cid,request_id,attempt,granted,prize,at)
-                VALUES (3,?,?,?,1,1,'packs',?)""",'d'*32,shipping.CUSTOMER,'e'*32,ny.START+20)
+                VALUES (3,?,?,?,1,1,'packs',?)""",'d'*32,shipping.CUSTOMER,'e'*32,ny.DAY1_START+20)
             gifts.grant(tx,tx.one('SELECT * FROM scma_ny2027_spin_v2'))
             token=tx.one("SELECT token FROM scma_partner_stack WHERE oid='ny27-3'")['token']
         with patch.object(stack,'_read',side_effect=AssertionError('gift receipt is local')):

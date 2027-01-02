@@ -949,7 +949,7 @@ function productButton(){
  const priceNote=node('p',null,'price-note');
  const priceText=node('span'),contact=node('span');
  const fanpage=node('a',t('fanpage SCM Hobby Store','SCM Hobby Store on Facebook'));
- fanpage.href='https://www.facebook.com/scmhobbystore';
+ fanpage.href='https://m.me/scmhobbystore';
  fanpage.target='_blank';fanpage.rel='noopener noreferrer';
  contact.append(t('Liên hệ ','Contact '),fanpage,t(' để nhận thêm thông tin.',' for more information.'));
  priceText.append(node('strong',t('Thẻ hiện chưa nhận trả giá.','This card is not currently open to offers.')),contact);

@@ -79,13 +79,20 @@ function installMyCoupons({links,account,auth,post,t,en}){
  }
  function card(item,now){
   const {amount,expires,code,source}=item;
-  if(!Object.hasOwn(labels,item.state)||source!=='ny2027'||!Number.isSafeInteger(expires)||amount!==10000)throw Error('invalid');
+  const legacy=amount===10000;
+  const day2=(amount===50000&&item.minimum===200000||amount===30000&&item.minimum===150000)&&item.combinable===false;
+  if(!Object.hasOwn(labels,item.state)||source!=='ny2027'||!Number.isSafeInteger(expires)||(!legacy&&!day2))throw Error('invalid');
   const state=expires<=now&&item.state!=='used'?'expired':item.state;
   const card=node('article'),top=node('div','','row');
-  top.append(node('strong',t('Giảm 10.000đ','10,000₫ off')),node('span',labels[state],'status '+state));
+  const money=value=>value.toLocaleString(en?'en-US':'vi-VN')+t('đ','₫');
+  top.append(node('strong',t('Giảm '+money(amount),money(amount)+' off')),node('span',labels[state],'status '+state));
   const until=new Date(expires*1000-1).toLocaleString(en?'en-GB':'vi-VN',{timeZone:'Asia/Ho_Chi_Minh',hour:'2-digit',minute:'2-digit',day:'2-digit',month:'2-digit',year:'numeric',hourCycle:'h23'});
-  card.append(top,node('small',t('Lì xì SCM 2027 · Đơn từ 0đ','SCM New Year 2027 · No minimum spend')),
+  const terms=legacy?t('Lì xì SCM 2027 · Đơn từ 0đ','SCM New Year 2027 · No minimum spend'):
+   t('Lì xì SCM mùng 2 · Đơn từ '+money(item.minimum)+' trước phí vận chuyển',
+     'SCM New Year · 2 Jan · Orders from '+money(item.minimum)+' before shipping');
+  card.append(top,node('small',terms),
     node('small',t('Hạn dùng ','Expires ')+until+t(' (giờ Việt Nam)',' (Vietnam time)')));
+  if(day2)card.append(node('small',t('Không áp dụng cùng các chương trình khuyến mãi khác.','Cannot be combined with other promotions.')));
   if(state==='pending')card.append(node('p',checks<3?
    t('SCM đang đồng bộ mã. Mục này sẽ tự cập nhật.','SCM is syncing your code. This list will refresh automatically.'):
    t('SCM vẫn đang đồng bộ mã. Bạn có thể bấm Cập nhật sau ít phút.','Your code is still syncing. Tap Refresh in a few minutes.'),'note'));

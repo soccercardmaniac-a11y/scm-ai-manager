@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs';
 import { runInNewContext } from 'node:vm';
 import assert from 'node:assert/strict';
 const js=readFileSync(new URL('storefront/lixi-home.js', import.meta.url),'utf8');
-const cutoff=Date.UTC(2027,0,1,17);
+const cutoff=Date.UTC(2027,0,2,17);
 const valid={enabled:true,phase:'open',end:cutoff/1000,now:cutoff/1000-500};
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 function load({pathname='/',search='',clock=cutoff-1e6,frame=false,responses=[valid]}={}){
@@ -55,4 +55,15 @@ test('late success from a previous page lifecycle never revives the widget',asyn
  let resolve;const l=load({responses:[new Promise(r=>{resolve=r}),{...valid,enabled:false}]});await flush();
  l.events.get('pagehide')();l.events.get('pageshow')({persisted:true});await flush();resolve(valid);await flush();
  assert.equal(l.open(),false);assert.equal(l.times.size,0)
+});
+test('Day 2 badge changes at the server opening, then disappears at midnight',async()=>{
+ const start=Date.UTC(2027,0,2,8)/1000;
+ const l=load({clock:start*1000-5000,responses:[{...valid,phase:'upcoming',now:start-5,start},{...valid,start,now:start}]});
+ await flush();assert.equal(l.open(),true);
+ assert.equal(l.nodes.span.textContent,'Lì xì lúc 15h');
+ assert.equal(l.nodes.a.href,'/dau-gia?li-xi=2027');
+ await l.tick(5150);assert.equal(l.nodes.span.textContent,'Mở lì xì');
+ assert.equal(l.requests.length,2);
+ assert.ok(l.requests.every(r=>JSON.parse(r.body).action==='status'));
+ await l.tick(9*3600*1000);assert.equal(l.open(),false)
 });

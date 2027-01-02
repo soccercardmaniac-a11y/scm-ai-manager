@@ -75,6 +75,17 @@ class TestHome(unittest.TestCase):
             self.assertNotIn('restored',self.deploy())
         self.assertEqual(len(self.writes),3)
 
+    def test_day2_no_theme_write_and_guest_entry_only_today(self):
+        self.assertFalse(badge.day_two_entry(badge.END-1))
+        for ts in (badge.END, badge.DAY2_END-1):
+            with patch.object(badge.time,'time',return_value=ts):
+                self.assertEqual(self.deploy()['state'],'inactive')
+            tag=badge.day_two_entry(ts)
+            self.assertIn("location.pathname==='/'",tag)
+            self.assertIn("lixi-home.js?v=20270102",tag)
+        self.assertEqual(self.writes,[])
+        self.assertFalse(badge.day_two_entry(badge.DAY2_END))
+
     def test_public_script(self):
         routes={}
         api=SimpleNamespace(custom_route=lambda p, methods: lambda f: routes.update({p:f}))

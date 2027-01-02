@@ -20,7 +20,7 @@ class GiftParcels(unittest.TestCase):
             tx.do("""INSERT INTO scma_ny2027_spin_v2
                      (slot,id,cid,request_id,attempt,granted,prize,at)
                      VALUES(?,?,?,?,?,?,?,?)""",
-                  slot, f'{slot:02x}'*16, cid, f'{slot+100:032x}', attempt, 2, ny.SLOTS[slot-1], ny.START+1)
+                  slot, f'{slot:02x}'*16, cid, f'{slot+100:032x}', attempt, 2, ny.DAY1_SLOTS[slot-1], ny.DAY1_START+1)
             gifts.grant(tx, tx.one('SELECT * FROM scma_ny2027_spin_v2 WHERE slot=?', slot))
             return tx.one('SELECT token FROM scma_partner_stack WHERE oid=?', 'ny27-'+str(slot))['token']
 
@@ -88,7 +88,7 @@ class GiftParcels(unittest.TestCase):
             self.assertTrue(self.send(plan,ids)['saved'])
             self.assertEqual({c.args[1] for c in read.call_args_list},{'601'})
         gifts.reconcile(self.f.engine)
-        self.assertEqual(gifts.summary(self.db),
+        self.assertEqual(gifts.summary(self.db,day=1),
                          dict(accounts=0,box=0,top=0,packs=0,delivered=1,review=0))
         with self.db.tx() as tx:
             self.assertEqual(tx.one("SELECT state FROM scma_partner_stack WHERE oid='ny27-1'")['state'],'collected')
@@ -99,7 +99,7 @@ class GiftParcels(unittest.TestCase):
         self.award(5, cid='333')
         with self.assertRaisesRegex(Stop, 'different_customer'):
             self.act('preview', ids=['o601','hny27-5'])
-        for bad in ('ony27-2','hny27-0','hny27-14','hny27-01','hny27-02'):
+        for bad in ('ony27-2','hny27-0','hny27-14','hny27-01','hny27-02','hny27-d2-4','hny27-d2-01','hny27-d2-0'):
             with self.assertRaisesRegex(Stop, 'invalid'):
                 self.act('preview', ids=[bad])
         ids = ['o601','hny27-2']
@@ -110,6 +110,22 @@ class GiftParcels(unittest.TestCase):
             self.send(plan, ids)
         with self.db.tx() as tx:
             self.assertIsNone(tx.one('SELECT sent FROM scma_pack WHERE id=?',plan['binding'])['sent'])
+
+    def test_same_slot_from_both_days_can_share_one_parcel(self):
+        self.award(2)
+        with self.db.tx() as tx:
+            tx.do('INSERT INTO scma_ny2027_spin_d2 VALUES(?,?,?,?,?,?,?,?,NULL,NULL)',
+                  2, 'd'*32, fixture.USER,'e'*32,1,1,'packs',ny.START+11)
+            gifts.grant(tx,tx.one('SELECT * FROM scma_ny2027_spin_d2'))
+        ids=['o601','hny27-2','hny27-d2-2']
+        self.assertTrue(set(ids[1:]) <= {r.get('stackId') for r in self.act()['rows']})
+        plan=self.act('preview',ids=ids)
+        self.assertEqual((plan['giftCount'],plan['shippingPaid'],plan['cod']),(2,20000,0))
+        self.assertTrue(self.send(plan,ids)['saved'])
+        self.assertTrue(self.send(plan,ids)['saved'])
+        with self.db.tx() as tx:
+            for table in ['scma_ny2027_spin_v2','scma_ny2027_spin_d2']:
+                self.assertEqual(tx.one(f'SELECT claimed_by FROM {table}')['claimed_by'],fixture.STAFF)
 
     def test_held_gift_alone_has_no_address_for_dispatch(self):
         token = self.award(7)

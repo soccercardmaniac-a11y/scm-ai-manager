@@ -94,3 +94,28 @@ test('Sync publishes a verified code only after backend activation and stops pol
  assert.equal(ui.list.all('code')[0].text,code);assert.equal(ui.times.has(12000),false);
  await ui.button('Sao chép mã').onclick();assert.deepEqual(ui.copies,[code])
 });
+test('Both Day 2 tiers show their own conditions and copyable code alongside expired Day 1 history',async()=>{
+ const start=1798876800,end=1798909200;
+ const rows=[{amount:50000,minimum:200000},{amount:30000,minimum:150000}].map((discount,i)=>
+  ({...make('active'),...discount,issued:start+i,expires:end,combinable:false,code:'SCM27'+String(i).repeat(18)}));
+ const ui=await mount({post:()=>({now:start+2,items:[...rows,make('expired')]})});
+ const [third,other,old]=ui.list.all('article');
+ for(const [item,value,min] of [[third,'50.000đ','200.000đ'],[other,'30.000đ','150.000đ']]){
+  assert.ok(item.text.includes('Giảm '+value));
+  assert.ok(item.text.includes('Đơn từ '+min+' trước phí vận chuyển'));
+  assert.match(item.text,/Không áp dụng cùng các chương trình khuyến mãi khác/);
+  assert.match(item.text,/23:59/);assert.match(item.text,/02\/01\/2027/);
+  await item.all('button')[0].onclick()
+ }
+ assert.deepEqual(ui.copies,rows.map(r=>r.code));
+ assert.match(old.text,/Giảm 10[.]000đ/);assert.match(old.text,/01\/01\/2027/);
+ assert.equal(old.all('button').length,0);assert.equal(old.all('code').length,0);
+ ui.dlg.close()
+});
+test('An unexpected minimum or a stackable voucher never advertises a false promotion',async()=>{
+ for(const altered of [{minimum:0},{minimum:200000},{combinable:true}]){
+  const ui=await mount({post:()=>({now:1798876900,items:[{...make('active'),amount:30000,
+   minimum:150000,combinable:false,expires:1798909200,...altered}]})});
+  assert.equal(ui.list.all('code').length,0);assert.match(ui.list.text,/Chưa tải được mã/)
+ }
+});

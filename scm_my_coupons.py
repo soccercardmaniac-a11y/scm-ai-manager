@@ -3,7 +3,8 @@ import httpx
 
 from scm_evidence import canonical_id
 from scm_identity import require
-from scm_newyear import START, END
+from scm_newyear import START, END, DAY1_START, DAY1_END
+from scm_ny_campaign import TERMS
 
 
 def _usage(api, client, row):
@@ -31,12 +32,20 @@ def list_mine(engine, cid):
     require(db and db.desk, 'service', 503)
     # Include a winning receipt even during the short gap before reservation.
     with db.tx() as tx:
-        rows = tx.rows("""SELECT COALESCE(v.issued,s.at) AS issued, COALESCE(v.expires,?) AS expires,
-                         v.state, v.code, v.rule_id
-                         FROM scma_ny2027_spin_v2 s
-                         LEFT JOIN scma_ny2027_voucher_v2 v ON v.id=s.id
-                         WHERE s.cid=? AND s.prize='v10' AND s.at>=? AND s.at<?
-                         ORDER BY s.at DESC, s.attempt DESC LIMIT 2""", END, cid, START, END)
+        rows = tx.rows("""SELECT COALESCE(v.issued,s.at) AS issued, ? AS expires,
+                         s.prize, v.state, v.code, v.rule_id
+                         FROM scma_ny2027_spin_d2 s
+                         LEFT JOIN scma_ny2027_voucher_d2 v ON v.id=s.id
+                           AND v.expires=? AND v.issued>=s.at AND v.issued<?
+                         WHERE s.cid=? AND s.prize IN ('v30','v50') AND s.at>=? AND s.at<?
+                         ORDER BY s.at DESC, s.attempt DESC LIMIT 2""", END, END, END, cid, START, END)
+        # The previous pool has closed. Never fetch its bearer codes, reissue
+        # a missing voucher or adopt the new expiry for an old receipt.
+        archive = tx.rows("""SELECT COALESCE(v.issued,s.at) AS issued
+                             FROM scma_ny2027_spin_v2 s
+                             LEFT JOIN scma_ny2027_voucher_v2 v ON v.id=s.id
+                             WHERE s.cid=? AND s.prize='v10' AND s.at>=? AND s.at<?
+                             ORDER BY s.at DESC, s.attempt DESC LIMIT 2""", cid, DAY1_START, DAY1_END)
     # Never block the ledger on a provider request. No writes or retries of issuance.
     due = [row for row in rows if row['state'] == 'active' and row['expires'] > db.now()]
     for row in due:
@@ -59,10 +68,13 @@ def list_mine(engine, cid):
             state = 'expired'
         elif state not in ('active', 'unknown', 'used'):
             state = 'pending'
-        item = dict(source='ny2027', amount=10000, issued=row['issued'],
-                    expires=row['expires'], state=state)
+        amount, minimum = TERMS[row['prize']]
+        item = dict(source='ny2027', amount=amount, minimum=minimum, combinable=False,
+                    issued=row['issued'], expires=row['expires'], state=state)
         if state in ('active', 'unknown'):
             item['code'] = row['code']
         items.append(item)
+    items.extend(dict(source='ny2027', amount=10000, issued=row['issued'],
+                      expires=DAY1_END, state='expired') for row in archive)
     items.sort(key=lambda item: item['state'] in ('used', 'expired'))
     return dict(now=now, items=items)

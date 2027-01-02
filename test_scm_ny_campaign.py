@@ -56,6 +56,7 @@ class Campaign(unittest.TestCase):
         return dict(challenge=c['challenge'],responses=[k+'.'+hmac.digest(key,(auth.CHALLENGE_DOMAIN+k).encode(),'sha256').hex() for k in payloads])
 
     def call(self,action='status',user='421234',**kw):
+        if action=='spin':kw.setdefault('round',2)
         return promo.handle(self.app,self.secret,dict(op='newYear',action=action,proof=self.proof(user) if user else '',**kw))
 
     def test_received_voucher_is_automatically_in_signed_account(self):
@@ -88,8 +89,10 @@ class Campaign(unittest.TestCase):
         self.assertEqual(len(self.p.writes),2)
         self.assertEqual(self.p.rule['usage_limit'],1)
         self.assertEqual(self.p.rule['target_selection'],'all')
-        self.assertFalse(self.p.rule.get('prerequisite_subtotal_range'))
-        self.assertEqual(self.p.rule['value'],'-10000')
+        self.assertEqual(self.p.rule['prerequisite_subtotal_range'],{'greater_than_or_equal_to':'150000'})
+        self.assertIs(self.p.rule['exclude_type'], True)
+        self.assertEqual(self.p.rule['ends_on'],'2027-01-02T17:00:00Z')
+        self.assertEqual(self.p.rule['value'],'-30000')
         self.assertEqual(self.call(user='441237')['history'],[])
         self.assertNotIn(mock_codes.CODE,str(self.call(user=None)))
         self.assertRaises(auth.Stop,self.call,'winners')
@@ -119,14 +122,85 @@ class Campaign(unittest.TestCase):
         self.assertNotIn('code',a['result'])
         self.assertEqual(a['result']['voucherState'],'review')
 
+    def test_higher_tier_is_verified_against_its_own_receipt(self):
+        with patch.object(ny.secrets,'choice',return_value=4):
+            out=self.call('spin',requestId='a'*32)
+        self.assertEqual(out['result']['prize'],'v50')
+        self.assertEqual(out['result']['voucherState'],'active')
+        self.assertEqual(self.p.rule['prerequisite_subtotal_range'],{'greater_than_or_equal_to':'200000'})
+        self.assertEqual(self.p.rule['value'],'-50000')
+        self.assertIs(self.p.rule['exclude_type'],True)
+        self.assertEqual(self.p.rule['ends_on'],'2027-01-02T17:00:00Z')
+        item,=list_mine(self.app,'421234')['items']
+        self.assertEqual((item['amount'],item['minimum'],item['code'],item['combinable']),
+                         (50000,200000,mock_codes.CODE,False))
+        with patch.object(auth,'is_manager',return_value=True):
+            self.assertFalse(self.call('winners',group='gifts')['winners'])
+            report=self.call('winners',group=0)
+            self.assertEqual(report['winners'][0]['prize'],'v50')
+            self.assertEqual(report['inventory']['coupons'],dict(total=1,ready=1,check=''))
+            self.assertNotIn(mock_codes.CODE,str(report))
+        self.now=ny.END
+        self.assertEqual(self.call('spin',requestId='a'*32)['result']['voucherState'],'expired')
+        self.assertEqual(len(self.p.writes),2)
+        self.assertNotIn('code',list_mine(self.app,'421234')['items'][0])
+
+    def test_reconciliation_rejects_wrong_tier_or_combined_promotion(self):
+        self.p.after={'exclude_type':False}
+        with patch.object(ny.secrets,'choice',return_value=13):
+            receipt=self.call('spin',requestId='5'*32)['result']
+        self.assertEqual(receipt['voucherState'],'review')
+        self.p.sample=[dict(id=42,title=mock_codes.CODE)]
+        for bad in ({'exclude_type':False},{'combinable':True},
+                    {'combines_with':{'product_discounts':True}},
+                    {'value':'-30000','prerequisite_subtotal_range':{'greater_than_or_equal_to':150000}},
+                    {'prerequisite_subtotal_range':None},
+                    {'prerequisite_subtotal_range':{'greater_than_or_equal_to':199999}},
+                    {'ends_at':'2027-01-03T17:00:00Z'}):
+            self.p.after=bad
+            promo.reconcile(self.app)
+            self.assertNotIn('code',list_mine(self.app,'421234')['items'][0])
+        self.p.after={'prerequisite_subtotal_range':{'greater_than_or_equal_to':'200000.00'}}
+        promo.reconcile(self.app)
+        self.assertEqual(list_mine(self.app,'421234')['items'][0]['code'],mock_codes.CODE)
+        self.assertEqual(len(self.p.writes),2)
+
+    def test_malformed_early_or_day_one_requests_do_not_spend_a_pack(self):
+        self.now=ny.START-1
+        self.assertRaisesRegex(auth.Stop,'upcoming',self.call,'spin',requestId='c'*32)
+        self.now=ny.START
+        for version in (1,'2',None,2.0,True):
+            self.assertRaisesRegex(auth.Stop,'invalid',self.call,'spin',requestId='c'*32,round=version)
+        self.assertEqual(self.call()['history'],[])
+        self.assertFalse(self.p.writes)
+        self.assertEqual(self.call('spin',requestId='c'*32)['result']['voucherState'],'active')
+        self.assertEqual(self.p.rule['starts_on'],'2027-01-02T08:00:00Z')
+
+    def test_recovery_worker_waits_for_launch_then_issues_once(self):
+        self.now=ny.START-48
+        def tick(seconds):
+            self.now+=seconds
+            if self.now==ny.START:
+                with patch.object(promo,'_reserve'):
+                    self.call('spin',requestId='1'*32)
+            elif self.p.writes:
+                self.now=ny.END
+            self.assertLessEqual(self.now,ny.END)
+        # Simulate the worker sleeping across launch, a committed win, and
+        # a lost browser response, without making any actual Sapo requests.
+        with patch.object(promo.time,'sleep',side_effect=tick),patch.object(promo.gifts,'reconcile'):
+            promo.recovery_worker(self.app)
+        self.assertEqual(len(self.p.writes),2)
+        self.assertEqual(self.p.rule['ends_on'],'2027-01-02T17:00:00Z')
+
     def test_gate_and_physical_prize(self):
         with patch.object(promo,'LIVE',False):
             self.assertRaisesRegex(auth.Stop,'disabled',self.call,'spin',requestId='d'*32)
             self.assertNotIn('available', self.call())
             with patch.object(auth,'is_manager',return_value=True):
                 self.assertEqual(self.call()['available'],200)
-        with patch.object(ny.secrets,'choice',return_value=9):
-            self.assertEqual(self.call('spin',requestId='d'*32)['result']['prize'],'top')
+        with patch.object(ny.secrets,'choice',return_value=3):
+            self.assertEqual(self.call('spin',requestId='d'*32)['result']['prize'],'packs')
         self.assertEqual(self.p.writes,[])
 
     def test_signed_http(self):
@@ -148,11 +222,12 @@ class Campaign(unittest.TestCase):
             self.assertEqual(post(dict(action='status'),'https://example.com').status_code,403)
             self.assertEqual(post(dict(action='spin',requestId='5'*32)).status_code,401)
             self.assertEqual(post(dict(action='spin',proof='not-valid',requestId='5'*32)).status_code,401)
-            data=dict(action='spin',proof=self.proof('421234'),requestId='9'*32)
+            self.assertEqual(post(dict(action='spin',proof=self.proof('421234'),requestId='9'*32)).status_code,400)
+            data=dict(action='spin',proof=self.proof('421234'),requestId='9'*32,round=2)
             self.assertEqual(post(dict(data,prize='box')).status_code,400)
             r=post(data).json()
             self.assertTrue(r['verified'])
-            self.assertEqual(r['result']['prize'],'v10')
+            self.assertEqual(r['result']['prize'],'v30')
             self.assertEqual(r['remaining'],1)
             self.assertNotIn('available',r)
 
@@ -207,9 +282,9 @@ class Campaign(unittest.TestCase):
         other='SCM27'+'DD'*9
         self.p.sample=[dict(title=other,id=77)]
         with self.app.db.tx() as tx:
-            tx.do("""INSERT INTO scma_ny2027_spin_v2(slot,id,cid,request_id,attempt,granted,prize,at)
-                   VALUES(15,'other','10101','old',1,1,'v10',?)""",self.now)
-            tx.do("INSERT INTO scma_ny2027_voucher_v2 VALUES('other',?,'active',?,?,'77')",other,self.now,ny.END)
+            tx.do("""INSERT INTO scma_ny2027_spin_d2(slot,id,cid,request_id,attempt,granted,prize,at)
+                   VALUES(15,'other','10101','old',1,1,'v30',?)""",self.now)
+            tx.do("INSERT INTO scma_ny2027_voucher_d2 VALUES('other',?,'active',?,?,'77')",other,self.now,ny.END)
 
     def test_missing_after_two_snapshots_preserves_code_and_quota(self):
         self._lost()
@@ -244,6 +319,27 @@ class Campaign(unittest.TestCase):
         self.assertNotEqual(self.call()['history'][0]['voucherState'],'active')
         self.assertNotIn('code',list_mine(self.app,'421234')['items'][0])
 
+    def test_recovery_handles_multiple_catalog_pages_without_double_issuing(self):
+        self._lost()
+        self.now+=160
+        self.p.attach=True
+        read=self.api.read
+        first=[dict(id=n,title='unrelated'+str(n)) for n in range(1000,1250)]
+        last=self.p.sample+[first[0]]
+        def paged(client,path,**kw):
+            if path=='price_rules.json':
+                self.assertEqual(kw['limit'],250)
+                return dict(price_rules=first if kw['page']==1 else last)
+            return read(client,path,**kw)
+        with patch.object(self.api,'read',side_effect=paged):
+            promo.reconcile(self.app)
+            self.assertEqual(len(self.p.writes),1)
+            last.pop()
+            promo.reconcile(self.app)
+            promo.reconcile(self.app)
+        self.assertEqual(len(self.p.writes),2)
+        self.assertEqual(list_mine(self.app,'421234')['items'][0]['code'],mock_codes.CODE)
+
 
     def test_interrupted_after_win_is_credited_once_even_if_shopper_never_returns(self):
         with patch.object(promo,'_reserve',side_effect=RuntimeError('interrupted')):
@@ -271,7 +367,7 @@ class Campaign(unittest.TestCase):
             self.call('spin',requestId='7'*32)
         self.now+=60
         with self.app.db.tx() as tx:
-            tx.do("UPDATE scma_ny2027_spin_v2 SET claimed_at=?,claimed_by='999' WHERE prize='v10'",self.now)
+            tx.do("UPDATE scma_ny2027_spin_d2 SET claimed_at=?,claimed_by='999' WHERE prize='v30'",self.now)
         promo.reconcile(self.app)
         self.now=ny.END
         promo.reconcile(self.app)
