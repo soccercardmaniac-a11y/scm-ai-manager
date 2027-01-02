@@ -31,7 +31,7 @@ test('Only the explicit demo can render simulated gifts. The UI shows current pr
  assert.match($.el.innerHTML,/Mở pack <span>lì xì SCM/);
  assert.equal($('.open-pack').textContent,'Mở thử');
  assert.equal($('.pack')['aria-label'],'Mở thử pack lì xì SCM');
- assert.match($.el.innerHTML,/15H · 02.01.2027/);
+ assert.match($.el.innerHTML,/12H · 02.01.2027/);
  assert.match($.el.innerHTML,/Không áp dụng cùng các chương trình khuyến mãi khác/);
  assert.doesNotMatch(source.toString(),/10K|10[.]000đ|Toploader|35PT|01[.]01[.]2027|v10/i);
  assert.equal($('.grid').nodes.length,4);
@@ -273,8 +273,8 @@ test('Processing, expired and delivered awards never prompt for an activation co
   }finally{$.cleanup()}
  }
 });
-test('The prelaunch page rechecks eligibility at 15:00 Vietnam time without opening a pack',async()=>{
- const start=1798876800,end=1798909200;
+test('The prelaunch page rechecks eligibility at 12:00 Vietnam time without opening a pack',async()=>{
+ const start=1798866000,end=1798909200;
  const calls=[];
  const old=globalThis.setTimeout,clear=globalThis.clearTimeout;
  const timers=new Map();
@@ -287,14 +287,14 @@ test('The prelaunch page rechecks eligibility at 15:00 Vietnam time without open
    if(calls.length===2)return {...initial,start,end,now:start};
    return {...initial,phase:'ended',remaining:0,start,end,now:end}
   }});
-  assert.match($('.info').textContent,/15h ngày 02\/01\/2027/);
+  assert.match($('.info').textContent,/12h ngày 02\/01\/2027/);
   assert.equal($('.stats').hidden,true);
   assert.equal($('.pack').disabled,true);
   await $('.pack').onclick();
   await timers.get(5150)();
   assert.equal($('.pack').disabled,false);
   assert.equal($('.stats').hidden,false);
-  await timers.get(9*3600000+150)();
+  await timers.get(12*3600000+150)();
   assert.equal($('.pack').disabled,true);
   assert.deepEqual(calls,['status','status','status']);$.cleanup()
  }finally{globalThis.setTimeout=old;globalThis.clearTimeout=clear}

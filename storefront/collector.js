@@ -77,6 +77,7 @@ styles.textContent=[
 '.sx-tags label{border-radius:8px;display:flex;align-items:center;padding:7px 10px;gap:6px;background:#fff;border:1px solid #c5d6e7;cursor:pointer}.sx-tags label:has(input:checked){border-color:#075eb7;color:#075eb7;background:#e3f1ff}.sx-tags input[type=checkbox]{display:block;position:static;appearance:auto;-webkit-appearance:checkbox;opacity:1;width:16px;height:16px;margin:0;accent-color:#075eb7}',
 '.sx-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:16px}.sx-rail{grid-auto-flow:column;grid-template-columns:none;grid-auto-columns:calc((100% - 64px)/5);scroll-snap-type:x proximity;overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:thin;padding-bottom:10px}',
 '.sx-card{position:relative;scroll-snap-align:start;border-radius:14px;border:1px solid #d9e5ef;overflow:hidden;display:flex;flex-direction:column;background:#fff;min-width:0}.sx-card>a{flex:1;display:flex;flex-direction:column;color:#0e263e}.sx-card>a:hover{text-decoration:none}.sx-card>a:hover h3{color:#065eb7}.sx-card img,.sx-pic{display:block;width:100%;aspect-ratio:1/1;height:auto;object-fit:contain;background:#f2f6fa;border:0;padding:8px}',
+'.sx-bid-times{display:flex;flex-wrap:wrap;align-items:center;gap:3px 7px;max-width:100%;font-variant-numeric:tabular-nums}.sx-bid-times .sx-countdown{white-space:nowrap;align-self:center;padding:4px 6px}.sx-bid-end{color:#294665;font:650 12px/1.4 system-ui;font-variant-numeric:tabular-nums;white-space:nowrap}@media(max-width:640px){.sx-bid-end{font-size:11px}}',
 '.sx-meta{padding:12px;display:flex;flex-direction:column;gap:8px;flex:1}.sx-meta h3{font:650 15px/1.4 system-ui;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}.sx-cost{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;margin-top:auto;color:#062545;font-size:17px}.sx-cost del{font-size:12px;color:#536579}.sx-meta small,.sx-note{color:#52677a;font-size:13px}.sx-meta small{font-weight:550}',
 '.sx-stock{display:inline-flex;align-self:start;color:#096246;background:#e1f7ed;font:650 12px/1.3 system-ui;padding:5px 8px;border-radius:7px;max-width:100%;height:auto;white-space:normal}.sx-stock.sx-countdown{background:#fff0d9;color:#854400}.sx-stock.sx-out{background:#edf1f7;color:#445973}.s-tile.sx-native{position:relative}.s-tile .s-info>.sx-stock{margin:0 0 7px}',
 'body button.sx-heart,.sx button.sx-heart{display:flex;position:absolute;top:8px;right:8px;z-index:3;width:37px;min-width:37px;height:37px;padding:0;align-items:center;justify-content:center;background:white;border:1px solid #c0d3e5;border-radius:50%;color:#075bb3;cursor:pointer;font:500 25px/1 system-ui;box-shadow:0 2px 8px #0c315818}.sx-heart[aria-pressed=true],button.sx-btn[aria-pressed=true]{color:#b21a40!important;background:#fff1f5!important;border-color:#efafc2!important}button.sx-heart:not(.sx-native>.sx-heart,.sx-card>.sx-heart){position:relative;top:auto;right:auto}',
@@ -145,6 +146,22 @@ function scmStock(p){
  if(p.available&&p.order)return null;
  return el('span',p.available?t('Có sẵn','In stock'):t('Hết hàng','Sold out'),'sx-stock'+(p.available?'':' sx-out'))
 }
+// Keep the fixed deadline separate from the once-a-second clock text.
+const bidZone=new Intl.DateTimeFormat('en-GB',{timeZone:'Asia/Ho_Chi_Minh',hourCycle:'h23',
+ year:'numeric',month:'2-digit',day:'2-digit',hour:'2-digit',minute:'2-digit',second:'2-digit'});
+function bidEnd(seconds){
+ const parts=Object.fromEntries(bidZone.formatToParts(seconds*1000).map(p=>[p.type,p.value]));
+ const stamp=parts.hour+':'+parts.minute+(parts.second==='00'?'':':'+parts.second)+' · '+parts.day+'/'+parts.month;
+ const n=el('span','End '+stamp,'sx-bid-end');
+ n.title=t('Kết thúc ','Ends ')+stamp+'/'+parts.year+' (UTC+7)';
+ n.setAttribute('aria-label',n.title);n.dataset.slRaw='';
+ return n
+}
+function besideClock(clock,seconds){
+ if(!clock||!Number.isSafeInteger(seconds)||seconds<=0||seconds>=1e11||clock.closest('.sx-bid-times'))return;
+ const group=el(clock.tagName==='DIV'?'div':'span','','sx-bid-times');
+ clock.replaceWith(group);group.append(clock,bidEnd(seconds))
+}
 function card(p,quick=true){
  const tile=el('article','','sx-card'),sale=!!p.shareCode;
  const link=a(sale?'/dau-gia?page='+p.shareCode:p.url,''),meta=el('div','','sx-meta');
@@ -152,7 +169,7 @@ function card(p,quick=true){
   const img=el('img');img.loading='lazy';img.decoding='async';img.width=360;img.height=360;img.alt=p.title;img.src=p.image;link.append(img)
  }else link.append(el('span','SCM','sx-pic'));
  if(sale){
-  meta.append(el('small',t('Đấu giá','Auction')+' · #'+p.shareCode),el('small',t('Kết thúc ','Ends ')+new Date(p.end*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',hour:'2-digit',minute:'2-digit',day:'2-digit',month:'2-digit'})))
+  meta.append(el('small',t('Đấu giá','Auction')+' · #'+p.shareCode),bidEnd(p.end))
  }else{
   const stock=scmStock(p);if(stock)meta.append(stock);
   const tags=[...(p.types||[]).filter(x=>['RC','Auto','RPA','Patch','Relic','Graded'].includes(x)).slice(0,3),p.serial,p.offer?t('Trả giá','Offer'):''].filter(Boolean);
@@ -469,6 +486,8 @@ function shelfHearts(){
    for(const link of grid.querySelectorAll(':scope > a.sc-tile[href]')){
     const u=new URL(link.href),code=u.searchParams.get('page');
     if(u.origin!==location.origin||u.pathname!=='/dau-gia'||!(/^[1-9]\d{4,11}$/).test(code||''))continue;
+    const clock=link.querySelector('.sc-meta time[data-end]');
+    if(clock)besideClock(clock,Number(clock.dataset.end));
     const tile=el('div','','sx-lot-tile');
     link.replaceWith(tile);tile.append(link,scmHeart('lot',code))
    }
@@ -483,6 +502,8 @@ function liveWatch(){
   let added=false;
   for(const lot of root.querySelectorAll('article.sl-lot')){
    const live=lot.querySelector('.sl-live'),price=lot.querySelector('.sl-price');
+   const countdown=live&&lot.querySelector('.sl-status .sl-count');
+   if(countdown)besideClock(countdown,Number(countdown.querySelector('time[data-until]')?.dataset.until));
    const code=new URL(lot.querySelector('h2 a.sl-open')?.href||location.href).searchParams.get('page');
    const old=lot.querySelector('.sx-lot-actions');
    if(!live||!price||!/^[1-9]\d{4,11}$/.test(code||'')){old?.remove();continue}
@@ -543,7 +564,8 @@ async function home(items){
     shelf(t('Phiên kết thúc sớm nhất','Ending soonest'),'/dau-gia',next,soon);
     for(const [i,tile] of [...soon.querySelectorAll('.sx-card')].entries()){
      const clock=el('span','','sx-stock sx-countdown');clock.dataset.until=next[i].end;
-     tile.querySelector('.sx-meta').prepend(clock)
+     const meta=tile.querySelector('.sx-meta'),row=el('div','','sx-bid-times');
+     row.append(clock,meta.querySelector('.sx-bid-end'));meta.prepend(row)
     }
     sync()
    }

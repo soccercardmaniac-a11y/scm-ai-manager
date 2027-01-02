@@ -93,7 +93,7 @@ class NewYear(TestCase):
         return self.call(actor,'spin',requestId=rid or secrets.token_hex(16),**kw)
 
     def test_server_clock_and_gate(self):
-        self.assertEqual(iso(ny.START),'2027-01-02T08:00:00+00:00')
+        self.assertEqual(iso(ny.START),'2027-01-02T05:00:00+00:00')
         self.assertEqual(iso(ny.END),'2027-01-02T17:00:00+00:00')
         self.assertEqual(ny.handle(self.engine,'42',dict(op='status'))['phase'],'disabled')
         with self.assertRaisesRegex(Stop,'disabled'):

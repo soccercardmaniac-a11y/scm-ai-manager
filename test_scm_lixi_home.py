@@ -81,7 +81,8 @@ class TestHome(unittest.TestCase):
             with patch.object(badge.time,'time',return_value=ts):
                 self.assertEqual(self.deploy()['state'],'inactive')
             tag=badge.day_two_entry(ts)
-            self.assertIn("location.pathname==='/'",tag)
+            self.assertNotIn("location.pathname",tag)
+            self.assertIn("if(self===top)",tag)
             self.assertIn("lixi-home.js?v=20270102",tag)
         self.assertEqual(self.writes,[])
         self.assertFalse(badge.day_two_entry(badge.DAY2_END))

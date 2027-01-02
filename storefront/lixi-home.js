@@ -1,10 +1,10 @@
-// The front page reads only public availability. It never opens a pack.
+// The storefront reads only public availability. It never opens a pack.
 (()=>{
  'use strict';
  const query=new URLSearchParams(location.search);
  const cutoff=Date.UTC(2027,0,2,17); // Midnight in Vietnam, Jan 3.
  const id='scm-lixi-home';
- if(self!==top||location.pathname!=='/'||
+ if(self!==top||
     Date.now()>=cutoff||!document.body||document.getElementById(id))return;
  const en=query.get('lang')==='en';
  const host=document.createElement('div');
@@ -16,13 +16,13 @@
  :host([data-open]){display:block}
  a,button{box-sizing:border-box;pointer-events:auto;touch-action:manipulation;cursor:pointer;-webkit-tap-highlight-color:transparent}
  a{display:flex;flex-direction:column;align-items:center;text-decoration:none;font:800 14px/1.25 system-ui,sans-serif;color:#fff7dd;filter:drop-shadow(0 5px 6px #32100a3d)}
- svg{width:82px;height:80px;overflow:visible;transition:transform .2s ease}
+ svg{width:72px;height:70px;overflow:visible;transition:transform .2s ease}
  span{position:relative;white-space:nowrap;background:linear-gradient(#c82227,#8f0414);border:1.5px solid #ffe6a2;border-radius:18px;padding:5px 14px;box-shadow:0 1px 0 #831509;margin-top:-8px}
  button{position:absolute;top:-7px;right:-9px;width:30px;height:30px;background:none;border:0;padding:4px;display:grid;place-items:center}
  button:after{content:'×';border:1px solid #fff4ce;border-radius:50%;background:#461323;color:white;font:600 16px/18px Arial,sans-serif;width:19px;height:19px;box-shadow:0 1px 4px #25061133}
  a:focus-visible,button:focus-visible{outline:3px solid #185bdd;outline-offset:2px;border-radius:16px}
  @media(hover:hover){a:hover svg{transform:translateY(-4px) rotate(4deg)}button:hover:after{background:#9e101b}}
- @media(max-width:767px){:host{left:calc(10px + env(safe-area-inset-left,0px));bottom:calc(74px + env(safe-area-inset-bottom,0px))}svg{width:64px;height:63px}span{padding:5px 10px;font-size:12px}button{top:-10px;right:-11px}}
+ @media(max-width:767px){:host{left:calc(10px + env(safe-area-inset-left,0px));bottom:calc(74px + env(safe-area-inset-bottom,0px))}svg{width:56px;height:55px}span{padding:5px 10px;font-size:12px}button{top:-10px;right:-11px}}
  @media(max-height:430px){svg{width:54px;height:52px}}
  @media(prefers-reduced-motion:no-preference){
  :host([data-open]) a{animation:welcome 1.55s ease-in-out 3}
@@ -93,7 +93,7 @@
    if(ms<=0||s.phase==='soldout'||s.phase==='ended'||s.enabled===false){dispose();return}
    if(s.enabled!==true)throw Error('closed');
    if(s.phase==='upcoming'&&Number.isSafeInteger(s.start)&&s.now<s.start&&s.start<s.end){
-    label.textContent=en?'Gifts at 3 pm':'Lì xì lúc 15h';
+    label.textContent=en?'Gifts at noon':'Lì xì lúc 12h';
     next=(s.start-s.now)*1000+150
    }else if(s.phase==='open'){
     label.textContent=en?'Open gift':'Mở lì xì'

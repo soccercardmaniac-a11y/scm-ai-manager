@@ -34,7 +34,14 @@ test('English link, on-page dismissal cancels timers',async()=>{
  const l=load({search:'?lang=en&utm_source=fb'});await flush();assert.equal(l.nodes.a.href,'/dau-gia?li-xi=2027&lang=en');assert.equal(l.nodes.span.textContent,'Open gift');
  l.nodes.button.onclick();assert.equal(l.open(),false);assert.equal(l.events.size,0);assert.equal(l.times.size,0)
 });
-test('skip subpages, iframes and cutoff',()=>{for(const p of [{pathname:'/dau-gia'},{frame:true},{clock:cutoff}])assert.equal(load(p).requests.length,0)});
+test('gift shortcut on all storefront pages, including the auction room',async()=>{
+ for(const pathname of ['/','/football-cards','/dau-gia','/grading','/cart','/account','/search','/product-scm']){
+  const l=load({pathname});await flush();l.run();
+  assert.equal(l.open(),true,pathname);assert.equal(l.requests.length,1);
+  assert.equal(l.nodes.a.href,'/dau-gia?li-xi=2027')
+ }
+});
+test('skip iframes and cutoff',()=>{for(const p of [{frame:true},{clock:cutoff}])assert.equal(load(p).requests.length,0)});
 test('sold out, disabled, unavailable and stale statuses hide CTA',async()=>{
  for(const state of [{...valid,enabled:false},{...valid,phase:'soldout'},{...valid,end:valid.now},{...valid,now:null},new Error()]){
   const l=load({responses:[valid,state]});await flush();assert.equal(l.open(),true);await l.tick(45000);assert.equal(l.open(),false);
@@ -57,13 +64,13 @@ test('late success from a previous page lifecycle never revives the widget',asyn
  assert.equal(l.open(),false);assert.equal(l.times.size,0)
 });
 test('Day 2 badge changes at the server opening, then disappears at midnight',async()=>{
- const start=Date.UTC(2027,0,2,8)/1000;
+ const start=Date.UTC(2027,0,2,5)/1000;
  const l=load({clock:start*1000-5000,responses:[{...valid,phase:'upcoming',now:start-5,start},{...valid,start,now:start}]});
  await flush();assert.equal(l.open(),true);
- assert.equal(l.nodes.span.textContent,'Lì xì lúc 15h');
+ assert.equal(l.nodes.span.textContent,'Lì xì lúc 12h');
  assert.equal(l.nodes.a.href,'/dau-gia?li-xi=2027');
  await l.tick(5150);assert.equal(l.nodes.span.textContent,'Mở lì xì');
  assert.equal(l.requests.length,2);
  assert.ok(l.requests.every(r=>JSON.parse(r.body).action==='status'));
- await l.tick(9*3600*1000);assert.equal(l.open(),false)
+ await l.tick(12*3600*1000);assert.equal(l.open(),false)
 });

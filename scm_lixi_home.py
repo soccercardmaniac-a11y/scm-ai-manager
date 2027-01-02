@@ -21,8 +21,8 @@ def day_two_entry(now):
     # storefront module, without rewriting an active Sapo theme at startup.
     if not END <= now < DAY2_END:
         return ''
-    return ("if(location.pathname==='/' && self===top)"
-            "import('https://scm-ai-manager.onrender.com/scm/lixi-home.js?v=20270102').catch(()=>{});\n")
+    return ("if(self===top)"
+            "import('https://scm-ai-manager.onrender.com/scm/lixi-home.js?v=20270102-noon').catch(()=>{});\n")
 
 
 def original(value):

@@ -20,7 +20,7 @@ VN = timezone(timedelta(hours=7))
 DAY1_START = int(datetime(2027, 1, 1, tzinfo=VN).timestamp())
 DAY1_END = DAY1_START + 86400
 DAY1_SLOTS = ('box',) + ('packs',)*2 + ('top',)*10 + ('v10',)*187
-START = int(datetime(2027, 1, 2, 15, tzinfo=VN).timestamp())
+START = int(datetime(2027, 1, 2, 12, tzinfo=VN).timestamp())
 END = int(datetime(2027, 1, 3, tzinfo=VN).timestamp())
 CAPACITY = 200
 STOCK = {'box': 1, 'packs': 2, 'v50': 10}

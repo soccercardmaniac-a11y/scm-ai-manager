@@ -95,7 +95,7 @@ test('Sync publishes a verified code only after backend activation and stops pol
  await ui.button('Sao chép mã').onclick();assert.deepEqual(ui.copies,[code])
 });
 test('Both Day 2 tiers show their own conditions and copyable code alongside expired Day 1 history',async()=>{
- const start=1798876800,end=1798909200;
+ const start=1798866000,end=1798909200;
  const rows=[{amount:50000,minimum:200000},{amount:30000,minimum:150000}].map((discount,i)=>
   ({...make('active'),...discount,issued:start+i,expires:end,combinable:false,code:'SCM27'+String(i).repeat(18)}));
  const ui=await mount({post:()=>({now:start+2,items:[...rows,make('expired')]})});

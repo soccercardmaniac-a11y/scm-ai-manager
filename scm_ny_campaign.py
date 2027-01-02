@@ -224,7 +224,7 @@ def recovery_worker(engine):
     # Continue to verify Jan 1 custody on a restart before the second round.
     if LIVE and engine.db and draw.DAY1_START <= engine.db.now() < draw.START:
         gifts.reconcile(engine)
-    # Deploying before 15:00 must leave a worker ready for the opening.
+    # Deploying before 12:00 must leave a worker ready for the opening.
     while LIVE and engine.db and engine.db.now()<draw.START:
         time.sleep(min(60,max(1,draw.START-engine.db.now())))
     if LIVE and engine.db and engine.db.now()>=draw.START:

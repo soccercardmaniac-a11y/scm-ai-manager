@@ -174,7 +174,7 @@ class Campaign(unittest.TestCase):
         self.assertEqual(self.call()['history'],[])
         self.assertFalse(self.p.writes)
         self.assertEqual(self.call('spin',requestId='c'*32)['result']['voucherState'],'active')
-        self.assertEqual(self.p.rule['starts_on'],'2027-01-02T08:00:00Z')
+        self.assertEqual(self.p.rule['starts_on'],'2027-01-02T05:00:00Z')
 
     def test_recovery_worker_waits_for_launch_then_issues_once(self):
         self.now=ny.START-48

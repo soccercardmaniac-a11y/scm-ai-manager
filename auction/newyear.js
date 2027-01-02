@@ -256,7 +256,7 @@ const template=`
   <div class="title">
    <div class="trim">SCM Hobby Store</div>
    <h1>Mở pack <span>lì xì SCM</span></h1>
-   <div class="date"><strong>15H · 02.01.2027</strong>100% có giải</div>
+   <div class="date"><strong>12H · 02.01.2027</strong>100% có giải</div>
   </div>
   <div class="pack-place"><button type="button" class="pack" disabled aria-label="Mở pack lì xì SCM">${packet()}</button></div>
   <div class="action">
@@ -356,7 +356,7 @@ const errors={
  forbidden:'Tài khoản chưa được phép thực hiện thao tác này.',
  account:'Chưa xác minh được tài khoản. Hãy kiểm tra thông tin đăng nhập.',
  orders_unavailable:'Chưa kiểm tra được lịch sử mua hàng. Hãy thử lại sau ít phút.',
- disabled:'Chương trình lì xì hiện chưa mở.',upcoming:'Mở lì xì từ 15h ngày 02/01/2027 (giờ Việt Nam).',
+ disabled:'Chương trình lì xì hiện chưa mở.',upcoming:'Mở lì xì từ 12h ngày 02/01/2027 (giờ Việt Nam).',
  ended:'Chương trình đã kết thúc.',soldout:'SCM đã tặng hết các pack lì xì.',
  ineligible:'Tài khoản chưa thuộc nhóm được nhận lượt mở.',
  spent:'Bạn đã dùng hết lượt mở. Xem lại quà của bạn bên dưới.',
@@ -493,7 +493,7 @@ export async function mount(host,options){
    item.append(element('span','',labels[key]),element('strong',left?'':'empty','Còn '+left+' / '+total),meter);
    $('.balance').append(item)
   }
-  stockNote.textContent='Chỉ quản trị viên xem được · Tổng '+inv.capacity+' pack · '+(data.phase==='open'?'Tự cập nhật sau mỗi 30 giây':data.phase==='soldout'?'Đã hết pack':data.phase==='upcoming'?'Sắp mở lúc 15h':'Đã dừng phát quà');
+  stockNote.textContent='Chỉ quản trị viên xem được · Tổng '+inv.capacity+' pack · '+(data.phase==='open'?'Tự cập nhật sau mỗi 30 giây':data.phase==='soldout'?'Đã hết pack':data.phase==='upcoming'?'Sắp mở lúc 12h':'Đã dừng phát quà');
   if(Number.isInteger(inv.coupons?.ready)&&Number.isInteger(inv.coupons.total)){
    const {ready,total,check}=inv.coupons;
    const issue={identity:'mã',target:'phạm vi',amount:'mệnh giá',limit:'giới hạn dùng',stack:'kết hợp',customers:'nhóm khách',start:'giờ bắt đầu',expiry:'hạn dùng',scope:'sản phẩm',minimum:'điều kiện',automatic:'loại khuyến mại',count:'danh sách mã',discount:'nội dung mã',format:'kiểu bản ghi',missing:'trường mã',parent:'liên kết khuyến mại',uses:'số lần dùng',listing:'danh sách khuyến mại',readback:'đọc mã',provider:'kết nối Sapo'};
