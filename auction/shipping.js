@@ -56,7 +56,7 @@ function orderNote(r){
  return note
 }
 const steps={all:['Tất cả','list'],ready:['Sẵn sàng','ok'],draft:['Phiếu chưa có mã','sheet'],packing:['Đang soạn','box'],sent:['Đang vận chuyển','truck'],delivered:['Đã giao','done']};
-const filters={stack:'Keep Stack',held:'Đang giữ tại kho',waiting:'Chờ hàng',unpaid:'Chờ thanh toán',pickup:'Nhận tại kho',returns:'Hoàn / hủy',review:'Cần kiểm tra',missing:'Thiếu mã',sync:'Chưa đồng bộ'};
+const filters={stackRequest:'Keep Stack · Khách yêu cầu giao',stack:'Keep Stack',held:'Đang giữ tại kho',waiting:'Chờ hàng',unpaid:'Chờ thanh toán',pickup:'Nhận tại kho',returns:'Hoàn / hủy',review:'Cần kiểm tra',missing:'Thiếu mã',sync:'Chưa đồng bộ'};
 const hints={
  all:'Đang soạn · Có mã, chờ bàn giao. Đang vận chuyển · Đã bàn giao cho hãng.',
  ready:'Chọn các đơn cùng khách để gộp vào một kiện và tạo phiếu giao hàng.',
@@ -65,6 +65,7 @@ const hints={
  sent:'SCM đã xác nhận gửi hoặc hãng đã nhận kiện. Bấm mã SPX để xem hành trình.',
  delivered:'Hãng vận chuyển đã xác nhận giao thành công cho khách.',
  held:'Các đơn Keep Stack còn giữ tại kho, chưa lập phiếu giao hàng.',
+ stackRequest:'Chỉ hiện các đơn khách đã yêu cầu giao và chưa bàn giao cho hãng. Kiểm tra trạng thái thanh toán và hàng trước khi soạn.',
  stack:'Đơn Keep Stack được nhóm theo khách và tách riêng các kiện đã gửi.',
  waiting:'Kiểm tra hàng chưa về kho trước khi soạn.',
  review:'Mở đơn để xem thông tin cần đối chiếu.',
@@ -94,8 +95,19 @@ const reportOf=r=>r.direct?.sync||r.sync;
 // sync task. Never pair it by buyer, address or timestamp.
 const missingCode=r=>phase(r)==='missing';
 const incomplete=r=>{const sync=reportOf(r);return !!sync&&(sync.pending>0||sync.review>0)};
-const bucket=r=>r.state==='orderRefunded'?'refundedReceipt':r.state==='orderCancelled'?'cancelledReceipt':r.state==='collected'?'pickup':(r.kind==='stack'?'stack':'ship')+(['transit','delivered','returning','returned','missing'].includes(phase(r))?'Sent':'Open');
-const buckets={shipOpen:'Giao ngay',stackOpen:'Keep Stack · Chưa gửi',stackSent:'Keep Stack · Đã gửi',shipSent:'Giao ngay · Đã gửi',pickup:'Đã nhận tại kho',cancelledReceipt:'Đơn đã hủy',refundedReceipt:'Đơn đã hoàn tiền'};
+// Only a customer shipping ticket has an s-prefixed ID. Held lots, manual
+// parcels, Sapo fee receipts and warehouse pickups are not requests to ship.
+const stackTicket=r=>r.kind==='stack'&&/^s[a-f0-9]{32}$/.test(r.id);
+const stackRequest=r=>stackTicket(r)&&['ready','unpaid','waiting','review'].includes(r.state)&&
+ ['ready','draft','bookingPending','booked','waiting','unpaid','review'].includes(phase(r));
+function bucket(r){
+ if(stackRequest(r))return 'stackRequest';
+ if(r.state==='orderRefunded')return 'refundedReceipt';
+ if(r.state==='orderCancelled')return 'cancelledReceipt';
+ if(r.state==='collected')return 'pickup';
+ return (r.kind==='stack'?'stack':'ship')+(['transit','delivered','returning','returned','missing'].includes(phase(r))?'Sent':'Open')
+}
+const buckets={stackRequest:filters.stackRequest,shipOpen:'Giao ngay',stackOpen:'Keep Stack · Chưa gửi',stackSent:'Keep Stack · Đã gửi',shipSent:'Giao ngay · Đã gửi',pickup:'Đã nhận tại kho',cancelledReceipt:'Đơn đã hủy',refundedReceipt:'Đơn đã hoàn tiền'};
 const activePack=r=>reserved(r)&&!['cancelled','returned','returning','review'].includes(phase(r));
 const canResume=r=>activePack(r)&&tokenOK(r.binding)&&Array.isArray(r.resumeIds)&&r.resumeIds.length>0&&r.resumeIds.length<=40&&r.resumeIds.every(id=>typeof id==='string'&&/^(?:[oh][1-9][0-9]{0,18}|hny27-(?:[1-9]|1[0-3]|d2-[1-3])|s[a-f0-9]{32})$/.test(id));
 const affected=r=>r.kind==='stack'?'Keep Stack':'Giao ngay';
@@ -360,6 +372,7 @@ function matches(r,tab){
   case 'draft':return stage==='draft'||stage==='bookingPending';
   case 'packing':return stage==='booked';
   case 'sent':return stage==='transit';
+  case 'stackRequest':return stackRequest(r);
   case 'stack':return r.kind==='stack';
   case 'sync':return incomplete(r);
   case 'pickup':return stage==='pickup'||stage==='collected';
@@ -386,7 +399,15 @@ function groups(rows){
  for(const g of byId.values()){
   g.rows.sort((a,b)=>rank(a)-rank(b)||b.created-a.created);
   g.search=searchKey([g.id,...g.keys].join(' '));
-  g.sections=Object.entries(buckets).map(([key,label])=>({key,label,rows:g.rows.filter(r=>bucket(r)===key)})).filter(s=>s.rows.length);
+  const sections=new Map();
+  for(const row of g.rows){
+   const key=bucket(row);
+   if(!sections.has(key))sections.set(key,[]);
+   sections.get(key).push(row)
+  }
+  g.sections=Object.entries(buckets).filter(([key])=>sections.has(key)).map(([key,label])=>({
+   key,label:key==='stackOpen'&&sections.has('stackRequest')?'Keep Stack · Đơn chưa gửi khác':label,rows:sections.get(key)
+  }));
   g.resumable=[...new Map(g.rows.filter(canResume).map(r=>[r.binding,r])).values()];
  }
  return [...byId.values()].sort((a,b)=>rank(a.rows[0])-rank(b.rows[0])||a.rows[0].created-b.rows[0].created)
@@ -552,6 +573,14 @@ export async function mount(host,ticket){
   for(const r of res.rows)if(r.id)priorRows.set(r.id,r);
   history={customer:buyer,limited:!!res.limited}
  }
+ function setPage(index,res){
+  // A complete first page includes all local tickets and lots. Drop old
+  // buyer snapshots when a request replaces held lots or is cancelled.
+  if(index===1&&res.live&&!res.limited){
+   for(const [id,r] of priorRows)if(stackTicket(r)||(r.kind==='stack'&&/^k[a-f0-9]{32}$/.test(id)))priorRows.delete(id)
+  }
+  pages.set(index,res.rows)
+ }
  function applyRows(){
   const prior=new Map([...selected].map(id=>[id,data.get(id)]));
   data.clear();
@@ -630,7 +659,7 @@ export async function mount(host,ticket){
     if(res.rows.some(r=>String(r.customer)!==buyer))throw Error('service');
     buyerRows(buyer,res)
    }else{
-    if(!res.limited){pages.set(1,res.rows);if(page===1)more=res.more}
+    if(!res.limited){setPage(1,res);if(page===1)more=res.more}
     limited=!!res.limited
    }
    stamp(res.now);refreshRows()
@@ -667,7 +696,7 @@ export async function mount(host,ticket){
     history=null;
     if(!notice)noticeFor=null
    }
-   pages.set(next,result.rows);
+   setPage(next,result);
    if(next>=page){page=next;more=result.more}
    limited=result.limited;
    applyRows();stamp(result.now);
@@ -696,7 +725,7 @@ export async function mount(host,ticket){
    ' · <a target="_blank" rel="noopener noreferrer" referrerpolicy="no-referrer" href="https://scmgroup.mysapo.net/admin/orders/'+esc(r.id.slice(1))+'">Xem đơn trên Sapo '+icon('external')+'</a>':'';
   const active=activePack(r)&&(firstSync||!shipBinding(r))?(canResume(r)?resumeButton(r,index):'<small>Nhân viên khác đang xử lý kiện này.</small>'):'';
   const main='<span class="meta"><b>'+esc(sku)+'</b>'+(r.paid===true&&r.state!=='unpaid'?paidBadge:'')+pill(phase(r))+
-   '<small>'+affected(r)+(linkedLots?' · Tích một lần cho cả đơn':heldStack(r)?' · Có thể gộp':'')+' · '+esc(vn(r.created))+'</small></span>'+orderNote(r)+
+   '<small>'+(stackRequest(r)?'Khách yêu cầu giao':affected(r))+(linkedLots?' · Tích một lần cho cả đơn':heldStack(r)?' · Có thể gộp':'')+' · '+esc(vn(r.created))+'</small></span>'+orderNote(r)+
    '<ul>'+products(r.lines)+'</ul>'+
    '<div class="row-tools">'+(hasCode(r)?'<small>Vận đơn '+esc(r.carrier)+' '+trackingHTML(r)+'</small>':missingCode(r)?'<small class="sync-help">Chưa có mã vận đơn'+source+'</small>':'')+
    (r.state==='sent'&&tokenOK(r.parcelBinding)?'<button type="button" class="sent-picture" data-row="'+index+'">'+icon('picture')+' Xem ảnh kiện</button>':'')+
@@ -727,12 +756,14 @@ export async function mount(host,ticket){
   const seeAll=other&&other.rows.length>g.rows.length?'<button type="button" class="all-orders">Xem tất cả '+uniqueOrders(other.rows)+' đơn của khách</button>':'';
   const paidReview=g.counts.review&&!g.counts.unpaid&&g.rows.every(r=>r.paid===true);
   const trouble=g.rows.find(incomplete);
-  const summary=(paidReview?paidBadge:'')+Object.keys(stateNames).filter(s=>g.counts[s]).map(s=>pill(s,g.counts[s].size)).join('')+
+  const requests=g.sections.find(s=>s.key==='stackRequest')?.rows||[];
+  const alert=requests.length?'<span class="pill request-flag">'+icon('truck')+'Khách yêu cầu giao · '+uniqueOrders(requests)+' đơn</span>':'';
+  const summary=alert+(paidReview?paidBadge:'')+Object.keys(stateNames).filter(s=>g.counts[s]).map(s=>pill(s,g.counts[s].size)).join('')+
    (trouble?syncBadge(reportOf(trouble)):'');
   const label=g.label?esc(g.label)+'<small>Khách #'+esc(g.id)+'</small>':'Khách #'+esc(g.id);
   const previews=!expanded?samples(g.rows):'';
   const unsent=g.sections.find(s=>s.key==='stackOpen'),sent=g.sections.find(s=>s.key==='stackSent');
-  const breakdown=tab!=='missing'&&(unsent||sent)?'<span class="stack-count">Keep Stack · <b>'+uniqueOrders(unsent?.rows||[])+' chưa gửi</b> · '+uniqueOrders(sent?.rows||[])+' đã gửi</span>':'';
+  const breakdown=tab!=='missing'&&(unsent||sent)?'<span class="stack-count">Keep Stack · <b>'+uniqueOrders(requests.concat(unsent?.rows||[]))+' chưa gửi</b> · '+uniqueOrders(sent?.rows||[])+' đã gửi</span>':'';
   const actionable=g.resumable.filter(r=>['booked','draft','bookingPending'].includes(phase(r)));
   const only=actionable.length===1?actionable[0]:null;
   const quick=tab==='missing'?'':only?resumeButton(only,g.rows.indexOf(only)):actionable.length>1?'<button class="see-packs primary">Xem '+actionable.length+' kiện</button>':
@@ -782,6 +813,7 @@ export async function mount(host,ticket){
   const details=Object.entries(filters).map(([k,label])=>{
    const n=count(k);
    if(!n&&tab!==k&&['held','unpaid','pickup','returns'].includes(k))return '';
+   if(k==='stackRequest')return button(k)+icon('truck')+label+' <b>'+n+' đơn</b></button>';
    return button(k)+label+' <b>'+n+'</b></button>'
   }).join('');
   find('nav').innerHTML='<div class="stages">'+stages+'</div><div class="extras">'+details+'</div>';
@@ -789,7 +821,7 @@ export async function mount(host,ticket){
   find('#scope').textContent=(limited?'Danh sách Sapo chưa đầy đủ. ':'')+(more?'Tải thêm để tìm khách cũ. ':'')+hints[tab];
   find('#more').hidden=!more;
   find('#list').innerHTML=shown.map(g=>groupHTML(g,g.index)).join('')||
-   '<div class="empty">'+icon('box')+'<b>'+(all.length?'Không có khách phù hợp':'Chưa có đơn hàng')+'</b>'+(all.length?'<button class="reset">Bỏ bộ lọc</button>':'')+'</div>';
+   '<div class="empty">'+icon('box')+'<b>'+(tab==='stackRequest'&&!find('#query').value.trim()?'Chưa có yêu cầu giao Keep Stack trong danh sách':all.length?'Không có khách phù hợp':'Chưa có đơn hàng')+'</b>'+(all.length?'<button class="reset">Bỏ bộ lọc</button>':'')+'</div>';
   selection();historyStatus()
  }
  function reset(){stopWatch();open=history=null;selected.clear();applyRows();render();schedule()}
