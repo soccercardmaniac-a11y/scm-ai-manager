@@ -64,7 +64,7 @@ async function start(t,{account=false,basket=false,guest=false,admin=false,as='s
    const d=req.postDataJSON();
    if(d.op==='challenge')return ok({pages:[122222222,622222222],challenge:'c'.repeat(48)});
    assert.equal(d.op,'view');assert.equal(d.proof.responses.length,2);
-   return ok({verified:true,now,lots:[]})
+   return ok({verified:true,now,lots:policy.lots||[]})
   }
   if(url.pathname==='/dau-gia')return r.fulfill({contentType:'text/html',body:'<template id="sl-proof">'+(mismatch||policy.mismatch?'4321':customer)+'.'+url.searchParams.get('page')+'.'+'a'.repeat(64)+'</template>'});
   if(url.pathname==='/scm/offers'){
@@ -361,6 +361,59 @@ test('The unified cart shows one signed row and reuses a matching native line',a
  assert.deepEqual(ctx.adds,[]);
  await success(ctx,cart);
  assert.deepEqual(ctx.adds,[])
+});
+test('Buy now isolates the requested quantity ahead of other retail, offers and wins on mobile',async t=>{
+ const item={...cartLine,variant_id:333,title:'Blue sleeve',quantity:2,line_price_final:70000};
+ const other={...cartLine,variant_id:444,title:'Red sleeve'};
+ const policy={cart:{items:[other,item],item_count:3,total_price:105000},
+  lots:[{id:'W1',title:'Auction card',winner:true,sale:true,status:'won',deadline:now+900,price:50000}]};
+ const ctx=await start(t,{basket:true,hash:'#buy-now-333-2',policy,items:[accepted],width:320});
+ const {page}=ctx,rows=page.locator('.uc-row'),pay=page.locator('.uc-pay');
+ await pay.waitFor();
+ assert.equal(new URL(page.url()).hash,'');
+ assert.equal(await rows.count(),4);
+ assert.equal(await rows.first().locator('h3').innerText(),item.title);
+ assert.equal(await rows.locator('input:checked').count(),1);
+ assert.equal(await rows.first().locator('input').isChecked(),true);
+ assert.match(await page.locator('.uc-total').innerText(),/70[.,]000/);
+ assert.equal(await page.locator('.uc-terms input').isChecked(),false);
+ const bottom=await pay.evaluate(el=>el.getBoundingClientRect().bottom);
+ assert.ok(bottom<=820&&bottom<=(await rows.nth(1).boundingBox()).y);
+ assert.equal(await page.locator('.uc').evaluate(el=>el.scrollWidth<=el.clientWidth+1),true);
+ await rows.last().locator('input').check();
+ await ctx.button('Cập nhật').click();
+ await page.getByText('Đã chọn 3 món',{exact:true}).waitFor();
+ assert.deepEqual(ctx.adds,[]);assert.ok(ctx.calls.every(c=>c.op==='basket'))
+});
+test('Buy now uses only the matching agreed price and leaves checkout to the buyer',async t=>{
+ const policy={cart:{items:[{...cartLine,variant_id:444},cartLine],item_count:2,total_price:70000}};
+ const ctx=await start(t,{basket:true,en:true,hash:'#buy-now-222-1',policy,width:1200,
+  items:[{...accepted,id:'B222',variant:'333',title:'Another offer'},accepted]});
+ const {page}=ctx,rows=page.locator('.uc-row');
+ await page.locator('.uc-pay').waitFor();
+ assert.equal(page.url(),site+'/cart?lang=en');
+ assert.equal(await rows.count(),3);
+ assert.equal(await rows.first().locator('h3').innerText(),entry.title);
+ assert.equal(await rows.locator('input:checked').count(),1);
+ assert.equal(await rows.first().locator('input').isChecked(),true);
+ assert.match(await page.locator('.uc-total').innerText(),/28[.,]000/);
+ assert.equal(await page.locator('.uc-terms input').isChecked(),false);
+ assert.deepEqual(ctx.calls.map(c=>c.op),['basket']);assert.deepEqual(ctx.adds,[])
+});
+test('Buy now warns on quantity changes and non-separable lines without cart writes',async t=>{
+ const policy={cart:{items:[cartLine],item_count:1,total_price:35000}};
+ const ctx=await start(t,{basket:true,hash:'#buy-now-222-2',policy});
+ const {page}=ctx;
+ await page.getByRole('alert').waitFor();
+ assert.equal(await page.locator('.uc-row input:checked').count(),0);
+ assert.equal(await page.locator('.uc-pay').isDisabled(),true);
+ policy.cart={items:[cartLine,{...cartLine,variant_id:444,properties:{custom:'yes'}}],item_count:2,total_price:70000};
+ await page.goto(site+'/cart?lang=en#buy-now-222-1');
+ await page.getByRole('alert').waitFor();
+ assert.equal(await page.locator('.uc-fast').count(),0);
+ assert.equal(await page.locator('.uc-row').count(),2);
+ assert.equal(await page.locator('.uc-terms input').isChecked(),false);
+ assert.deepEqual(ctx.adds,[]);assert.ok(ctx.calls.every(c=>c.op==='basket'))
 });
 test('Restored offer is read-only until confirmation. Removal during Apply prevents exposure and re-add',async t=>{
  const ctx=await start(t,{account:true,items:[accepted],policy:{removeDuringApply:true}});

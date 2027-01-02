@@ -1063,6 +1063,7 @@ function mountBasket(){
 .uc-group{display:grid;gap:6px}.uc small{margin:0}.uc-checkout{padding:0;width:min(1180px,100%);max-width:100%;height:96vh;height:96dvh;max-height:100dvh;background:#fff;overflow:hidden}
 .uc-checkout[open]{display:flex;flex-direction:column}.uc-checkout .row{padding:6px 18px;gap:4px 12px;border-bottom:1px solid var(--line)}
 .uc-checkout .row span{font-size:13px}.uc-checkout iframe{width:100%;height:100%;flex:1;border:none;display:block;min-height:0}
+@media(min-width:821px){.uc-fast{grid-template-rows:min-content 1fr}.uc-fast .uc-box{grid-column:2;grid-row:1/3}}
 @media(max-width:820px){.uc-main{grid-template-columns:1fr;gap:14px}.uc-box{position:static;padding:17px;gap:12px}.uc{padding:14px 10px 22px}}
 @media(max-width:570px){.uc-items{padding:0 13px}.uc-row{grid-template-columns:18px 61px minmax(0,1fr);gap:6px 10px;padding:16px 0;align-items:start}
 .uc-row .uc-thumb{width:61px;grid-row:1/3;grid-column:2}.uc-detail,.uc-price{grid-column:3}.uc-detail h3{font-size:14px}
@@ -1093,6 +1094,7 @@ function mountBasket(){
  const history=()=>{const d=old?.querySelector('#sw-list>details');if(d&&!d.dataset.uc){d.open=false;d.dataset.uc='1'}};
  if(old)new MutationObserver(history).observe(old,{childList:true,subtree:true});
  const prefer=location.hash.startsWith('#offer-')?location.hash.slice(7):'';
+ let buyNow=/^#buy-now-([1-9]\d{0,18})-([1-9]\d{0,3})$/.exec(location.hash);
  const priceOf=w=>w.due??w.price;
  const end=w=>Math.min(w.deadline,w.checkoutGroupDeadline??w.deadline);
  const eligible=w=>w.status==='won'&&!w.paid&&!w.paused&&!w.checkoutGroup&&
@@ -1110,12 +1112,12 @@ function mountBasket(){
    document.head.append(css)
   }
   history();
-  if(!loadingOnly&&(location.hash==='#scm-wins'||prefer&&location.hash.startsWith('#offer-'))){
+  if(!loadingOnly&&(location.hash==='#scm-wins'||prefer&&location.hash.startsWith('#offer-')||buyNow?.[0]===location.hash)){
    const u=new URL(location.href);u.hash='';window.history.replaceState(window.history.state,'',u);
   }
  }
  function reset(){
-  loading?.abort();clearTimeout(next);area.replaceChildren();current=null;version='';hasChoices=false;
+  loading?.abort();clearTimeout(next);area.replaceChildren();current=null;version='';hasChoices=false;buyNow=null;
   root.querySelector('dialog.uc-checkout')?.close()
  }
  async function refresh(forced=false){
@@ -1362,16 +1364,28 @@ function mountBasket(){
    const key=vid(r.l);
    if(r.line)uncertainRestore.delete(key);
    r.canSave=ordinaryLine(r.l)&&retail.filter(i=>vid(i.l)===key).length===1;
-   if(!r.canSave||!pickedRetail.has(key))pickedRetail.set(key,!r.canSave||!r.saved)
+   if(!r.canSave||!pickedRetail.has(key))pickedRetail.set(key,!r.canSave||!buyNow&&!r.saved)
   }
+  // This fragment only selects an exact cart line or an agreed price. Never
+  // restore a saved-only row, change quantities, or override the buyer's edits.
+  const target=buyNow&&retail.find(r=>r.line&&r.canSave&&vid(r.l)===buyNow[1]&&+r.l.quantity===+buyNow[2]);
+  const agreed=buyNow&&buyNow[2]==='1'&&choices.find(d=>String(d.variant)===buyNow[1]);
+  const direct=(target||agreed)&&!state.more&&!pending.size&&!nativeWins.length&&
+   nativeDeals.every(d=>d===agreed)&&retail.every(r=>r.canSave);
   const picked=r=>pickedRetail.get(vid(r.l))===true;
   const hasDiscount=r=>Number(r.l.total_discount)>0||Number(r.l.line_level_total_discount)>0||r.l.discounts?.length>0;
   const promoOn=buy=>buy.some(hasDiscount)||!!(buy.some(r=>r.line)&&(cart.discount_codes?.length||
    +cart.total_discount>0&&!retail.some(hasDiscount)));
   const promo=promoOn(retail.filter(picked));
   if(!hasChoices){
-   selectedOffer=choices.find(d=>encodeURIComponent(d.id)===prefer)?.id||(!promo&&choices[0]?.id)||'';
-   pickedWins=new Set(promo?[]:active.filter(eligible).slice(0,20).map(w=>w.id));
+   if(buyNow){
+    for(const r of retail)if(r.canSave)pickedRetail.set(vid(r.l),r===target);
+    selectedOffer=agreed?.id||'';
+    pickedWins.clear()
+   }else{
+    selectedOffer=choices.find(d=>encodeURIComponent(d.id)===prefer)?.id||(!promo&&choices[0]?.id)||'';
+    pickedWins=new Set(promo?[]:active.filter(eligible).slice(0,20).map(w=>w.id))
+   }
    hasChoices=true
   }
   if(!choices.some(d=>d.id===selectedOffer))selectedOffer='';
@@ -1466,6 +1480,11 @@ function mountBasket(){
   for(const badge of document.querySelectorAll('.s-bag .count_item_pr'))badge.textContent=String(available);
   counter.textContent=available?' '+t(available+' món',available+(available===1?' item':' items')):'';
   area.replaceChildren(head);
+  if(buyNow&&!direct){
+   const review=node('p',t('Không thể chọn riêng sản phẩm Mua ngay. Hãy kiểm tra các món đã chọn và số lượng trước khi thanh toán.',
+    'Could not select the Buy now item on its own. Review the selected items and quantities before checkout.'),'uc-warning');
+   review.setAttribute('role','alert');area.append(review)
+  }
   if(!list.childElementCount&&!state.more){
    area.append(node('p',t('Giỏ hàng của bạn đang trống.','Your cart is empty.'),'empty'),foot());return
   }
@@ -1476,7 +1495,14 @@ function mountBasket(){
   summary.append(count,save,laterNote);
   box.append(node('h2',t('Đơn của bạn','Your order')),summary,tally,
    node('small',t('Chọn Keep Stack miễn phí hoặc xem phí giao hàng ở bước tiếp theo.','Choose free Keep Stack or check shipping at checkout.')),warning,termsLine,go,status);
-  body.append(list,box);area.append(body,foot());
+  if(direct){
+   // Keep the summary immediately after the requested row on narrow screens.
+   const first=node('div',null,'uc-items');
+   first.append((target?retailBoxes.get(target):checks.get(agreed)).closest('article'));
+   body.classList.add('uc-fast');body.append(first,box);
+   if(list.childElementCount)body.append(list)
+  }else body.append(list,box);
+  area.append(body,foot());
   function selection(){
    const offer=choices.find(d=>d.id===selectedOffer);
    const selected=active.filter(w=>eligible(w)&&pickedWins.has(w.id));
