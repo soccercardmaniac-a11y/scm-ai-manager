@@ -278,6 +278,7 @@ def startup():
         scm_notice_theme.run(client,api,get_asset,theme_info,auction_engine)
         scm_lixi_home.run(client,api,get_asset,theme_info)
         scm_home_auth.run(client,api,get_asset,theme_info)
+        scm_collector_theme.run(client,api,get_asset,theme_info,auction_engine)
         job['state']='running'
         try:
             audit(client)
@@ -342,12 +343,14 @@ auction_engine=scm_ledger.Engine(KEY,SECRET,auction_status)
 scm_identity.install(mcp, KEY, SECRET, auction_status, auction_engine)
 scm_desk.install(mcp,SECRET,auction_engine,auction_status)
 import scm_grading,scm_grading_theme
-scm_grading.install(mcp,SECRET,auction_engine,theme_info)
+auction_engine.grade_registry=scm_grading.install(mcp,SECRET,auction_engine,theme_info)
 import scm_featured
 scm_featured.install(mcp,auction_engine)
 import scm_offers,scm_offer_theme
 import scm_shop106,scm_notices,scm_notice_theme
 scm_notices.install(mcp,SECRET,auction_engine)
+import scm_collector,scm_collector_theme
+scm_collector.install(mcp,SECRET,auction_engine)
 import scm_lixi_home
 import scm_home_auth
 scm_lixi_home.install(mcp)

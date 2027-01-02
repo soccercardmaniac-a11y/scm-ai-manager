@@ -2,7 +2,7 @@
 export function createPanel({onRefresh,onRead,onAll,onClose}){
  const en=new URLSearchParams(location.search).get('lang')==='en';
  const t=(vi,eng)=>en?eng:vi;
- const kinds={bid:t('Đấu giá','Auctions'),offer:t('Trả giá','Offers'),order:t('Đơn hàng','Orders'),shipping:t('Giao hàng','Shipping')};
+ const kinds={discovery:t('Hàng mới','New arrivals'),bid:t('Đấu giá','Auctions'),offer:t('Trả giá','Offers'),order:t('Đơn hàng','Orders'),shipping:t('Giao hàng','Shipping')};
  const paths={
   bid:'M14 13l-8 8a2 2 0 0 1-3-3l8-8M7 6l5-5 10 10-5 5zM12 21h10',
   offer:'M3 4a1 1 0 0 1 1-1h8l9 9a1 1 0 0 1 0 1.5L13.5 21A1 1 0 0 1 12 21l-9-9zM9.5 8a1.5 1.5 0 1 0-3 0 1.5 1.5 0 1 0 3 0',
@@ -106,7 +106,7 @@ export function createPanel({onRefresh,onRead,onAll,onClose}){
  let items=[],total=0,onlyUnread=false,pending=false,revision=0,version=0;
  const clock=new Intl.DateTimeFormat(en?'en-GB':'vi-VN',{day:'2-digit',month:'2-digit',year:'numeric',hour:'2-digit',minute:'2-digit',hourCycle:'h23',timeZone:'Asia/Ho_Chi_Minh'});
  function destination(value){
-  if(typeof value!=='string'||!/^\/(?:account(?:\/orders|#scm-offers(?:-inbox)?)?|cart(?:#scm-wins)?|dau-gia(?:\?(?:page=\d{1,12}|kho=1))?)$/.test(value))return '';
+  if(typeof value!=='string'||!/^\/(?:account(?:\/orders|#scm-offers(?:-inbox)?|#scm-vault|#scm-saved(?:-[0-9]{1,13})?)?|cart(?:#scm-wins)?|dau-gia(?:\?(?:page=\d{1,12}|kho=1))?)$/.test(value))return '';
   const url=new URL(value,location.origin);
   if(en)url.searchParams.set('lang','en');
   return url.href
@@ -116,7 +116,7 @@ export function createPanel({onRefresh,onRead,onAll,onClose}){
   const action=btn('',()=>read(item,target),'row'+(item.read?'':' unread'));
   action.dataset.id=String(item.id);
   const badge=node('span','','badge '+item.kind),copy=node('span','','copy'),meta=node('span','','meta');
-  badge.append(icon(item.kind));
+  badge.append(icon(item.kind==='discovery'?'bell':item.kind));
   const date=new Date(item.at*1000),time=node('time',clock.format(date));time.dateTime=date.toISOString();
   meta.append(node('b',kinds[item.kind]),time);
   if(!item.read){

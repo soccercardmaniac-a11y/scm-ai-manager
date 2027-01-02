@@ -15,7 +15,7 @@ from scm_identity import HOST, require, Stop
 LIMIT = 200
 WINDOW = 90 * 86400
 DIR = Path(__file__).with_name('storefront')
-DEST = re.compile(r'/(?:account(?:/orders|#scm-offers(?:-inbox)?)?|cart(?:#scm-wins)?|dau-gia(?:\?(?:page=[0-9]{1,12}|kho=1))?)')
+DEST = re.compile(r'/(?:account(?:/orders|#scm-offers(?:-inbox)?|#scm-vault|#scm-saved(?:-[0-9]{1,13})?)?|cart(?:#scm-wins)?|dau-gia(?:\?(?:page=[0-9]{1,12}|kho=1))?)')
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS scma_notice_read(
  cid TEXT NOT NULL, event_id INTEGER NOT NULL, event_at INTEGER NOT NULL,
@@ -46,6 +46,13 @@ def events(tx, cid, now, owner=False):
     import scm_notice_bids as bids
     since = now - WINDOW
     source = [*orders.collect(tx, cid, since), *bids.collect(tx, cid, since, now, owner=owner)]
+    import scm_collector,scm_vault
+    # A temporary discovery outage must not interrupt order and bid notices.
+    try:
+        source.extend(scm_collector.events(tx,cid,now))
+        source.extend(scm_vault.events(tx,cid,since,owner=owner))
+    except Exception as exc:
+        print('SCM collector notices unavailable',type(exc).__name__,flush=True)
     found = {}
     for event in source:
         if not since <= event['at'] <= now:
