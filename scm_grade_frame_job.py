@@ -21,27 +21,104 @@ def inspect(photos,tx):
     for code,(old,digest) in BASE.items():
         row=tx.one('SELECT * FROM scmg_photo_pairs WHERE code=?',code)
         waiting,pair=_decode(row)
-        require(pair and not waiting and pair.get('front_only') is True and 'back' not in pair
+        require(pair and row['waiting'] is None and pair.get('front_only') is True and 'back' not in pair
                 and pair['identity']==_identity(reg.cards[code]) and pair['version']==old
                 and pair['front']==digest and code not in reg.pending and code not in reg.hidden,'changed')
         rows[code]=row
     return rows
 
+import secrets
+import shutil
+import time
+
+MANIFEST={"SCGR1290":[178879,"d4dbd075741c61ee1b95a118133b5bac1f360d194070c6728d6ea6bd25642004"],"SCGR1291":[177218,"d50d61b3036a22cfe9e8fd0cebd1ab9d2b18f76757c884d2374ea698b9b76642"],"SCGR1292":[176304,"62024b58a289e1e950596e51557f11045a79f6d472fe589a7f312aa5ad389957"],"SCGR1293":[176552,"b5a38e8837a89a6b5b25838227e4a2ecd334362f8964a159ca283d475c2e68b9"],"SCGR1294":[178707,"930336009931b63343e2ee80c28347675a5190126c4f586d0bf8072801d70ef6"],"SCGR1295":[176651,"db4e9a2df576e5c3db98408751fc53b240e4b511c29650014ee62c129a5579ab"],"SCGR1296":[177871,"6e1bf2c79c139b8daf7c1a5c3959158c43445938c1066ddf598e69732fb2c49e"],"SCGR1297":[178572,"d654834b0c04ebffadfb62d7841c7d85cca09eac90f8db7dcc7c15578a6f8e81"],"SCGR1298":[176959,"38c7f90576dc015d9561f17951c48f4f9214c8dcd7569dc9a73048cecda89188"],"SCGR1299":[178112,"ed1f2ba8517867edee5f622e43938196efad023228f654898ff9eb8107667829"],"SCGR1300":[177282,"2458667105f34994d0c5c6700af9b4f732880874faa18287d77647a005d860bc"],"SCGR1301":[172300,"670eedfb795fb3bda37e854b0dc3c524f4b40d53253f18afba99922662d7cd6d"],"SCGR1302":[179133,"33774a52eda8bbfcae8255bd264a67792a156ccdfad76728a91128e82e57290e"],"SCGR1303":[178686,"12184d487f8689bcdea17b8f3bf9ad8daef13a8a7c7545a7a89d2f93418b8eca"],"SCGR1304":[177922,"77d208280d8f43f09ff0ff3a2f74d9675d7855212652441543480f325fadc6cd"],"SCGR1305":[172817,"213585e71f0c38a3c6c9f7ac675e2df69ed16689f2f9326a5d9ac725b33e4f16"],"SCGR1306":[175157,"49705d22426f816c5095be3899f2316e8c8f81bb01d3a0e96e6cba8e5fdc2171"],"SCGR1307":[176422,"d9e921926e5c359ce2e43650cea64c306e55eb72777ae78b7e2c98826a7ebe00"],"SCGR1308":[175935,"39e00021bdb8363bc2261bf11eb35ab5a11f1dd82027da1755dc1c15cc231146"],"SCGR1309":[172262,"a2e8634980a0affe1425e5eed42768d6f40260ed78ee839c96a3acaf78ebdf68"],"SCGR1310":[175407,"7a60111dfb1419b4887410db9e36625f6633e88086ac5b0c6edae89b593d3b7e"],"SCGR1311":[179814,"3ae1bcde6d2beeb68a7be80fa0076f3760b9aa158de34d96bf62d3ed65fc124d"],"SCGR1312":[176922,"04c22f9d0648f19e11d93f3096229528217e298919cff680dbf43f08fb839ea3"],"SCGR1313":[177818,"84151f3137e8ecf45dd2aaf5610c5b15da7a6658d1953795f22cc2912d0a83e2"],"SCGR1314":[176455,"eaf050e70cbe20297361b7455762a419453762126288843528ee8da925840f24"],"SCGR1315":[174492,"0c3ff70fec0a568a8d3d25cf4348f3c10bab13b39a4d0b201f4b51e9a8ad0aa0"],"SCGR1316":[173670,"c0ff2a04fad153da77c3c77ae558166a5f0bdcdee60e58bfb295cdbab0db44f6"],"SCGR1317":[177070,"188354b00e2af9997c128e697c6ca05de07880af5c81a456f9844a2813103404"],"SCGR1318":[178258,"fc3d184f0644720e88f04b7c14f1d0efb0cab0db34dcd8f571d8686037a3c1ca"],"SCGR1319":[177639,"186e604eaf5f0430e0f2f327125883fa7c9f6abf8fcdbd0a5c03626646e23ae5"],"SCGR1320":[179111,"66ecf31e7ce1336a353a0b2d8281773035d38bf8b4e0513eca7477eceaa488ed"],"SCGR1321":[179406,"e92c7c79cf9ac1dadd369712d6ad6ad66a02fdb8d66df8a1a4e872ee1f677f07"],"SCGR1322":[172911,"a3771bab347cd5a717213e9dcd02838f68fbecd8aabb396ca3c03e1a6e887edb"],"SCGR1323":[177696,"08ab96a620ce327b5915ab98ffb44d2e298e8ae6669955ab467df4239d2675ff"],"SCGR1324":[172165,"479e7307a7af6f1f54ce32e28628cf01b505cbe9bf4eef5c8d8393f03273fe26"]}
+
+def open_delivery(path):
+    from cryptography.hazmat.primitives import serialization, hashes
+    from cryptography.hazmat.primitives.ciphers.aead import AESGCM
+    from cryptography.hazmat.primitives.asymmetric import padding
+    import scm_grading_photos as media
+    require(path.is_file() and not path.is_symlink(),'missing')
+    private=serialization.load_pem_private_key(path.read_bytes(),password=None)
+    data=b''.join((Path(__file__).parent/'grade-delivery'/('%02d.bin'%i)).read_bytes() for i in range(18))
+    key=private.decrypt(data[:256],padding.OAEP(mgf=padding.MGF1(algorithm=hashes.SHA256()),
+                            algorithm=hashes.SHA256(),label=None))
+    body=AESGCM(key).decrypt(data[256:268],data[268:],json.dumps(MANIFEST,separators=(',',':')).encode())
+    require(set(MANIFEST)==CODES and len(set(d for size,d in MANIFEST.values()))==35,'manifest')
+    result={}
+    for code,(size,digest) in MANIFEST.items():
+        raw=body[:size]
+        body=body[size:]
+        require(len(raw)==size and _digest(raw)==digest and
+                media._side(base64.b64encode(raw).decode())==raw,'delivery')
+        result[code]=raw
+    require(not body,'excess')
+    return result
+
+def capture(target,raw):
+    if not target.exists():
+        fd=os.open(target, os.O_CREAT|os.O_WRONLY|os.O_EXCL,0o600)
+        with os.fdopen(fd,'wb') as f:
+            f.write(raw)
+            f.flush()
+            os.fsync(f.fileno())
+    require(not target.is_symlink() and target.is_file() and target.read_bytes()==raw,'copy')
+
+def persist(root):
+    fd=os.open(root,os.O_RDONLY|os.O_DIRECTORY)
+    try:os.fsync(fd)
+    finally:os.close(fd)
+
+def verify(photos):
+    reg=photos.registry
+    count=0
+    for code,(_,digest) in MANIFEST.items():
+        data=reg.lookup({'code':code})
+        if data.get('frontOnly') and data.get('photos') and _digest(photos.read(code,data['photos'],'front'))==digest:
+            count+=1
+    return count
+
 def run(photos):
-    import shutil
-    from cryptography.hazmat.primitives import serialization as fmt
-    from cryptography.hazmat.primitives.asymmetric import rsa
-    with photos.registry.lock,photos.db.tx() as tx:
-        rows=inspect(photos,tx)
-    for code,row in rows.items():
-        photos._bytes(_decode(row)[1],'front')
-    require(shutil.disk_usage(photos.root).free>max(150*1024**2,Path(photos.db.path).stat().st_size*3+72*1024**2),'disk')
+    reg=photos.registry
     path=photos.root/TRANSFER
-    require(not path.is_symlink(),'disk')
-    if not path.exists():
-        private=rsa.generate_private_key(public_exponent=65537,key_size=2048)
-        with os.fdopen(os.open(path,os.O_EXCL|os.O_WRONLY|os.O_CREAT,0o600),'wb') as dst:
-            dst.write(private.private_bytes(fmt.Encoding.PEM,fmt.PrivateFormat.PKCS8,fmt.NoEncryption()))
-    key=fmt.load_pem_private_key(path.read_bytes(),password=None)
-    public=key.public_key().public_bytes(fmt.Encoding.DER,fmt.PublicFormat.SubjectPublicKeyInfo)
-    print('FRAME35 valid',len(rows),'delivery-public',base64.b64encode(public).decode(),flush=True)
+    n=verify(photos)
+    if n==35:
+        print('FRAME35 already verified',n,flush=True)
+        path.unlink(missing_ok=True)
+        return
+    require(not n,'mixed')
+    with reg.lock,photos.db.tx() as tx:
+        rows=inspect(photos,tx)
+    payload=open_delivery(path)
+    require(shutil.disk_usage(photos.root).free>max(150*1024**2,Path(photos.db.path).stat().st_size*3+72*1024**2),'disk')
+    backup=photos.root/'.archive-reframe-20270102'
+    backup.mkdir(mode=0o700,exist_ok=True)
+    require(backup.is_dir() and not backup.is_symlink(),'disk')
+    capture(backup/'previous.json',json.dumps(rows,sort_keys=True).encode())
+    now=int(time.time())
+    new={}
+    for code,row in rows.items():
+        previous=_decode(row)[1]
+        raw=photos._bytes(previous,'front')
+        capture(backup/(code+'-front.jpg'),raw)
+        pair=dict(previous,version=secrets.token_hex(16),front=MANIFEST[code][1],
+                  time=now,reviewed=now,by='SCM GRADE 2/1',reviewer='SCM owner request',source='grading_crop')
+        new[code]=pair
+        target=photos._path(pair,'front')
+        require(not target.exists(),'collision')
+        capture(target,payload[code])
+        require(photos._bytes(pair,'front')==payload[code] and
+                photos._approved(reg.cards[code],json.dumps(pair))==pair,'readback')
+    persist(backup)
+    persist(photos.root)
+    with reg.lock,photos.db.tx() as tx:
+        require(inspect(photos,tx)==rows,'changed')
+        for code,pair in new.items():
+            n=tx.do("""UPDATE scmg_photo_pairs SET revision=?,approved=?
+                        WHERE code=? AND revision=? AND waiting IS NULL AND approved=?""",
+                        secrets.token_hex(16),json.dumps(pair),code,rows[code]['revision'],rows[code]['approved'])
+            require(n.rowcount==1,'conflict')
+    n=verify(photos)
+    require(n==35,'verify')
+    print('FRAME35 published',n,'backed up',len(rows),'verified',n,flush=True)
+    path.unlink(missing_ok=True)
