@@ -35,6 +35,9 @@ MAX_BODY = 3200000
 LEGACY_STARTS = ('publish','openPilot','exercise','testQr','privateQR')
 UNPAID_ACTIONS = ('confirmUnpaid','relist','recheckWinner','banWinner')
 DB_SCHEMA = (
+    """CREATE TABLE IF NOT EXISTS scma_card_order(
+       oid TEXT NOT NULL, line_key TEXT NOT NULL, fingerprint TEXT NOT NULL,
+       rev INTEGER NOT NULL, ordered_at INTEGER, PRIMARY KEY(oid,line_key))""",
     QR_TRIAL_SCHEMA,
     CHECKOUT_SCHEMA,
     """CREATE TABLE IF NOT EXISTS scma_item(
@@ -809,6 +812,10 @@ def handle(secret,engine,info,data):
     op=data.get('op')
     require(type(op) is str,'invalid')
     if getattr(engine.db,'bid_mode',False):require(op not in LEGACY_STARTS,'offline')
+    if op in ('cardOrders','setCardOrdered'):
+        import scm_card_orders
+        throttle('card-orders:'+cid,40)
+        return scm_card_orders.handle(engine,data)
     if op=='mcp':
         require(getattr(engine,'mcp_gateway',None),'offline',503)
         return engine.mcp_gateway.owner(cid,data)
@@ -913,6 +920,10 @@ def install(mcp,secret,engine,info):
     @mcp.custom_route('/scm/auction/card-crop.js',methods=['GET'])
     async def owner_crop_script(request):
         return Response((ROOT/'auction'/'card-crop.js').read_bytes(),headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
+
+    @mcp.custom_route('/scm/auction/card-orders.js',methods=['GET'])
+    async def owner_card_orders_script(request):
+        return Response((ROOT/'auction'/'card-orders.js').read_bytes(),headers={**common,'Access-Control-Allow-Origin':HOST},media_type='text/javascript')
 
     @mcp.custom_route('/scm/auction/mcp.js',methods=['GET'])
     async def owner_mcp_script(request):
