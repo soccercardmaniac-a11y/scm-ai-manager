@@ -107,7 +107,7 @@ def _people(title):
     player = chunks[0].strip() if len(chunks)>1 else ''
     if not player or len(player)>72 or re.search(r'\d{4}|\b(?:Topps|Panini|box|pack|PSA|BGS|SCM|auto)\b', player, re.I):
         player = ''
-    location = _DASH.split(right)[0].strip()
+    location = _DASH.split(right.partition('|')[0])[0].strip()
     if not location and len(chunks)>2:
         last=normalize(chunks[-1])
         if last in _NATION or last in _CLUB:
@@ -153,12 +153,12 @@ def attributes(title, tags=(), vendor=''):
     if not run and re.search(r'\b(?:one of one|1 of 1)\b',folded):serial,run='1/1',1
     code=next(((m[1] or m[2]).upper() for m in _CODE.finditer(line)
                if (m[1] or m[2]).upper() not in ('MATCH-WORN','ON-CARD','GAME-USED','TIE-DYE','U-21','U-23','RC-AUTO')), '')
-    slab = _GRADE.search(line)
+    slab = _GRADE.search(title)
     grade = slab[1].upper()+' '+slab[2].replace(',','.') if slab else ''
     if not grade:
-        agency=re.search(r'\b(PSA|BGS|SGC|CGC|CSG|HGA|BVG)\b',line,re.I)
+        agency=re.search(r'\b(PSA|BGS|SGC|CGC|CSG|HGA|BVG)\b',title,re.I)
         if agency:grade=agency[1].upper()
-        elif 'graded-cards' in tags or re.search(r'\b(?:graded|slab|da cham diem)\b',folded):grade='Graded'
+        elif 'graded-cards' in tags or re.search(r'\b(?:graded|slab|da cham diem)\b',normalize(title)):grade='Graded'
         else:grade='Raw'
     hits={label for label,pattern in _TYPE_RULES if re.search(r'\b(?:'+pattern+r')\b',folded)}
     hits.update(value for key,value in _TYPE_KEYS.items() if key in tags)

@@ -144,6 +144,13 @@ class Index(unittest.TestCase):
         self.assertTrue(d.matches(p,dict(q='joao',nation='Portugal',run='/49')))
         self.assertFalse(d.matches(p,dict(q='/50')))
 
+    def test_grade_in_final_segment_keeps_team_and_nation(self):
+        card=d.attributes('Loïs Openda – 2024 Topps Chrome Auto 07/10 | Belgium | PSA 9')
+        self.assertEqual((card['grade'],card['serial'],card['nation']),('PSA 9','07/10','Belgium'))
+        self.assertTrue(d.matches(card,dict(grade='PSA',type='Auto,Numbered')))
+        self.assertEqual(d.attributes('Ronaldo – 2024 Panini | Manchester United | BGS 9.5')['team'],'Manchester United')
+        self.assertFalse(d.matches(card,dict(grade='Raw')))
+
     def test_public_auction_predicate(self):
         lot=dict(shareCode=10045,title=TITLE,category='single',price=83500,bids=4,end=self.t+20)
         self.assertTrue(d.matches_auction(lot,dict(q='#10045',category='auction',type='Auto',
