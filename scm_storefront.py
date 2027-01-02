@@ -42,6 +42,7 @@ BID_COUNT_FROM = {
     CAT: '9131109b6361bd72fd910f78f732f7ff13ab963332b00e45ceb79a7549d24eac',
     INDEX: 'e095071dcdc6fa92f83b3527bdf9a93997e55e3e46af185237729834c92a4bbb',
 }
+SEARCH_FROM = {SEARCH: 'a59289fcb473e537489c2ebc55e3de1cc6dd79702ed2e3e2b04b992145c5d475'}
 RETAIL = "{% unless product.id == 100249666 or product.id == 100742234 or product.url contains 'scm-win-' or product.type == 'Thanh toán đấu giá' %}"
 
 PRE = """{% assign sc_pre = false %}{% for sc_p in collections['pre-order'].products limit:50 %}{% unless sc_p.id == 100249666 %}{% assign sc_pre = true %}{% endunless %}{% endfor %}"""
@@ -130,8 +131,12 @@ def templates():
     # Sapo's search total includes hidden payment variants. Count only cards
     # visible on this page. Keep pagination available if a page is all private.
     search=once(bases[SEARCH], 'value="{{ search.terms | escape }}"', 'id="sc-product-query"')
-    search=once(search, '</form>', """</form>
-<script>document.getElementById('sc-product-query').value=new URLSearchParams(location.search).get('query')||'';</script>""")
+    # Preserve the theme's search form and native pagination. Sapo applies
+    # the price constraint and order before splitting results into pages.
+    controls=source('search-tools.bwt')
+    check(not any(s in controls for s in ('{{','{%')), 'liquid_delimiter')
+    form=search[search.index('<form '):search.index('</form>')+len('</form>')]
+    search=once(search,form,once(controls,'<!--SCM_SEARCH_FORM-->',form))
     pages="{% if paginate.pages > 1 %}{% include 'paginate-pages' %}{% endif %}"
     search=once(search, pages, '')
     search=once(search, '{% endpaginate %}', pages+'{% endpaginate %}')
@@ -167,7 +172,7 @@ def apply(client,api,asset,read_daka,report):
     scope = request.get('scope')
     prior_hashes = {'cardshow59':CARD_SHOW_FROM,'notice67':NOTICE_FROM,'banner73':BANNER_FROM,
                     'covers74':COLLECTION_FROM,'mobile-account77':MOBILE_ACCOUNT_FROM,'legal81':LEGAL_FROM,
-                    'bid-count86':BID_COUNT_FROM}.get(scope)
+                    'bid-count86':BID_COUNT_FROM,'search-filters':SEARCH_FROM}.get(scope)
     check(request['targets']=={k:digest(v) for k,v in targets.items()}, 'artifact')
     check((prior_hashes and request.get('previous')==prior_hashes and 'retire' not in request)
           or ('scope' not in request and request.get('retire')==PID), 'artifact')
@@ -201,7 +206,7 @@ def apply(client,api,asset,read_daka,report):
     if not prior_hashes:
         p=product()
     prior={}
-    selected=prior_hashes if scope in ('notice67','banner73','covers74','mobile-account77','legal81','bid-count86') else targets
+    selected=prior_hashes if scope in ('notice67','banner73','covers74','mobile-account77','legal81','bid-count86','search-filters') else targets
     for k in selected:
         v=targets[k]
         report['asset']=k

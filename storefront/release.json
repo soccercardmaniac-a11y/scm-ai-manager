@@ -1,9 +1,8 @@
 {
-  "scope": "bid-count86",
-  "expires": 1798206760,
+  "scope": "search-filters",
+  "expires": 1798859901,
   "previous": {
-    "templates/collection.bwt": "9131109b6361bd72fd910f78f732f7ff13ab963332b00e45ceb79a7549d24eac",
-    "templates/index.bwt": "e095071dcdc6fa92f83b3527bdf9a93997e55e3e46af185237729834c92a4bbb"
+    "templates/search.bwt": "a59289fcb473e537489c2ebc55e3de1cc6dd79702ed2e3e2b04b992145c5d475"
   },
   "targets": {
     "snippets/scm26-tile.bwt": "aefb580d57260c79829bc163d3ebfe0ab70ddb8ee2d6621c11c39a595469dfb6",
@@ -12,6 +11,6 @@
     "templates/list_collections.bwt": "91160cf239600e4371b06a3702a93a6a44f6225871538a87f3d013e357e7a5a9",
     "snippets/scm26-foot.bwt": "68e55ce232bf522c85e2e2caee9123cb47497d3ffa3103ba48f6e85add60af32",
     "snippets/scm26-head.bwt": "953f03566d4927b1d84f1ac727597c85bfc1dd503a9d3f47785e67d6ce8f0836",
-    "templates/search.bwt": "a59289fcb473e537489c2ebc55e3de1cc6dd79702ed2e3e2b04b992145c5d475"
+    "templates/search.bwt": "2c5d46d419cd4a14fd3a06e96dc775b16f1deb7b164b2bcc2aa89e0be2e6e241"
   }
 }

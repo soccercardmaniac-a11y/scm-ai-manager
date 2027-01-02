@@ -145,6 +145,31 @@ class StorefrontTest(TestCase):
         self.assertEqual(self.deploy()['updated'],0)
         self.assertEqual(len(self.writes),1)
 
+    def test_search_tools_only_replace_the_verified_search_template(self):
+        self.cfg.pop('retire')
+        self.cfg.update(scope='search-filters',previous=app.SEARCH_FROM)
+        self.assertEqual(set(app.SEARCH_FROM),{app.SEARCH})
+        current=self.new[app.SEARCH]
+        for tag in ('id="sc-search-filters"','id="sc-product-query"','id="sc-search-order"',
+                    'value="price_min:asc"','value="price_min:desc"','value="created_on:desc"',
+                    'id="sc-price-from"','id="sc-price-to"',"paginate search.results by 16"):
+            self.assertEqual(current.count(tag),1)
+        old=current[:current.index('<style>')]+current[current.index('<form '):current.index('</form>')+7]
+        old+="""\n<script>document.getElementById('sc-product-query').value=new URLSearchParams(location.search).get('query')||'';</script>"""
+        old+=current[current.index('{% if search.performed')-1:]
+        self.assertEqual(app.digest(old),app.SEARCH_FROM[app.SEARCH])
+        self.assertEqual(self.deploy()['reason'],'theme_conflict')
+        self.assertFalse(self.writes)
+        self.live[app.SEARCH]=old
+        self.fail=app.SEARCH
+        self.assertEqual(self.deploy()['rollback'],[app.SEARCH])
+        self.assertEqual(self.live[app.SEARCH],old)
+        snapshot=self.live.copy()
+        self.assertEqual(self.deploy()['updated'],1)
+        self.assertEqual(self.deploy()['updated'],0)
+        self.assertEqual([k for k in self.live if self.live[k]!=snapshot[k]],[app.SEARCH])
+        self.assertEqual(self.item['published_on'],'2026-12-13')
+
     def test_cardshow_migration_pins_both_live_assets_and_nothing_else(self):
         previous={app.CAT:'verified collection',app.INDEX:'verified home'}
         pins={k:app.digest(v) for k,v in previous.items()}
