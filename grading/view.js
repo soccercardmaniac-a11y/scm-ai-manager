@@ -88,8 +88,7 @@ export function mount(host){
   [tr('Nếu thông tin trên tem khác kết quả thì sao?','What if the details don’t match?'),tr('Đối chiếu lại mã, tên cầu thủ, bộ thẻ và điểm trên tem. Nếu có sai lệch, hãy gửi SCM mã slab cùng ảnh rõ hai mặt thẻ. Kết quả trực tuyến chỉ phản ánh hồ sơ của mã đã nhập.','Compare the ID, player, set and grades with the label. If anything differs, send SCM the slab ID and clear photos of both sides. The lookup only shows the record for the entered ID.')+'<br>'+link(tr('Báo sai lệch','Report a mismatch'))]
  ];
  document.title=title+' | SCM Grading';
- root.innerHTML=`<style>${css}
- #photos button:only-child{grid-column:1/-1;justify-self:center;width:min(100%,380px)}</style><main lang="${en?'en':'vi'}">
+ root.innerHTML=`<style>${css}</style><main lang="${en?'en':'vi'}">
  <section class="hero">
   <div class="wrap head">
    <div class="copy">
