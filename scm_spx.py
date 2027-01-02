@@ -28,9 +28,9 @@ def _ticket(tx,key,action,payload,expires):
     return value
 
 
-def _get(tx,binding):
+def _get(tx,binding,*,initial_gift=False):
     plan=tx.one('SELECT * FROM scma_pack WHERE id=? AND sent IS NULL',binding)
-    require(plan and plan['anchor'],'expired')
+    require(plan and (plan['anchor'] or initial_gift),'expired')
     return plan
 
 
@@ -48,9 +48,10 @@ def issue(secret,engine,actor,data):
     require(type(key) is str and re.fullmatch('[0-9a-f]{32}',key) and type(ids) is list
             and 1<=len(ids)<=40 and all(type(i) is str for i in ids),'invalid')
     reset=action=='reset'
+    gift_quote=action=='quote' and data.get('confirmGift') is True
     if reset:require(auth.is_manager(secret,actor),'forbidden',403)
     with db.tx() as tx:
-        plan=_get(tx,key)
+        plan=_get(tx,key,initial_gift=gift_quote)
         if action=='print':require(not ship.direct_spx.record(tx,key),'spx_pending')
         else:_unbooked(tx,key)
         require(reset or plan['actor']==actor,'forbidden',403)
@@ -84,7 +85,21 @@ def issue(secret,engine,actor,data):
     if action=='book':
         require(type(data.get('quoteId')) is str and re.fullmatch('[0-9a-f]{32}',data['quoteId']) and
                 type(data.get('total')) is int and 0<=data['total']<=50000000,'invalid')
-    preview=ship._pack(secret,engine,actor,dict(op='preview',ids=ids),verified={})
+    if not plan['anchor']:
+        require(gift_quote,'review')
+        ship.gift_sapo.prepare(secret,engine,actor,plan,data)
+    preview=ship._pack(secret,engine,actor,dict(op='preview',ids=ids,binding=key),verified={})
+    gift=preview.get('giftSapo') is True and preview.get('giftOnlyPaid') is True
+    if gift:
+        require(not data.get('syncSapo') and (action!='quote' or gift_quote),'confirm')
+        with db.tx() as tx:
+            plan=_get(tx,key)
+            require(plan['actor']==actor and plan['expires']>db.now(),'expired')
+            if gift_quote and 'location' in data:
+                # A stale tab might still be confirming a different province.
+                remembered=ship.gift_sapo.entry(tx,ids[0][1:])
+                require(remembered and ship.gift_sapo.location_for(secret,remembered)==
+                        ship.direct_spx._location(data['location']),'ship_address')
     require(preview['binding']==key and preview['anchorId']==plan['anchor'],'changed')
     payload=dict(order=plan['anchor'],binding=key)
     if action=='print':
@@ -94,7 +109,7 @@ def issue(secret,engine,actor,data):
     else:
         require(not preview.get('tracking') and not preview.get('spxPending'),'spx_pending')
         require(preview['recipient'] and preview['cod']==0 and type(preview['goodsValue']) is int
-                and preview['goodsValue']>0 and preview['sapoUrl'],'review')
+                and (preview['goodsValue']==0 if gift else preview['goodsValue']>0) and preview['sapoUrl'],'review')
         # Sapo sends to its own address. Never silently use an old Stack
         # recipient or substitute another contact for the verified destination.
         require(preview.get('sapoEligible') is True and
@@ -119,7 +134,10 @@ def issue(secret,engine,actor,data):
             quoted={k:v for k,v in payload.items() if k not in ('total','syncSapo','orderCount')}
             require(quote and quoted==json.loads(quote['payload']),'spx_quote_expired')
         tx.do('DELETE FROM scma_spx_ticket WHERE expires<=? OR pack=?',now,key)
-        return dict(ticket=_ticket(tx,key,action,payload,min(now+90,current['expires'])))
+        result=dict(ticket=_ticket(tx,key,action,payload,min(now+90,current['expires'])))
+        if gift and action=='quote':
+            result.update({k:preview[k] for k in ('anchor','anchorId','sapoUrl')})
+        return result
 
 
 def redeem(secret,engine,data):

@@ -350,6 +350,8 @@ def _plan(tx,key,actor,ids,now,owner=False,history=False):
 
 
 def _unlocked(tx,key):
+    require(not tx.one("""SELECT 1 FROM scma_pack_item i JOIN scma_gift_order g
+        ON i.item='s'||g.shipment WHERE i.pack=?""",key),'spx_pending')
     require(not tx.one('SELECT 1 FROM scma_spx_lock WHERE pack=?',key) and not record(tx,key)
             and not tx.one('SELECT 1 FROM scma_sapo_ship_sync WHERE pack=?',key),'spx_pending')
 

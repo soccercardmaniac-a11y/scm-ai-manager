@@ -16,6 +16,12 @@ Nhân viên soạn kiện và đặt một chuyến SPX Chuẩn trên [trang Gia
 4. Đối chiếu giá trị khai báo, nơi lấy hàng, lịch lấy, cước cuối và số đơn cần đồng bộ. Bấm **Xác nhận tạo vận đơn** một lần và kiểm tra nội dung hộp xác nhận. Sapo có thể gửi email cho khách và cập nhật trạng thái giao hàng của các đơn kèm theo khi ghi mã.
 5. Chờ SCM hiện mã và tình trạng đồng bộ từng đơn. Bấm **In phiếu giao hàng** rồi đối chiếu mã trên nhãn trong cửa sổ in. Chỉ bấm **Xác nhận đã gửi** sau khi bàn giao đủ hàng cho hãng.
 
+## Kiện chỉ có quà Lì xì đã trả phí giao hàng
+
+Nhập cân nặng thực tế. Nếu địa chỉ thiếu tỉnh hoặc thành phố, xác minh với khách và điền phần còn thiếu. Khi đã kiểm tra thông tin, tích ô xác nhận rồi bấm **Xem cước và tự áp mã tốt nhất**. Lần đầu, SCM tạo một đơn quà 0đ để Sapo báo cước SPX. Đơn này không trừ tồn kho bán lẻ. Phiếu phí giao hàng được giữ nguyên.
+
+Khi lấy lại cước, mở lại đúng kiện để dùng cùng đơn quà. Nếu Sapo chưa nhận đúng địa chỉ, sửa trên đơn quà rồi bấm **Lấy mã vận đơn từ Sapo** để kiểm tra lại. Chỉ bấm **Xác nhận tạo vận đơn** sau khi kiểm tra cước cuối. Chờ mã SPX, in phiếu và xác nhận bàn giao khi đã gửi kiện.
+
 ## Nếu phát sinh lỗi
 
 - Nếu thiếu địa chỉ, cần đổi người nhận hoặc lịch lấy hàng, sửa tại Sapo rồi lấy lại cước trên SCM. Đổi cân nặng hoặc kích thước cũng cần báo giá mới.

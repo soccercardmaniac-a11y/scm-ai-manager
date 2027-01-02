@@ -393,6 +393,8 @@ def _fulfil(engine,key,cid,owner,op,data):
         now=db.now()
         from scm_shipping import locked
         require(not locked(tx,'s'+key,now),'ship_busy')
+        if op=='sendShip':
+            require(not tx.one('SELECT 1 FROM scma_gift_order WHERE shipment=?',key),'ship_busy')
         require(_authorized(tx,key,cid,owner,op)==q,'changed')
         rows=_rows(tx,key)
         require(len(rows)==q['n'] and all(r['customer']==q['customer'] and

@@ -22,6 +22,8 @@ async function workspace(t,options={}){
   recipient.address='Số 1, Đường số 1, Phường Thử'
  }
  const manual=!!options.disabled;
+ const giftLink={anchorId:'720',anchor:'#720',sapoUrl:'https://scmgroup.mysapo.net/admin/orders/720#scm-ship-spx'};
+ let linked=!!options.linked;
  let state='draft',sync=null,last,bookedCode='';
  function setSync(done){
   const items=rows.map((r,i)=>({order:r.number,state:done||i===0?'synced':'review',reason:done||i===0?'':'sapo_unknown'}));
@@ -45,6 +47,16 @@ async function workspace(t,options={}){
   const data=req.postDataJSON();
   calls.push(data);
   if(data.op==='queue')return json({rows,page:1,now,spxSetup:options.setup});
+  if(options.giftSapo&&data.op==='spxTicket'){
+   if(data.confirm!==data.action||data.binding!==binding||data.proof?.test!==true)errors.push(data);
+   if(data.action==='quote'){
+    if(!data.confirmGift||!linked&&!data.location)errors.push(data);
+    linked=true;
+    if(options.mismatch)return json({error:'gift_order_review'})
+   }
+   if(data.action==='book'){if(!linked||data.syncSapo)errors.push(data);complete(data)}
+   return json({...giftLink,ticket:'c'.repeat(64)})
+  }
   if(data.op==='directSPX'&&data.action==='verify')return json({ok:true,voucherCount:6,pickupCount:4});
   if(data.op==='preview')return json({binding,orders:rows.map(r=>r.number),anchorId:ids[0].slice(1),extraCount:1,includedStack:['#203'],
    lines:rows.flatMap(r=>r.lines),goodsValue:380000,shippingPaid:options.stack?0:20000,cod:0,stackOnly:!!options.stack,
@@ -53,8 +65,10 @@ async function workspace(t,options={}){
    recipient:last?.recipient||recipient,weightGrams:last?.grams||300,
    ...(options.gift?{giftOnlyPaid:true,anchorId:'',sapoUrl:'',sapoEligible:false,extraCount:0,includedStack:[],
     giftCount:1,sapoOrderCount:0,goodsValue:0,weightGrams:last?.grams||null}:{}),
-   direct:{state,sync,manual,reference:binding,gramsSource:'catalog',location:last?.location||(options.raw?{}:location),
-    enabled:!manual,vouchers:!manual,reason:manual?'not_connected':'ready',rate:last?.total,quotedRate:options.quotedRate,dimensions:last?.dimensions}});
+   giftSapo:options.giftSapo,
+   ...(linked?{...giftLink,sapoEligible:!options.mismatch,recipient:{...recipient,address:recipient.address+', Hà Nội'}}:
+    {direct:{state,sync,manual,reference:binding,gramsSource:'catalog',location:last?.location||(options.raw?{}:location),
+    enabled:!manual,vouchers:!manual,reason:manual?'not_connected':'ready',rate:last?.total,quotedRate:options.quotedRate,dimensions:last?.dimensions}})});
   if(data.op==='send'){
    if(data.tracking!==bookedCode||data.carrier!=='SPX Express')errors.push('invalid handoff');
    for(const r of rows)Object.assign(r,{state:'sent',tracking:bookedCode,carrier:'SPX Express',direct:{binding,sync,manual}});
@@ -84,10 +98,21 @@ async function workspace(t,options={}){
   }
   return json({saved:true,tracking:bookedCode,sync})
  });
- await page.addInitScript(()=>{
+ await page.addInitScript(({helper,quoteId})=>{
   window.bridge=[];
-  window.addEventListener('message',e=>{if(e.data?.type==='scm-spx-request')window.bridge.push(e.data.action)})
- });
+  window.addEventListener('message',e=>{
+   if(e.data?.type!=='scm-spx-request')return;
+   const {action,requestId}=e.data;
+   window.bridge.push(action);
+   if(!helper)return;
+   if(Object.keys(e.data).some(k=>!['action','requestId','ticket','type'].includes(k)))throw Error('Unexpected bridge fields');
+   const result={ok:true,type:'scm-spx-result',requestId};
+   if(action==='ping')Object.assign(result,{version:'2.1.0',dimensions:true});
+   if(action==='quote')Object.assign(result,{quoteId,base:22000,discount:6000,total:16000,voucher:'BEST',
+    offers:[{code:'BEST',discount:6000,total:16000},{code:'PCT20',discount:4400,total:17600}]});
+   window.postMessage(result,location.origin)
+  })
+ },{helper:options.helper,quoteId});
  const el=s=>page.locator(s);
  const snap=async name=>{if(process.env.SCM_SHIP_SHOTS)await page.screenshot({path:process.env.SCM_SHIP_SHOTS+'/'+name+'.png'})};
  const narrow=async width=>{
@@ -104,7 +129,7 @@ async function workspace(t,options={}){
   assert.match(await el('#sapoRecipient').innerText(),/Người nhận thử/);
   await el('#useDirect').click()
  }
- await el('#directEditor').waitFor();
+ await el(options.giftSapo?'#booking':'#directEditor').waitFor();
  assert.deepEqual(calls.at(-1).ids,ids);
  const clean=async()=>{
   assert.deepEqual(errors,[]);
@@ -112,6 +137,71 @@ async function workspace(t,options={}){
  };
  return {page,el,snap,narrow,calls,errors,ids,links,clean}
 }
+
+test('Paid gift uses the regular Sapo helper, best voucher, guarded booking, label and handoff',async t=>{
+ const {page,el,snap,narrow,calls,errors}=await workspace(t,{gift:true,giftSapo:true,disabled:true,raw:true,helper:true});
+ await el('#helperBadge').waitFor();
+ assert.match(await el('#helperBadge').innerText(),/Trợ lý SPX 2.1/);
+ assert.match(await el('#quote').innerText(),/Xem cước và tự áp mã tốt nhất/);
+ assert.ok(await el('#handoff').isHidden());assert.ok(await el('#directPane').isHidden());
+ assert.equal(await el('#manual a').getAttribute('href'),null);
+ await el('#grams').fill('200');
+ await snap('gift-sapo');
+ await el('#verified').check();
+ assert.ok(await el('#quote').isDisabled());assert.ok(await el('#manualSwitch').isDisabled());
+ await el('#giftFields input').fill('Hà Nội');
+ assert.ok(!await el('#verified').isChecked());
+ for(const width of [360,1366])await narrow(width);
+ assert.ok(!calls.some(c=>c.op==='spxTicket'));
+ await el('#verified').check();await el('#quote').click();await el('#book').waitFor();
+ const q=calls.find(c=>c.action==='quote');
+ assert.equal(q.confirmProvince,true);assert.equal(q.confirmGift,true);
+ assert.deepEqual(q.location,{street:'Số 1, Đường số 1',ward:'Phường Thử',district:'',province:'Hà Nội'});
+ assert.match(await el('#spx-channel').innerText(),/#720/);
+ assert.equal(await el('#giftFields input').isEditable(),false);
+ assert.match(await el('#voucher').innerText(),/Đã áp mã tốt nhất · BEST/);
+ assert.equal(await el('#totalRate').innerText(),'16.000₫');
+ assert.ok(await el('#useDirect').isHidden());assert.ok(await el('#handoff').isHidden());
+ await snap('gift-sapo-best');
+ await el('#grams').fill('210');assert.ok(await el('#book').isHidden());
+ await el('#verified').check();await el('#quote').click();await el('#book').waitFor();
+ assert.equal(calls.at(-1).location,undefined);assert.equal(calls.at(-1).confirmGift,true);
+ await el('#book').click();await el('#printLabel').waitFor();
+ const books=calls.filter(c=>c.action==='book');
+ assert.equal(books.length,1);assert.equal(books[0].total,16000);assert.equal(books[0].syncSapo,false);
+ assert.equal(await el('#tracking').inputValue(),tracking);
+ assert.ok(await el('#send').isDisabled());
+ await el('#printLabel').click();await el('#printStatus').getByText(/Kiểm tra phiếu/).waitFor();
+ assert.ok(!calls.some(c=>c.op==='send'||c.syncSapo||c.op==='directSPX'));
+ assert.deepEqual(await page.evaluate(()=>window.bridge),['ping','quote','quote','book','ping','print']);
+ assert.deepEqual(errors,[])
+});
+test('Gift with no helper offers setup or explicit manual preparation without a second shipment route',async t=>{
+ const {el,errors,calls}=await workspace(t,{gift:true,giftSapo:true,disabled:true,raw:true});
+ assert.ok(await el('#quote').isVisible());assert.ok(await el('#installSPX').isVisible());
+ await el('#useDirect').click();assert.ok(await el('#manualSPX').isVisible());await el('#useSapo').click();
+ await el('#giftFields input').fill('Hà Nội');await el('#grams').fill('200');await el('#verified').check();
+ assert.ok(await el('#quote').isDisabled());assert.ok(!calls.some(c=>c.op==='spxTicket'));
+ await el('#manualSwitch').click();await el('#manual a').waitFor();
+ assert.equal(await el('#manual a').getAttribute('href'),'https://scmgroup.mysapo.net/admin/orders/720#scm-ship-spx-direct');
+ assert.ok(await el('#useDirect').isHidden());assert.ok(await el('#handoff').isHidden());
+ assert.deepEqual(calls.filter(c=>c.op==='spxTicket').map(c=>c.action),['quote']);
+ assert.deepEqual(errors,[])
+});
+test('Sapo address mismatch links only the same gift order for corrections before quoting',async t=>{
+ const opts={gift:true,giftSapo:true,disabled:true,raw:true,helper:true,mismatch:true};
+ const {el,errors,calls}=await workspace(t,opts);
+ await el('#giftFields input').fill('Hà Nội');await el('#grams').fill('200');await el('#verified').check();
+ await el('#quote').click();await el('#booking a.action').waitFor();
+ assert.equal(await el('#booking a.action').getAttribute('href'),'https://scmgroup.mysapo.net/admin/orders/720');
+ assert.ok(await el('#handoff').isHidden());assert.ok(await el('#quote').isHidden());
+ opts.mismatch=false;
+ await el('#checkTracking').click();await el('#helperBadge').waitFor();
+ assert.equal(await el('#giftFields').count(),0);
+ assert.match(await el('#spx-channel').innerText(),/#720/);
+ assert.ok(!calls.some(c=>c.action==='book'));
+ assert.deepEqual(errors,[])
+});
 
 test('Paid gift uses a separate SPX parcel and never the fee receipt',async t=>{
  const {el,calls,clean,narrow}=await workspace(t,{gift:true,raw:true});

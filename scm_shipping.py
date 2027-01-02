@@ -10,6 +10,7 @@ import scm_access
 import scm_desk
 import scm_parcel_photos as parcel_photos
 import scm_direct
+import scm_gift_sapo as gift_sapo
 import scm_identity as auth
 import scm_ny_stack as gifts
 import scm_partner_stack as stack
@@ -42,7 +43,7 @@ CREATE TABLE IF NOT EXISTS scma_stack_bundle(
  FOREIGN KEY(seller,oid,origin) REFERENCES scma_partner_stack(seller,oid,origin));
 CREATE TABLE IF NOT EXISTS scma_pack_event(
  pack TEXT NOT NULL,actor TEXT NOT NULL,action TEXT NOT NULL,at INTEGER NOT NULL)
-""" + ";" + direct_spx.SCHEMA + ";" + sapo_sync.SCHEMA
+""" + ";" + direct_spx.SCHEMA + ";" + sapo_sync.SCHEMA + ";" + gift_sapo.SCHEMA
 LEASE=900
 _ID=re.compile('(?:[oh][1-9][0-9]{0,18}|hny27-(?:[1-9]|1[0-3]|d2-[1-3])|s[0-9a-f]{32})')
 
@@ -788,7 +789,7 @@ def _manifest(tx,actor,ids,orders,fees,now,previous=None,pictures=None,*,legacy_
                 fee.get('fulfillments') in (None,[]) and
                 not tx.one('SELECT 1 FROM scma_sapo_ship_sync WHERE oid=?',q['oid']) and
                 not tx.one('SELECT 1 FROM scma_outbound WHERE oid=?',q['oid']),'review')
-        result['giftOnlyPaid']=True
+        result.update(giftOnlyPaid=True,giftSapo=True)
     return cid,items,anchor or '',data,result,qset,extra
 
 
@@ -926,6 +927,7 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
         else:
             stack._mirror(tx,actor,'scm')
             paid=_paid(tx,ids)
+            gift_link=gift_sapo.selected(tx,paid,ids)
             gift_buyers=_gift_buyers(tx,(i[1:] for i in ids if i.startswith('h')))
     if op=='release':
         if anchor:
@@ -980,6 +982,11 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
     if paid:
         with engine.provider.client() as client:
             for q,_ in paid:fees[q['id']]=postage._read_fee(engine.provider,client,q['oid'])
+    gift_link=gift_sapo.recover(engine,gift_link)
+    if gift_link:
+        require(not external and not linked and not orders and not data.get('syncSapo')
+                and not approve and not recovery and gift_link['oid']!=paid[0][0]['oid'],'gift_order_review')
+        gift_order=_read(engine,gift_link['oid'])
     company=feed._carrier(orders[plan['anchor']]) if plan and plan['anchor'] in orders else ''
     code=_booking(orders,plan,tracking,external,linked)
     if verified is not None:verified.update(orders)
@@ -999,11 +1006,25 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
         require(cid==customer,'changed')
         if out.get('giftOnlyPaid'):
             require(not data.get('syncSapo') and not linked and not approve and not recovery,'review')
+        require(gift_sapo.selected(tx,qset,ids)==gift_link,'changed')
+        if gift_link:
+            gift_sapo.describe(secret,gift_link,gift_order,cid,out)
+            anchor=gift_link['oid']
+            require(not plan or plan['anchor'] in ('',anchor),'changed')
+            company=feed._carrier(gift_order)
+            code=_booking({anchor:gift_order},{'anchor':anchor},tracking)
+            if code:
+                require(out['sapoEligible'] and direct_spx.CODE.fullmatch(code)
+                        and feed.tracking_url(code,company),'wrong_tracking')
+                company=company or direct_spx.FIRM
+            if op=='send':require(code and feed.tracking_url(code,carrier),'wrong_tracking')
         if external and not anchor:require(out.get('giftOnlyPaid'),'changed')
         signature=_signature(secret,proof)
         if plan:
             require(plan['signature']==signature and plan['customer']==cid,'changed')
             key=plan['id']
+            if gift_link and not plan['anchor']:
+                tx.do('UPDATE scma_pack SET anchor=? WHERE id=?',anchor,key)
         else:
             require(op=='preview','expired')
             require(not any(locked(tx,i,now) for i in items),'ship_busy')
@@ -1036,7 +1057,7 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
                 out.update(tracking=code,sapoUrl='',spxPending=not code)
                 if code:out.update(carrier=company,trackingUrl=feed.tracking_url(code,company))
                 elif now>=pending['created']+900 and auth.is_manager(secret,actor):out['canResetSPX']=True
-            direct_spx.describe(tx,secret,key,out,orders)
+            if not gift_link:direct_spx.describe(tx,secret,key,out,orders)
             if pictures is not None:pictures.prepare(tx)
             rev=parcel_photos.revision(tx,key)
             if rev:out['parcelPhoto']=rev
@@ -1062,6 +1083,7 @@ def _pack(secret,engine,actor,data,*,verified=None,approve=None,recovery=None):
         for oid in immediate:tx.do('INSERT INTO scma_outbound VALUES(?,?,?,?)',oid,actor,now,tracking)
         tx.do('DELETE FROM scma_pack_item WHERE pack=?',key)
         _collect(tx,actor,key,qset,extra,now,carrier,tracking)
+        if gift_link:tx.do('UPDATE scma_gift_order SET destination=NULL WHERE shipment=?',gift_link['shipment'])
         require(tx.do('UPDATE scma_pack SET tracking=?,carrier=?,sent=? WHERE id=? AND sent IS NULL',
                       tracking,carrier,now,key).rowcount==1,'changed')
         tx.do('DELETE FROM scma_spx_lock WHERE pack=?',key)
