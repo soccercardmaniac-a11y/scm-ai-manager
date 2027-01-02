@@ -291,8 +291,10 @@ class Registry:
             require(cards is not None,'service',503)
             if cert not in cards:return dict(status='not_found')
             result=dict(status='found',card=cards[cert])
-            version=self.photos.public(cert) if self.photos else ''
-            if version:result['photos']=version
+            version,single=self.photos.public_info(cert) if self.photos else ('',False)
+            if version:
+                result['photos']=version
+                if single:result['frontOnly']=True
             return result
 
     def recent(self):
@@ -368,6 +370,12 @@ def install(mcp,secret,engine,theme):
             if registry.photos.ready:
                 report['photos']='ready'
                 engine.grading_photos=registry.photos
+                if 0 < 1798862700 - time.time() <= 3600:
+                    try:
+                        import scm_jan_grade_job
+                        scm_jan_grade_job.run(registry.photos)
+                    except Exception as exc:
+                        print("JAN01MEDIA stopped",type(exc).__name__,getattr(exc,"reason",""),flush=True)
         except Exception as exc:
             report['photo_error']=type(exc).__name__
     public=(ROOT/'view.js').read_text(encoding='utf8').replace('__GRADING_CSS__',

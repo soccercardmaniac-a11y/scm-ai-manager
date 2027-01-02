@@ -88,7 +88,8 @@ export function mount(host){
   [tr('Nếu thông tin trên tem khác kết quả thì sao?','What if the details don’t match?'),tr('Đối chiếu lại mã, tên cầu thủ, bộ thẻ và điểm trên tem. Nếu có sai lệch, hãy gửi SCM mã slab cùng ảnh rõ hai mặt thẻ. Kết quả trực tuyến chỉ phản ánh hồ sơ của mã đã nhập.','Compare the ID, player, set and grades with the label. If anything differs, send SCM the slab ID and clear photos of both sides. The lookup only shows the record for the entered ID.')+'<br>'+link(tr('Báo sai lệch','Report a mismatch'))]
  ];
  document.title=title+' | SCM Grading';
- root.innerHTML=`<style>${css}</style><main lang="${en?'en':'vi'}">
+ root.innerHTML=`<style>${css}
+ #photos button:only-child{grid-column:1/-1;justify-self:center;width:min(100%,380px)}</style><main lang="${en?'en':'vi'}">
  <section class="hero">
   <div class="wrap head">
    <div class="copy">
@@ -180,17 +181,19 @@ export function mount(host){
  const lightbox=$('#enlarged');
  $('#close-photo').onclick=()=>lightbox.close();
  lightbox.onclick=e=>{if(e.target===lightbox)lightbox.close()};
- function photos(code,version){
+ function photos(code,version,frontOnly){
   if(!photoVersion(version)||!/^(SCGR|SGCR)[0-9]{1,10}$/.test(code))return;
-  const gallery=$('#photos'),labels=[tr('Mặt trước','Front'),tr('Mặt sau','Back')];
+  const gallery=$('#photos'),labels=[tr('Mặt trước','Front')],turn=$('#turn-photo');
+  if(!frontOnly)labels.push(tr('Mặt sau','Back'));
+  turn.hidden=turn.disabled=frontOnly;
   const src=i=>base+'images/'+code+'/'+version+'/'+(i?'back':'front')+'.jpg';
   function zoom(i){
    if(!lightbox.showModal){window.open(src(i),'_blank','noopener,noreferrer');return}
    $('#side-title').textContent=code+' · '+labels[i];
    const image=lightbox.querySelector('img');
    image.alt=code+' · '+labels[i];image.src=src(i);
-   $('#turn-photo').textContent=tr('Xem ','View ')+labels[1-i].toLowerCase()+' ↻';
-   $('#turn-photo').onclick=()=>zoom(1-i);
+   turn.textContent=frontOnly?'':tr('Xem ','View ')+labels[1-i].toLowerCase()+' ↻';
+   turn.onclick=frontOnly?null:()=>zoom(1-i);
    if(!lightbox.open)lightbox.showModal()
   }
   const buttons=labels.map((label,i)=>{
@@ -202,13 +205,13 @@ export function mount(host){
   let loaded=0;
   buttons.forEach((btn,i)=>{
    const img=btn.firstChild;
-   img.onload=()=>{if(++loaded===2&&gallery.contains(btn))gallery.hidden=false};
+   img.onload=()=>{if(++loaded===labels.length&&gallery.contains(btn))gallery.hidden=false};
    img.onerror=()=>{if(gallery.contains(btn)){gallery.hidden=true;gallery.replaceChildren()}};
    img.src=src(i)
   })
  }
- function show(card,version){
-  photos(card.code,version);
+ function show(card,version,frontOnly){
+  photos(card.code,version,frontOnly);
   const text=(key,val)=>{$('#'+key).textContent=typeof val==='string'?val.trim():''};
   text('player',card.player);text('series',card.series);text('insert',card.insert);
   text('id','#'+card.code);text('grade',card.grade);text('rating',card.rating);
@@ -240,7 +243,7 @@ export function mount(host){
    if(response.status===400||data.status==='not_found')return notice(tr('Chưa tìm thấy kết quả cho ','No record found for ')+code,tr('Kiểm tra từng chữ số trên tem. Nếu mã đúng, hãy gửi ảnh tem cho SCM để được hỗ trợ.','Check the digits on the label. If the ID is correct, send a photo of the label to SCM for assistance.'));
    const card=data.card;
    if(data.status!=='found'||card?.code!==code||typeof card.grade!=='string'||!card.grade.trim())throw Error();
-   show(card,data.photos)
+   show(card,data.photos,data.frontOnly===true)
    if(fromGrid){
     result.focus({preventScroll:true});
     result.scrollIntoView({block:'start'})
@@ -335,7 +338,7 @@ export function mount(host){
    more.textContent=expand?tr('Thu gọn','Show fewer'):expandLabel
   }
   counter.textContent=n+' slab'+(en&&n>1?'s':'');counter.hidden=false;
-  note.textContent=tr('Chọn thẻ để xem điểm chi tiết và ảnh hai mặt nếu có.','Select a card to see its subgrades and both sides when available.');
+  note.textContent=tr('Chọn thẻ để xem điểm chi tiết và ảnh nếu có.','Select a card to see its subgrades and available photos.');
   grid.replaceChildren(...items.slice(0,limit).map(tile));
   if(n>limit){
    more.hidden=false;

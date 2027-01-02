@@ -23,6 +23,7 @@ input,select{border-color:#b6c8da;font-size:16px;background:white;width:100%}
 .record{display:grid;gap:2px;text-align:left;margin-bottom:8px;background:#f3f7fb;color:#075abe;width:100%}.record span{font-weight:400;font-size:13px}
 .image{color:#174266;background:#eff4f9;padding:6px;cursor:zoom-in}.image img{display:block;width:100%;height:auto;margin-bottom:8px;object-fit:contain}
 .image.zoom{grid-column:1/-1;cursor:zoom-out}
+.pair .image:only-child:not(.zoom){grid-column:1/-1;justify-self:center;width:min(100%,340px)}
 label{display:flex;font-size:14px;align-items:center;gap:10px;font-weight:550;cursor:pointer}input[type=checkbox]{width:22px;min-height:22px;height:22px;flex:none;accent-color:#075fc4}
 @media(max-width:540px){.filters{grid-template-columns:1fr}.row button{font-size:13px;padding:9px}}
 `;
@@ -159,6 +160,7 @@ export async function mountPhotos(host,{request,en=false}){
    el('p','#'+data.by+' · '+date(data.time)+' (VN)'));
   const pair=el('div','','pair');
   for(const [side,title] of [['front',t('Mặt trước','Front')],['back',t('Mặt sau','Back')]]){
+   if(!data[side])continue;
    const image=el('img'),b=btn('',()=>{b.classList.toggle('zoom');b.setAttribute('aria-pressed',String(b.classList.contains('zoom')))},'image');
    image.alt=code+' · '+title;image.src='data:image/jpeg;base64,'+data[side];b.append(image,title+' ⤢');pair.append(b)
   }
@@ -166,7 +168,7 @@ export async function mountPhotos(host,{request,en=false}){
   if(stale)panel.append(el('p',t('Thông tin thẻ đã thay đổi. Cần kiểm tra lại và gửi ảnh mới.','The card details changed. Check the slab and submit new photos.'),'note warn'));
   const buttons=el('div','','row');
   if(pending){
-   if(published)panel.append(el('p',t('Đây là cặp ảnh mới. Duyệt để thay cả hai ảnh cũ.','Approving this pair replaces both previous images.')));
+   if(published)panel.append(el('p',t('Duyệt cặp ảnh mới để thay ảnh đã đăng.','Approving this pair replaces the published photos.')));
    if(!stale){
     const verify=el('label'),check=el('input');check.type='checkbox';
     verify.append(check,t('Đúng mã, đúng điểm, đủ mép slab và không lộ thông tin riêng tư.','ID and grade match, full slab visible, no private information.'));
@@ -178,7 +180,7 @@ export async function mountPhotos(host,{request,en=false}){
   }
   if(published){
    if(pending)panel.append(link(t('Kiểm tra trang hiện tại ↗','Check public page ↗'),'/grading?cert='+code));
-   buttons.append(btn(t('Gỡ ảnh đã đăng','Remove published pair'),()=>action('photo_remove',{code,revision},t('Xóa hai ảnh đã duyệt của ','Delete approved photos for ')+code+'?',t('Đã gỡ ảnh ','Removed photos for ')+code),'danger'))
+   buttons.append(btn(t('Gỡ ảnh đã đăng','Remove published photos'),()=>action('photo_remove',{code,revision},t('Xóa ảnh đã duyệt của ','Delete approved photos for ')+code+'?',t('Đã gỡ ảnh ','Removed photos for ')+code),'danger'))
   }
   panel.append(buttons);panel.scrollIntoView({block:'start'})
  }

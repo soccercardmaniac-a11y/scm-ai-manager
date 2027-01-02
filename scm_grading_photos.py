@@ -1,4 +1,4 @@
-"""Separate, moderated grading photos. Only published pairs have a public URL."""
+"""Separate, moderated grading photos. Only approved media have a public URL."""
 import base64
 from contextlib import closing
 import hashlib
@@ -42,6 +42,17 @@ def _decode(row):
     if not row:
         return None, None
     return tuple(json.loads(row[k]) if row[k] else None for k in ('waiting', 'approved'))
+
+
+def _approved_sides(pair):
+    # An owner import can explicitly declare a single front. Never infer this
+    # from a missing file, an incomplete pair, or a camera submission.
+    single = pair.get('front_only', False)
+    require(type(single) is bool and ('back' in pair) != single, 'disk', 503)
+    sides = ('front',) if single else SIDES
+    require(all(isinstance(pair.get(k), str) and re.fullmatch('[a-f0-9]{64}', pair[k])
+                for k in sides), 'disk', 503)
+    return sides
 
 
 def _side(data):
@@ -156,7 +167,7 @@ class Photos:
         pair = json.loads(approved)
         if pair['identity'] != _identity(card):
             return None
-        for side in SIDES:
+        for side in _approved_sides(pair):
             path = self._path(pair,side)
             if path.is_symlink() or not path.is_file():
                 return None
@@ -184,19 +195,25 @@ class Photos:
                     continue
             return result
 
-    def public(self, code):
+    def public_info(self, code):
+        """Return the version and its front-only flag from a single approved record."""
         try:
             with self.registry.lock:
                 pair = self._published(code)
-                return _version(pair) if pair else ''
-        except (Stop, OSError, sqlite3.Error, ValueError, KeyError, TypeError):
-            return ''
+                if pair:
+                    return _version(pair), pair.get('front_only') is True
+        except (Stop, OSError, sqlite3.Error, ValueError, KeyError, TypeError, AttributeError):
+            pass
+        return '', False
+
+    def public(self, code):
+        return self.public_info(code)[0]
 
     def read(self, code, version, side):
         require(side in SIDES and type(version) is str and VERSION.fullmatch(version),'not_found',404)
         with self.registry.lock:
             pair = self._published(code)
-            require(pair and _version(pair)==version,'not_found',404)
+            require(pair and _version(pair)==version and side in pair,'not_found',404)
             return self._bytes(pair,side)
 
     def _status(self, tx):
@@ -269,7 +286,7 @@ class Photos:
                 target = waiting or approved
                 require(target,'not_found',404)
                 result.update(stale=target['identity']!=identity,by=target['by'],time=target['time'])
-                for side in SIDES:
+                for side in (SIDES if waiting else _approved_sides(target)):
                     result[side] = base64.b64encode(self._bytes(target,side)).decode('ascii')
             return result
 

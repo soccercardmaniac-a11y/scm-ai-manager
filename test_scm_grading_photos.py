@@ -1,6 +1,7 @@
 """Mock slab fixtures in an isolated temporary auction ledger. No Sapo or Google requests."""
 import base64
 import concurrent.futures
+import json
 import os
 from pathlib import Path
 from types import SimpleNamespace
@@ -60,6 +61,58 @@ class GradingPhotos(TestCase):
 
     def process(self,op):
         return self.action(op,code=CODE,revision=self.action('review',code=CODE)['revision'])
+
+    def put_import(self, **attributes):
+        row=dict(version='a'*32,by=OWNER,time=1234,identity=media._identity(self.reg.cards[CODE]),
+                 front=media._digest(FRONT),**attributes)
+        with self.db.tx() as tx:
+            tx.do('INSERT OR REPLACE INTO scmg_photo_pairs(code,revision,approved) VALUES(?,?,?)',
+                  CODE,'b'*32,json.dumps(row))
+        self.p._path(row,'front').write_bytes(FRONT)
+        return row
+
+    def test_explicit_front_only_can_be_viewed_reviewed_and_replaced(self):
+        row=self.put_import(front_only=True)
+        self.p=media.Photos(self.reg)
+        version=row['version']
+        self.assertEqual(self.p.public_info(CODE),(version,True))
+        self.reg.photos=self.p
+        self.assertEqual(self.reg.lookup({'code':CODE}),dict(status='found',
+                         card=self.reg.cards[CODE],photos=version,frontOnly=True))
+        self.assertEqual(self.p.public_versions([CODE]),{CODE:version})
+        self.assertEqual(self.p.read(CODE,version,'front'),FRONT)
+        with self.assertRaises(Stop) as exc:
+            self.p.read(CODE,version,'back')
+        self.assertEqual(exc.exception.status,404)
+        review=self.action('review',code=CODE)
+        self.assertEqual(review['front'],encoded(FRONT))
+        self.assertNotIn('back',review)
+        self.assertTrue(review['published'])
+        self.upload()
+        self.assertIn('back',self.action('review',code=CODE))
+        self.assertEqual(self.p.public_info(CODE),(version,True))
+        self.reg.photos=self.p
+        self.assertEqual(self.reg.lookup({'code':CODE}),dict(status='found',
+                         card=self.reg.cards[CODE],photos=version,frontOnly=True))
+        self.process('approve')
+        self.assertFalse(self.p._path(row,'front').exists())
+        new=self.p.public(CODE)
+        self.assertNotEqual(new,version)
+        self.assertEqual(self.p.public_info(CODE),(new,False))
+        self.assertEqual(self.p.read(CODE,new,'back'),BACK)
+
+    def test_incomplete_pairs_do_not_become_single_fronts(self):
+        self.grant()
+        self.assertRaises(Stop,self.upload,STAFF,front_only=True,back=None)
+        for attrs in ({}, {'front_only':1}, {'front_only':True,'back':media._digest(BACK)},
+                      {'back':media._digest(BACK)}):
+            with self.subTest(attrs=attrs):
+                self.put_import(**attrs)
+                self.assertEqual(self.p.public_info(CODE),('',False))
+                self.assertEqual(self.p.public_versions([CODE]),{})
+        row=self.put_import(front_only=True)
+        self.p._path(row,'front').unlink()
+        self.assertFalse(self.p.public(CODE))
 
     def test_staff_request_has_no_privileges_until_granted(self):
         self.assertFalse(self.p.role(STAFF))

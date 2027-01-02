@@ -151,6 +151,26 @@ class GradeStock(TestCase):
         with self.assertRaises(Stop):self.publish(self.payload('SCGR100'))
         self.assertEqual(self.photos.public('SCGR100'),prior)
 
+    def test_front_only_reserves_code_and_prevents_photo_reuse(self):
+        self.add()
+        self.import_all()
+        with self.db.tx() as tx:
+            key=json.loads(tx.one('SELECT photos FROM scma_stock_draft')['photos'])[0]
+            row=dict(version='c'*32,front=key,front_only=True,time=1,by=OWNER,
+                     identity=media._identity(self.reg.cards['SCGR103']))
+            tx.do('INSERT INTO scmg_photo_pairs(code,revision,approved) VALUES(?,?,?)',
+                  'SCGR103','d'*32,json.dumps(row))
+        self.photos._path(row,'front').write_bytes((desk.folder(self.db)/(key+'.jpg')).read_bytes())
+        self.assertEqual(self.preview()['rows'][0]['state'],'conflict')
+        with self.assertRaises(Stop):self.publish(self.payload('SCGR100'))
+        with self.db.tx() as tx:
+            row['identity']=media._identity(self.reg.cards['SCGR100'])
+            tx.do('UPDATE scmg_photo_pairs SET code=?,approved=? WHERE code=?',
+                  'SCGR100',json.dumps(row),'SCGR103')
+        self.assertEqual(self.preview()['rows'][0]['state'],'existing')
+        with self.assertRaises(Stop):self.publish(self.payload('SCGR100'))
+        self.assertEqual(self.photos.public_info('SCGR100'),(row['version'],True))
+
     def test_corruption_rolls_back_files_and_register(self):
         self.add()
         self.import_all()

@@ -95,9 +95,12 @@ def _plan(photos,tx,cid,who):
         occupied[code]='pending' if record['waiting'] else 'existing'
         for pair in media._decode(record):
             if pair:
-                for side in media.SIDES:used[pair[side]]=code
-                if pair.get('source')=='stock' and pair.get('draft'):
-                    registered[pair['draft']]=(code,[pair[k] for k in media.SIDES])
+                # A single approved front still reserves its image and code.
+                # Only a complete stock pair can establish a prior draft match.
+                hashes=[pair[k] for k in media.SIDES if k in pair]
+                for digest in hashes:used[digest]=code
+                if len(hashes)==2 and pair.get('source')=='stock' and pair.get('draft'):
+                    registered[pair['draft']]=(code,hashes)
     root=Path(photos.db.path).parent/'scm-auction-media'
     counts=Counter()
     image_counts=Counter()
