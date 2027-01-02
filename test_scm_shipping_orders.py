@@ -122,6 +122,21 @@ class ShippingOrders(unittest.TestCase):
         self.assertEqual(shipping._project(self.order)['_stage'],'')
         self.assertEqual(shipping._project(self.order)['_tracking'],'')
 
+    def test_sapo_shared_parcel_delivery_progress(self):
+        import scm_shipping as desk
+        code='SPXVN00000000000C'
+        label=dict(status='success',order_id=self.order['id'],tracking_company='Chuẩn',tracking_number=code)
+        row=dict(customer='222',state='sent',tracking=code)
+        for raw,phase in [('pending','packing'),('picked_up','transit'),('delivering','transit'),
+                          ('delivered','delivered'),('returning','returning'),('returned','returned')]:
+            o=dict(self.order,fulfillment_status='fulfilled',fulfillments=[dict(label,shipment_status=raw)])
+            rows=[dict(row),dict(row,state='ready',booked=True),dict(row,customer='333')]
+            with self.db.tx() as tx:
+                desk._milestones(tx,rows,[shipping._project(o)])
+            self.assertEqual([r['shipmentPhase'] for r in rows],[phase,phase,'packing'])
+            self.assertEqual([r.get('lastMile',False) for r in rows],[raw=='delivering']*2+[False])
+            self.assertEqual([r['state'] for r in rows],['sent','ready','sent'])
+
     def test_spx_links_use_valid_code_and_never_forward_sapo_urls(self):
         self.order.update(fulfillment_status='fulfilled',fulfillments=[dict(status='success',
               tracking_numbers=['VN-1001'],tracking_company='SPX Express',tracking_url='https://invalid.example')])

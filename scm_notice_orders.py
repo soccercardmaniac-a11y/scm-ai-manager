@@ -79,6 +79,8 @@ def _parcels(o, oid, created, now, updated):
     records = o.get('fulfillments')
     if records is True:  # Sanitized scm_shipping_orders._project result.
         tracking, stage = o.get('_tracking'), o.get('_stage')
+        if stage == 'transit' and o.get('_last_mile'):
+            stage = 'last_mile'
         if isinstance(tracking, str) and TRACK.fullmatch(tracking):
             yield stage if stage in _PARCEL else 'label', tracking, updated
     elif isinstance(records, list):
@@ -86,15 +88,12 @@ def _parcels(o, oid, created, now, updated):
             if not isinstance(item, dict) or (item.get('order_id') is not None
                     and canonical_id(item.get('order_id')) != oid):
                 continue
-            single = dict(fulfillments=[item])
+            single = dict(id=oid, fulfillments=[item])
             if item.get('status') in ('cancelled', 'canceled', 'voided'):
                 stage = 'cancelled'
                 single = dict(fulfillments=[dict(item, status='')])
             else:
-                stage = feed.shipment_stage(single) or 'label'
-                if stage == 'transit' and (item.get('shipment_status') or
-                        item.get('delivery_status') or item.get('status')) == 'out_for_delivery':
-                    stage = 'last_mile'
+                stage = feed.carrier_stage(single) or 'label'
             tracking = feed._tracking(single)
             if tracking:
                 stamp = item.get('created_on') if stage == 'label' else item.get('modified_on')

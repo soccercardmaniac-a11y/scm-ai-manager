@@ -116,6 +116,15 @@ class Notices(TestCase):
             self.assertIn('parcel:SPX100100:' + stage, result)
         self.assertEqual(self.read('222'), {})
 
+    def test_sapo_delivering_is_one_last_mile_event(self):
+        label = dict(status='success', order_id=8001, tracking_number='SPXVN00000000000C',
+                     shipment_status='delivering', tracking_company='Chuẩn')
+        events = self.update(fulfillment_status='fulfilled', fulfillments=[label])
+        self.assertIn('parcel:SPXVN00000000000C:last_mile', events)
+        notices.observe(self.db, [_project(self.order)])
+        self.assertEqual(events, self.read())
+        self.assertEqual(self.read('222'), {})
+
     def test_combined_orders_receive_one_carrier_notice_and_no_unrelated_code(self):
         label = dict(status='success', tracking_number='spx100100', shipment_status='delivered')
         invalid = [dict(label, tracking_number='WRONG1', order_id=8009),

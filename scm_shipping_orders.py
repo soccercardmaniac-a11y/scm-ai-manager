@@ -327,7 +327,7 @@ def shipment_stage(order):
 
 _STAGES = {
     'picked_up':'transit', 'in_transit':'transit', 'in_delivery':'transit',
-    'out_for_delivery':'transit', 'delivering':'transit', 'in_transit_to_customer':'transit',
+    'out_for_delivery':'last_mile', 'delivering':'last_mile', 'in_transit_to_customer':'transit',
     'delivered':'delivered','returned':'returned','returning':'returning',
     'return_to_sender':'returning', 'cancelled':'cancelled','canceled':'cancelled'
 }
@@ -344,31 +344,16 @@ def carrier_stage(order):
     return ''
 
 
-_seen_shapes=set()
-def _shape(record,level='fulfillment'):
-    # Bounded, anonymous adapter diagnostics. No identifiers, addresses, links or payloads.
-    import logging
-    if not isinstance(record,dict) or len(_seen_shapes)>=12:return
-    fields=[]
-    for k,v in record.items():
-        if not re.fullmatch('[a-z_]{2,44}',k):continue
-        if k in ('status','delivery_status','shipping_status','shipment_status','tracking_status','fulfillment_status','fulfillment_service','shipment_type','status_code','delivery_type'):
-            if v is not None and re.fullmatch('[a-z_]{2,35}|[0-9]{1,4}',str(v)):
-                fields.append(k+'='+str(v));continue
-        if level!='order' or re.search('deliver|fulfill|ship|track|pick|carrier|dispatch',k):
-            fields.append(k+('+' if v else '-'))
-    shape=level+' '+','.join(sorted(fields))
-    if shape not in _seen_shapes:
-        _seen_shapes.add(shape)
-        logging.getLogger(__name__).warning('SCM carrier fields %s',shape)
-
-
 def _project(order):
     # Ignore all incidental fields returned by Sapo even on the full-page fallback.
     # Do not keep nested customer records, addresses, notes or receipt data.
     row={k:order[k] for k in orders.FIELDS.split(',') if k in order}
     if (label:=offers.marker(order)):row['_offer_tag']=label
-    row.update(_stage=carrier_stage(order),gateway=order.get('gateway'),customer_id=stack.buyer(order),_label=_label(order),_tracking=_tracking(order),_carrier=_carrier(order))
+    stage=carrier_stage(order)
+    if stage=='last_mile':
+        row['_last_mile']=True
+        stage='transit'
+    row.update(_stage=stage,gateway=order.get('gateway'),customer_id=stack.buyer(order),_label=_label(order),_tracking=_tracking(order),_carrier=_carrier(order))
     # Retain only whether a cancelled, fully refunded receipt has no live shipment.
     records=order.get('fulfillments')
     if (order.get('cancelled_on') and order.get('financial_status')=='refunded' and not order.get('test')
@@ -376,9 +361,7 @@ def _project(order):
             and all(type(f) is dict and f.get('status') in ('cancelled','canceled','voided') for f in records)):
         row['_cancelled_unshipped']=True
     if row['_tracking']:
-        if re.fullmatch('SPXVN[A-Z0-9]{8,28}',row['_tracking']):
-            _shape(order,'order')
-            _shape(order['fulfillments'][0])
+        if re.fullmatch('SPXVN[A-Z0-9]{8,28}',row['_tracking'].upper()):
             if row['_carrier'].casefold() in ('chuẩn','tiêu chuẩn','standard'):
                 row['_carrier']='SPX Express'
         origin=order['fulfillments'][0].get('order_id')

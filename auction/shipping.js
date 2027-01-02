@@ -727,7 +727,7 @@ export async function mount(host,ticket){
   const main='<span class="meta"><b>'+esc(sku)+'</b>'+(r.paid===true&&r.state!=='unpaid'?paidBadge:'')+pill(phase(r))+
    '<small>'+(stackRequest(r)?'Khách yêu cầu giao':affected(r))+(linkedLots?' · Tích một lần cho cả đơn':heldStack(r)?' · Có thể gộp':'')+' · '+esc(vn(r.created))+'</small></span>'+orderNote(r)+
    '<ul>'+products(r.lines)+'</ul>'+
-   '<div class="row-tools">'+(hasCode(r)?'<small>Vận đơn '+esc(r.carrier)+' '+trackingHTML(r)+'</small>':missingCode(r)?'<small class="sync-help">Chưa có mã vận đơn'+source+'</small>':'')+
+   '<div class="row-tools">'+(hasCode(r)?'<small>Vận đơn '+esc(r.carrier)+' '+trackingHTML(r)+(r.lastMile&&phase(r)==='transit'?' · Đang giao hàng':'')+'</small>':missingCode(r)?'<small class="sync-help">Chưa có mã vận đơn'+source+'</small>':'')+
    (r.state==='sent'&&tokenOK(r.parcelBinding)?'<button type="button" class="sent-picture" data-row="'+index+'">'+icon('picture')+' Xem ảnh kiện</button>':'')+
    active+'</div>'+recovery+
    (firstSync&&r.state==='sent'&&tokenOK(shipBinding(r))?(r.direct&&!r.direct.manual?labelControl(index):'')+syncPanel(progress,index):

@@ -12,7 +12,7 @@ const requested=[row(1,'ready',{orders:['#1','#2'],lines:[{name:'Thẻ mẫu',qu
 const others=[row(9,'held',{id:'k'+'c'.repeat(32),canPack:true,stackId:'h9'}),
  row(10,'ready',{id:'o10',kind:'ship'}),row(11,'review',{id:'o11'}),row(12,'pickup'),row(13,'collected'),
  row(14,'sent'),row(15,'sent',{tracking:'SPX0015',shipmentPhase:'review'}),
- ...['transit','delivered','returning','returned','cancelled'].map((shipmentPhase,i)=>row(16+i,'ready',{shipmentPhase,tracking:'SPX900'+i})),
+ ...['transit','delivered','returning','returned','cancelled'].map((shipmentPhase,i)=>row(16+i,'ready',{shipmentPhase,lastMile:i===0,tracking:'SPX900'+i})),
  row(21,'orderRefunded'),row(22,'orderCancelled'),row(23,'held',{draft:true,id:'k'+'b'.repeat(32)}),
  row(24,'unpaid',{id:'o24'}),row(25,'ready',{kind:'ship',customer:'102',id:'o25',label:'Khách khác'})];
 for(const width of [1280,375])test('Keep Stack requests · '+width,async t=>{
@@ -48,6 +48,7 @@ for(const width of [1280,375])test('Keep Stack requests · '+width,async t=>{
  assert.equal(await el('[data-bucket=stackRequest] .item').count(),7);
  assert.equal(await el('[data-bucket=stackOpen] [data-key^=k]').count(),2);
  assert.equal(await el('.item').count(),requested.length+others.length-1);
+ assert.equal(await el('.item .row-tools').filter({hasText:'Đang giao hàng'}).count(),1);
  await filter.click();
  assert.equal(await el('#total').innerText(),'1 khách · 8 đơn');
  await el('.toggle').click();

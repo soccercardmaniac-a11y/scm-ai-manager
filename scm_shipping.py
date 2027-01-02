@@ -404,9 +404,12 @@ def _decorate_reservation(tx,row,plan,actor,cache,bookings):
 def _milestones(tx,rows,remote):
     """Display progress separately from packing locks and dispatch permissions."""
     statuses={}
+    last_mile=set()
     for o in remote:
         if o.get('_stage') and o.get('_tracking') and not o.get('cancelled_on') and not o.get('test'):
-            statuses.setdefault((o['customer_id'],o['_tracking'].upper()),set()).add(o['_stage'])
+            parcel=(o['customer_id'],o['_tracking'].upper())
+            statuses.setdefault(parcel,set()).add(o['_stage'])
+            if o.get('_last_mile'):last_mile.add(parcel)
 
     # Orders in one parcel can span Sapo pages. Only propagate a handoff
     # within an exact (buyer, tracking) pair, including older completed packs.
@@ -428,6 +431,7 @@ def _milestones(tx,rows,remote):
         # A carrier pickup can precede closing the local reservation. Preserve
         # the reservation, and keep deliveryStage as carrier-only evidence.
         stage=next(iter(stages),None)
+        if stage=='transit' and pair in last_mile:r['lastMile']=True
         if stage and r['state']=='sent':r['deliveryStage']=stage
         r['shipmentPhase']=stage or ('transit' if pair in handed else 'packing')
 
