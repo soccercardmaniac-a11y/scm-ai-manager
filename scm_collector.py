@@ -37,8 +37,13 @@ def clean(data):
     return result
 
 def watches(tx,cid):
-    return [dict(kind=r['kind'],ref=r['ref'],filters=json.loads(r['criteria']),at=r['created'])
-            for r in tx.rows('SELECT * FROM scma_follow WHERE cid=? ORDER BY created DESC,ref',cid)]
+    items=[]
+    for r in tx.rows('SELECT * FROM scma_follow WHERE cid=? ORDER BY created DESC,ref',cid):
+        kind,ref=r['kind'],r['ref']
+        if kind=='card' and ref.startswith('lot:'):
+            kind,ref='lot',ref[4:]
+        items.append(dict(kind=kind,ref=ref,filters=json.loads(r['criteria']),at=r['created']))
+    return items
 
 def auction(tx,ref,now):
     from scm_desk import SHARE_OFFSET, SHARE_LIMIT
@@ -77,7 +82,7 @@ def change(tx,cid,data,now):
     import scm_discovery as index
     kind=data.get('kind')
     add=data['op']=='follow'
-    require(type(kind) is str and kind in LIMITS)
+    require(type(kind) is str and (kind in LIMITS or kind=='lot'))
     encoded='{}'
     if kind=='search' and add:
         require(set(data)=={'op','kind','filters'})
@@ -90,7 +95,9 @@ def change(tx,cid,data,now):
         ref=data['ref']
         require(type(ref) is str and re.fullmatch('[a-f0-9]{24}' if kind=='search' else '[1-9][0-9]{0,12}',ref))
         if add and kind=='card':require(any(p['id']==ref for p in index.catalog()),'unavailable')
-        if add and kind=='sale':require(auction(tx,ref,now),'closed')
+        if add and kind in ('sale','lot'):require(auction(tx,ref,now),'closed')
+        # Both types of favourites share the card quota. Only 'sale' opts into reminders.
+        if kind=='lot':kind,ref='card','lot:'+ref
     if not add:
         tx.do('DELETE FROM scma_follow WHERE cid=? AND kind=? AND ref=?',cid,kind,ref)
     else:

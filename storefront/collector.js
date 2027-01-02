@@ -78,8 +78,9 @@ styles.textContent=[
 '.sx-grid{display:grid;grid-template-columns:repeat(4,minmax(0,1fr));gap:16px;margin-bottom:16px}.sx-rail{grid-auto-flow:column;grid-template-columns:none;grid-auto-columns:calc((100% - 64px)/5);scroll-snap-type:x proximity;overflow-x:auto;overscroll-behavior-inline:contain;scrollbar-width:thin;padding-bottom:10px}',
 '.sx-card{position:relative;scroll-snap-align:start;border-radius:14px;border:1px solid #d9e5ef;overflow:hidden;display:flex;flex-direction:column;background:#fff;min-width:0}.sx-card>a{flex:1;display:flex;flex-direction:column;color:#0e263e}.sx-card>a:hover{text-decoration:none}.sx-card>a:hover h3{color:#065eb7}.sx-card img,.sx-pic{display:block;width:100%;aspect-ratio:1/1;height:auto;object-fit:contain;background:#f2f6fa;border:0;padding:8px}',
 '.sx-meta{padding:12px;display:flex;flex-direction:column;gap:8px;flex:1}.sx-meta h3{font:650 15px/1.4 system-ui;display:-webkit-box;-webkit-line-clamp:3;-webkit-box-orient:vertical;overflow:hidden;overflow-wrap:anywhere}.sx-cost{display:flex;gap:6px;align-items:baseline;flex-wrap:wrap;margin-top:auto;color:#062545;font-size:17px}.sx-cost del{font-size:12px;color:#536579}.sx-meta small,.sx-note{color:#52677a;font-size:13px}.sx-meta small{font-weight:550}',
-'.sx-stock{display:inline-flex;align-self:start;color:#096246;background:#e1f7ed;font:650 12px/1.3 system-ui;padding:5px 8px;border-radius:7px;max-width:100%;height:auto;white-space:normal}.sx-stock.sx-pre{background:#fff0d9;color:#854400}.sx-stock.sx-out{background:#edf1f7;color:#445973}.s-tile.sx-native{position:relative}.s-tile .s-info>.sx-stock{margin:0 0 7px}',
+'.sx-stock{display:inline-flex;align-self:start;color:#096246;background:#e1f7ed;font:650 12px/1.3 system-ui;padding:5px 8px;border-radius:7px;max-width:100%;height:auto;white-space:normal}.sx-stock.sx-countdown{background:#fff0d9;color:#854400}.sx-stock.sx-out{background:#edf1f7;color:#445973}.s-tile.sx-native{position:relative}.s-tile .s-info>.sx-stock{margin:0 0 7px}',
 'body button.sx-heart,.sx button.sx-heart{display:flex;position:absolute;top:8px;right:8px;z-index:3;width:37px;min-width:37px;height:37px;padding:0;align-items:center;justify-content:center;background:white;border:1px solid #c0d3e5;border-radius:50%;color:#075bb3;cursor:pointer;font:500 25px/1 system-ui;box-shadow:0 2px 8px #0c315818}.sx-heart[aria-pressed=true],button.sx-btn[aria-pressed=true]{color:#b21a40!important;background:#fff1f5!important;border-color:#efafc2!important}button.sx-heart:not(.sx-native>.sx-heart,.sx-card>.sx-heart){position:relative;top:auto;right:auto}',
+'.sx-lot-actions{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin:8px 0}.sc-tiles>.sx-lot-tile{min-width:0;display:grid;position:relative}.sc-tiles>.sx-lot-tile>button.sx-heart{position:absolute;top:8px;right:8px}',
 '.sx .sx-quick{margin:0 11px 12px!important;display:grid;gap:4px}.sx-quick .sc-quick-state,.sx-quick a{font-size:13px}.sx [hidden],.sx-quiet{display:none!important}.sx-center{display:flex;justify-content:center;gap:10px;margin:18px 0}.sx.sx-alert{position:fixed;z-index:2147483646;bottom:25px;left:50%;transform:translateX(-50%);width:max-content;max-width:90vw;background:#102942;color:white;border-radius:12px;padding:12px 18px;box-shadow:0 4px 20px #071d343d}',
 'dialog.sx{position:fixed;inset:0;margin:auto;padding:0 22px 24px;border:0;background:#fff;width:min(92vw,1020px);max-height:88dvh;overflow:auto;border-radius:16px;box-shadow:0 10px 70px #0d243733}dialog.sx::backdrop{background:#071e3c99}dialog.sx>.sx-top:first-child{position:sticky;z-index:6;background:#fff;top:0;padding:15px 0;border-bottom:1px solid #d8e3ef;margin:0 0 12px}.sx-line{padding:10px 0;border-bottom:1px solid #e8eef3;display:flex;align-items:center;justify-content:space-between;gap:12px;overflow-wrap:anywhere}',
 '.sx-hero{display:flex;justify-content:space-between;align-items:center;gap:18px;background:linear-gradient(110deg,#082641,#084781 68%,#056986);padding:24px 26px;border-radius:17px;margin:20px 0 24px;color:#fff;flex-wrap:wrap}.sx-hero h2{color:white}.sx-hero p{margin-top:6px;color:#d3e7fc;font-size:14px}.sx-hero .sx-btn{color:#075aa9}',
@@ -127,13 +128,13 @@ async function change(kind,ref,filters,remove=false){
   const drop=remove||(!filters&&mine.some(x=>x.kind===kind&&x.ref===ref));
   const r=await privateCall(drop?'unfollow':'follow',{kind,...(filters?{filters}:{ref})});
   mine=r.items;sync();
-  message(drop?t('Đã bỏ theo dõi.','Removed.'):kind==='sale'?t('Chuông sẽ nhắc khi phiên còn 10 phút.','Watch the bell in the last 10 minutes.'):kind==='search'?t('Đã lưu. Chuông sẽ báo khi có hàng mới phù hợp.','Saved. Check the bell for new matches.'):t('Đã lưu vào yêu thích.','Added to favourites.'));
+  message(drop?(kind==='lot'||kind==='card'?t('Đã bỏ yêu thích.','Removed from favourites.'):t('Đã bỏ theo dõi.','Removed.')):kind==='sale'?t('Chuông sẽ nhắc khi phiên còn 10 phút.','Watch the bell in the last 10 minutes.'):kind==='search'?t('Đã lưu. Chuông sẽ báo khi có hàng mới phù hợp.','Saved. Check the bell for new matches.'):t('Đã lưu vào yêu thích.','Added to favourites.'));
   if(savedDialog?.open)showSaved()
  }catch(e){failure(e)}finally{changing=false}
 }
 function scmHeart(kind,ref){
  const sale=kind==='sale';
- const n=button(sale?t('Nhắc trước 10 phút','Remind 10 min before'):'♡',()=>change(kind,String(ref)),sale?'sx-btn':'sx-heart');
+ const n=button(sale?t('Nhắc trước 10 phút','Remind 10 min before'):'♡',e=>{e.preventDefault();e.stopPropagation();change(kind,String(ref))},sale?'sx-btn':'sx-heart');
  n.dataset.sxRef=String(ref);n.dataset.sxKind=kind;
  n.setAttribute('aria-label',sale?n.textContent:t('Lưu yêu thích','Save favourite'));
  if(mine)queueMicrotask(()=>{if(n.isConnected&&mine.some(x=>x.kind===kind&&x.ref===String(ref))&&n.getAttribute('aria-pressed')!=='true')sync()});
@@ -141,9 +142,8 @@ function scmHeart(kind,ref){
  return n
 }
 function scmStock(p){
- return el('span',!p.available?t('Hết hàng','Sold out'):p.order?
-  (p.lead?t('Đặt trước · 3–7 ngày','Pre-order · 3–7 days'):t('Đặt trước','Pre-order')):t('Có sẵn','In stock'),
-  'sx-stock'+(!p.available?' sx-out':p.order?' sx-pre':''))
+ if(p.available&&p.order)return null;
+ return el('span',p.available?t('Có sẵn','In stock'):t('Hết hàng','Sold out'),'sx-stock'+(p.available?'':' sx-out'))
 }
 function card(p,quick=true){
  const tile=el('article','','sx-card'),sale=!!p.shareCode;
@@ -154,7 +154,7 @@ function card(p,quick=true){
  if(sale){
   meta.append(el('small',t('Đấu giá','Auction')+' · #'+p.shareCode),el('small',t('Kết thúc ','Ends ')+new Date(p.end*1000).toLocaleString('vi-VN',{timeZone:'Asia/Ho_Chi_Minh',hour:'2-digit',minute:'2-digit',day:'2-digit',month:'2-digit'})))
  }else{
-  meta.append(scmStock(p));
+  const stock=scmStock(p);if(stock)meta.append(stock);
   const tags=[...(p.types||[]).filter(x=>['RC','Auto','RPA','Patch','Relic','Graded'].includes(x)).slice(0,3),p.serial,p.offer?t('Trả giá','Offer'):''].filter(Boolean);
   if(tags.length)meta.append(el('small',tags.join(' · ')))
  }
@@ -162,9 +162,8 @@ function card(p,quick=true){
  const cost=el('div','','sx-cost');cost.append(el('b',money(p.price)));
  if(p.compare>p.price)cost.append(el('del',money(p.compare)));
  meta.append(cost);link.append(meta);tile.append(link);
- const watch=scmHeart(sale?'sale':'card',p.shareCode||p.id);
- if(sale){const w=el('div','','sx-quick');w.append(watch);tile.append(w)}
- else tile.append(watch);
+ tile.append(scmHeart(sale?'lot':'card',sale?p.shareCode:p.id));
+ if(sale){const w=el('div','','sx-quick');w.append(scmHeart('sale',p.shareCode));tile.append(w)}
  if(!sale&&quick&&p.quick&&p.available&&p.single&&p.variants?.length===1){
   const f=el('form','','sx-quick');f.method='post';f.action='/cart/add';f.dataset.product=p.id;f.dataset.stock='1';
   for(const [k,v] of Object.entries({quantity:1,variantId:p.variants[0].id})){
@@ -410,11 +409,18 @@ async function showSaved(){
   if(!saved.some(x=>x.kind==='sale'))body.append(a('/dau-gia',t('Xem các phiên đang mở →','View live auctions →')));
   section(t('Thẻ và sản phẩm yêu thích','Favourite cards & products'));
   const grid=el('div','','sx-grid');body.append(grid);
-  for(const x of saved.filter(x=>x.kind==='card')){
+  const favourites=saved.filter(x=>x.kind==='card'||x.kind==='lot');
+  for(const x of favourites){
+   if(x.kind==='lot'){
+    const lot=sales?.lots?.find(i=>String(i.shareCode)===x.ref);
+    if(lot)grid.append(card(lot,false));
+    else showMissing(body,x,a('/dau-gia?page='+x.ref,'#'+x.ref+' · '+(sales?t('Đã đóng hoặc tạm dừng','Closed or paused'):t('Xem phiên','View auction'))));
+    continue
+   }
    const p=rows?.find(p=>p.id===x.ref);
    if(p)grid.append(card(p,false));else showMissing(body,x,t('Sản phẩm tạm ẩn','Unavailable')+' #'+x.ref)
   }
-  if(!saved.some(x=>x.kind==='card'))body.append(a(singles,t('Khám phá thẻ lẻ →','Discover cards →')));
+  if(!favourites.length)body.append(a(singles,t('Khám phá thẻ lẻ →','Discover cards →')));
   sync()
  }catch(e){body.replaceChildren(el('p',t('Chưa thể tải danh sách.','Unable to load your list.')),button(t('Thử lại','Retry'),showSaved))}
 }
@@ -452,7 +458,22 @@ function nativeTiles(items){
   const link=tile.querySelector('a[href]'),info=tile.querySelector('.s-info');
   const p=link&&byUrl.get(link.pathname.replace(/\/$/,''));
   if(!p||!info)continue;
-  tile.classList.add('sx-native');tile.append(scmHeart('card',p.id));info.prepend(scmStock(p))
+  tile.classList.add('sx-native');tile.append(scmHeart('card',p.id));
+  const stock=scmStock(p);if(stock)info.prepend(stock)
+ }
+}
+function shelfHearts(){
+ for(const grid of document.querySelectorAll('.sc-live .sc-tiles')){
+  // Keep the link and the heart as separate keyboard targets when the shelf refreshes.
+  function draw(){
+   for(const link of grid.querySelectorAll(':scope > a.sc-tile[href]')){
+    const u=new URL(link.href),code=u.searchParams.get('page');
+    if(u.origin!==location.origin||u.pathname!=='/dau-gia'||!(/^[1-9]\d{4,11}$/).test(code||''))continue;
+    const tile=el('div','','sx-lot-tile');
+    link.replaceWith(tile);tile.append(link,scmHeart('lot',code))
+   }
+  }
+  draw();new MutationObserver(draw).observe(grid,{childList:true})
  }
 }
 function liveWatch(){
@@ -463,11 +484,12 @@ function liveWatch(){
   for(const lot of root.querySelectorAll('article.sl-lot')){
    const live=lot.querySelector('.sl-live'),price=lot.querySelector('.sl-price');
    const code=new URL(lot.querySelector('h2 a.sl-open')?.href||location.href).searchParams.get('page');
-   const old=lot.querySelector('[data-sx-kind=sale]');
+   const old=lot.querySelector('.sx-lot-actions');
    if(!live||!price||!/^[1-9]\d{4,11}$/.test(code||'')){old?.remove();continue}
-   if(old?.dataset.sxRef===code)continue;
+   if(old?.dataset.code===code)continue;
    old?.remove();
-   const n=scmHeart('sale',code);n.style.margin='8px 0';n.dataset.slRaw='';price.after(n);added=true
+   const n=el('div','','sx-lot-actions');n.dataset.code=code;n.dataset.slRaw='';
+   n.append(scmHeart('lot',code),scmHeart('sale',code));price.after(n);added=true
   }
   if(added)sync()
  }
@@ -520,7 +542,7 @@ async function home(items){
    if(next.length){
     shelf(t('Phiên kết thúc sớm nhất','Ending soonest'),'/dau-gia',next,soon);
     for(const [i,tile] of [...soon.querySelectorAll('.sx-card')].entries()){
-     const clock=el('span','','sx-stock sx-pre');clock.dataset.until=next[i].end;
+     const clock=el('span','','sx-stock sx-countdown');clock.dataset.until=next[i].end;
      tile.querySelector('.sx-meta').prepend(clock)
     }
     sync()
@@ -565,7 +587,7 @@ async function home(items){
 }
 async function start(){
  if(self!==top||/^\/(?:checkout|checkouts|cart|admin|account\/(?:login|register|logout|orders))\b/.test(route))return;
- updateLinks();accountNav();liveWatch();
+ updateLinks();accountNav();liveWatch();shelfHearts();
  const browse=route==='/'||route==='/search'||targetCategory||document.querySelector('.s-tile');
  const detail=document.querySelector('.s-detailcopy,.scm-stock-detail,#scm-offers[data-product],h1.title-product');
  if(member&&(browse||detail||document.querySelector('#scm-auction')))loadMine().then(sync).catch(()=>{});

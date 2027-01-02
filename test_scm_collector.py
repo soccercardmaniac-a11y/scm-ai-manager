@@ -141,6 +141,29 @@ class Collector(unittest.TestCase):
             self.assertFalse(lots(offer='1'))
             self.assertFalse(lots(category='single',max='120000'))
 
+    def test_auction_favourite_is_private_and_separate_from_reminder(self):
+        self.db.live=True
+        self.engine.provider=object()
+        lot=fixture.Desk.write(self,'save',**dict(self.fields,stop=self.t+1800))
+        fixture.Desk.write(self,'publishSale',id=lot,rev=1)
+        with self.db.tx() as tx:
+            ref=str(tx.one("SELECT id FROM scma_share WHERE lot=?",lot)['id']+scm_desk.SHARE_OFFSET)
+        self.t+=1250
+        saved=self.call('follow',kind='lot',ref=ref)
+        self.assertEqual(saved['items'],[dict(kind='lot',ref=ref,filters={},at=self.t)])
+        self.assertEqual(saved,self.call('follow',kind='lot',ref=ref))
+        self.assertEqual(self.call('mine',who=self.other)['items'],[])
+        self.assertRaises(auth.Stop,self.call,'unfollow',kind='card',ref='lot:'+ref)
+        self.assertEqual(self.notices()['items'],[])
+        self.assertEqual(len(self.call('follow',kind='sale',ref=ref)['items']),2)
+        self.assertEqual(self.call('unfollow',kind='lot',ref=ref)['items'][0]['kind'],'sale')
+        self.assertEqual(len(self.notices()['items']),1)
+        self.call('follow',kind='lot',ref=ref)
+        self.assertEqual(self.call('unfollow',kind='sale',ref=ref),saved)
+        self.t+=600
+        self.assertRaisesRegex(auth.Stop,'closed',self.call,'follow',kind='lot',ref=ref)
+        self.assertEqual(self.call('unfollow',kind='lot',ref=ref)['items'],[])
+
     def test_watched_auction_only_in_last_ten_minutes(self):
         self.db.live=True
         self.engine.provider=object()
